@@ -1,0 +1,23 @@
+export const $=s=>document.querySelector(s)
+export const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+export const icon=(id,n=18)=>'<svg class="ic" aria-hidden="true" width="'+n+'" height="'+n+'"><use href="/i.svg#'+id+'"/></svg>'
+export const money=c=>'¥'+(c/100).toFixed(2)
+export const time=ms=>ms?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'—'
+export async function api(path,body){
+  const res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  const data=await res.json()
+  if(!res.ok)throw Object.assign(new Error(data.error||'请求失败'),{status:res.status})
+  return data
+}
+let timer
+export function notify(msg){
+  const t=$('#toast')
+  t.textContent=msg;t.hidden=false
+  clearTimeout(timer);timer=setTimeout(()=>t.hidden=true,3400)
+}
+export async function copy(s){
+  try {await navigator.clipboard.writeText(s);notify('已复制到剪贴板')}
+  catch {notify('无法访问剪贴板，请手动复制')}
+}
+export function icons(){for(const e of document.querySelectorAll('[data-i]'))e.innerHTML=icon(e.dataset.i,e.dataset.size||18)}
+export const labels={fresh:'未使用',buying:'分配中',waiting:'等待短信',done:'已接收',review:'待核对',closed:'已取消',expired:'已过期',void:'已作废'}

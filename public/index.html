@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>码屿 · 自助接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/site.js"></script></head>
+<body>
+<header><div class="wrap bar">
+<a href="/" class="brand"><img src="/logo.svg" alt="" width="37"><span id="brand">码屿</span></a>
+<nav><a href="#desk" class="current"><i data-i="LayoutGrid"></i>接码工作台</a><button id="price"><i data-i="ShoppingBag"></i>服务价格</button><a href="#guide"><i data-i="BookOpen"></i>使用指南</a></nav>
+<button id="help" class="outline"><i data-i="Headphones"></i>联系商家</button>
+</div></header>
+<main id="desk">
+<div class="wrap">
+<section class="hero"><div><div class="eyebrow"><span></span> SMS WORKSPACE</div>
+<h1>自助接码<span>工作台</span></h1>
+<p>凭兑换码领取临时号码，在线接收短信验证码。</p></div></section>
+<div class="pair">
+<section class="panel redeem">
+<h2><i data-i="Ticket" data-size="21"></i>兑换号码</h2>
+<div class="tabs"><button aria-pressed="true" id="single">单个兑换</button><button aria-pressed="false" id="many">批量兑换</button></div>
+<form id="claim">
+<div class="row"><label for="code">兑换码 <span>CDK</span></label><button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button></div>
+<textarea id="code" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入你的兑换码" required></textarea>
+<button class="primary wide" id="go"><i data-i="Zap"></i><span>领取 / 查询号码</span></button>
+</form>
+<div class="tip"><i data-i="ShieldCheck" data-size="16"></i>请妥善保管兑换码，凭原码可查回订单</div>
+</section>
+<section class="panel receive">
+<div class="row"><h2><i data-i="MessageSquareText" data-size="21"></i>短信接收区</h2><label class="switch">自动刷新 <input type="checkbox" id="auto" checked></label></div>
+<div id="messages" aria-live="polite"><div class="empty"><img src="/inbox.svg" alt="" width="175"><strong>等待接收短信</strong><p>兑换成功后，号码和短信将在这里显示</p></div></div>
+<div class="row bottom"><span><i data-i="Clock3" data-size="15"></i>每 10 秒自动查询</span><button id="refresh" disabled class="link"><i data-i="RefreshCw" data-size="15"></i>手动刷新</button></div>
+</section>
+</div>
+<section class="panel guide" id="guide">
+<div class="row"><h2>使用指南</h2><button id="faq" class="link">常见问题 <i data-i="ChevronRight" data-size="16"></i></button></div>
+<div class="steps">
+<div><i data-i="KeyRound" data-size="23"></i><div><b>01</b><strong>输入兑换码</strong><p>粘贴商家提供的 CDK，点击领取。</p></div></div>
+<div><i data-i="Smartphone" data-size="23"></i><div><b>02</b><strong>获取号码</strong><p>复制分配的号码，在有效期内使用。</p></div></div>
+<div><i data-i="Mail" data-size="23"></i><div><b>03</b><strong>接收短信</strong><p>保持页面打开，收到后可一键复制。</p></div></div>
+</div></section>
+<footer><span>仅限本人或经授权的短信验证，请勿用于违规用途。</span><a hidden href="/admin"><i data-i="LockKeyhole" data-size="14"></i>管理后台</a></footer>
+</div></main>
+<dialog><div class="row"><h2 id="title"></h2><button class="outline" aria-label="关闭" id="close"><i data-i="X"></i></button></div><div id="details"></div></dialog>
+<div id="toast" role="status" hidden></div></body></html>

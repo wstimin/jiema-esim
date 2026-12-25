@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理后台</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/admin.css"><script type="module" src="/admin.js"></script></head>
+<body>
+<div id="login" hidden><form class="panel" id="auth"><a href="/" class="brand"><img src="/logo.svg" width="40" alt="">商家后台</a><p>使用服务器安装时设置的管理密码登录</p><label>管理密码<input required type="password" name="password" autocomplete="current-password" placeholder="请输入管理密码"></label><button class="primary wide">登录管理后台</button><a href="/" class="link">返回接码工作台</a></form></div>
+<div class="shell" hidden>
+<aside><a href="/" class="brand"><img width="36" src="/logo.svg" alt=""><span id="brand">码屿</span></a><p>商家管理后台</p><nav id="nav"></nav><a href="/" target="_blank" rel="noopener"><i data-i="ArrowUpRight"></i>查看前台</a></aside>
+<div class="content"><div class="row top"><h2 id="heading"></h2><div class="tools"><button id="reload" class="outline"><i data-i="RefreshCw" data-size="16"></i>刷新</button><button id="out" class="outline"><i data-i="LogOut" data-size="16"></i>退出</button></div></div>
+<div id="view"></div></div></div>
+<dialog><div class="row"><h2>兑换码已生成</h2><button id="close" class="outline" aria-label="关闭"><i data-i="X"></i></button></div><p>完整兑换码只显示一次，请复制并妥善保存。</p><textarea id="codes" readonly rows="6"></textarea><button class="primary wide" id="copy"><i data-i="Copy"></i>复制全部</button></dialog>
+<dialog id="upgrade" aria-labelledby="upgradeTitle">
+<h2 id="upgradeTitle"><i data-i="Download"></i>系统更新</h2>
+<div class="row"><span id="phase" role="status"></span><strong id="percent"></strong></div>
+<progress max="100" value="0" aria-label="更新进度"></progress>
+<p id="hint">切换时服务会短暂重启，请保持本页打开。更新完成后自动刷新。</p>
+<button class="outline wide" id="dismiss" hidden>关闭</button>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

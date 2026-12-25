@@ -1,0 +1,9 @@
+.env
+data/
+*.sqlite*
+node_modules/
+*.tar.gz
+*.zip
+*.bak
+preview/
+dist/

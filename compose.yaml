@@ -1,0 +1,36 @@
+name: mayu
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DATA_KEY: ${DATA_KEY:?Missing DATA_KEY}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Missing ADMIN_PASSWORD}
+    volumes:
+      - db:/data
+    ports:
+      - "127.0.0.1:${LOCAL_PORT:-18766}:3000"
+  gateway:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Missing DOMAIN}
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certs:/data
+      - config:/config
+volumes:
+  db:
+  certs:
+  config:
