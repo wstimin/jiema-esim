@@ -30,7 +30,7 @@ function request(url) {
     },res=>{
       let body=''
       res.setEncoding('utf8')
-      res.on('data',s=>{body+=s;if(body.length>262144)req.destroy(new Error('size'))})
+      res.on('data',s=>{body+=s;if(body.length>24*1024*1024)req.destroy(new Error('size'))})
       res.on('error',reject)
       res.on('end',()=>res.statusCode===200?resolve(body.trim()):reject(new Error('status')))
     })
@@ -48,13 +48,8 @@ export function dollars(value) {
   return Math.round(Number(value)*1e6)
 }
 export function adapter(p,send=request) {
-  if (p.kind==='demo') return {
-    balance:async()=>100, quote:async()=>({stock:100,cost:200000}),
-    buy:async()=>({ref:String(Date.now()),phone:'+1 202 555 0148',cost:200000,ttl:1200000}),
-    poll:async ref=>Date.now()-Number(ref)>8500?{state:'done',sms:'628 451'}:{state:'waiting'}
-  }
-  async function call(action,params={}) {
-    const u=new URL(p.url)
+  async function call(action,params={},url=p.url) {
+    const u=new URL(url)
     u.search=new URLSearchParams({api_key:p.secret,action,...params})
     let raw
     try {raw=await send(u)} catch {throw new Problem('供应商连接异常，请检查地址或网络')}
@@ -65,6 +60,43 @@ export function adapter(p,send=request) {
     try {return JSON.parse(raw)} catch {throw new Problem('供应商响应格式不匹配')}
   }
   return {
+    async directory(){
+      const host=p.kind==='grizzly'?'https://grizzlysms.com/stubs/handler_api.php':p.url
+      async function services(){
+        try{return parse(await call('getServicesList',{},host))}
+        catch(e){if(host===p.url)throw e;return parse(await call('getServicesList'))}
+      }
+      const [ss,cs]=await Promise.all([services(),call('getCountries').then(parse)])
+      const list=(data,country)=>Object.entries(data||{}).flatMap(([k,v])=>{
+        const code=String(v?.code??k)
+        const id=country?String(v?.id??k):code
+        const name=String((typeof v==='string'?v:v?.chn||v?.name||v?.eng||v?.rus)||'').trim().slice(0,100)
+        if(!name||!(country?/^\d{1,6}$/:/^[A-Za-z0-9_-]{1,24}$/).test(id))return []
+        const synonym=country?({'12':'美国 USA United States','16':'英国 UK United Kingdom','36':'加拿大 Canada'}[id]||''):
+          ({dr:'AI 聊天 OpenAI ChatGPT',acz:'Claude 克劳德',go:'Google Gmail 谷歌',tg:'Telegram 电报',lf:'TikTok 抖音'}[id]||'')
+        return [{code:id,name,alias:[v.eng,v.chn,v.name,synonym].filter(x=>x&&x!==name).join(' ').slice(0,160)}]
+      })
+      const result={services:list(ss?.services??ss,false),countries:list(cs?.countries??cs,true)}
+      if(!result.services.length||!result.countries.length)throw new Problem('上游未返回有效的项目或国家目录')
+      return result
+    },
+    async prices(service){
+      const json=parse(await call('getPrices',service?{service}:{}))
+      const rows=[]
+      for(const [country,items] of Object.entries(json||{})){
+        if(!/^\d+$/.test(country))continue
+        for(const [key,item] of Object.entries(items||{})){
+          if(service&&key!==service)continue
+          if(!/^\d+$/.test(String(item?.count)))continue
+          try{
+            const cost=dollars(item.cost)
+            if(cost>0)rows.push({country,service:key,cost,stock:Number(item.count)})
+          }catch{}
+        }
+      }
+      if(!rows.length&&Object.keys(json||{}).length)throw new Problem('上游价格格式不匹配')
+      return rows
+    },
     async balance(){
       const m=/^ACCESS_BALANCE:(\d+(?:\.\d+)?)$/.exec(await call('getBalance'))
       if(!m) throw new Problem('未返回兼容的余额数据')
@@ -83,13 +115,22 @@ export function adapter(p,send=request) {
       if(Number(res.currency)!==840 || cost>cap || !/^\d{1,24}$/.test(ref) || !/^\+?\d{5,16}$/.test(String(res.phoneNumber)))
         throw new Problem('订单币种、成本或号码信息不符')
       const duration=Date.parse(res.activationEnd)-Date.parse(res.activationTime)
-      return {ref,cost,phone:'+'+String(res.phoneNumber).replace(/^\+/,''),ttl:duration>0?Math.min(duration,86400000):1200000}
+      const delay=Date.parse(res.activationCancel)-Date.parse(res.activationTime)
+      return {ref,cost,phone:'+'+String(res.phoneNumber).replace(/^\+/,''),ttl:duration>0?Math.min(duration,86400000):1200000,
+        ...(Number.isFinite(delay)?{cancelDelay:Math.max(delay,0)}:{})}
+    },
+    async cancel(id){
+      const raw=await call('setStatus',{id,status:8})
+      if(raw==='EARLY_CANCEL_DENIED'||raw==='CANCEL_TOO_EARLY')throw new Problem('上游暂不允许取消，请稍后再试')
+      if(raw==='ACCESS_CANCEL'||raw==='STATUS_CANCEL')return {state:p.kind==='grizzly'?'refunded':'review'}
+      throw new Problem('上游尚未确认取消，请刷新查询')
     },
     async poll(id) {
       const raw=await call('getStatus',{id})
-      if(raw.startsWith('STATUS_OK:') && raw.length>10) return {state:'done',sms:raw.slice(10,1010)}
+      if(raw.startsWith('STATUS_OK:') && raw.slice(10).trim()) return {state:'done',sms:raw.slice(10).trim().slice(0,1000)}
       if(/^STATUS_WAIT/.test(raw)) return {state:'waiting'}
-      if(raw==='STATUS_CANCEL') return {state:'closed'}
+      if(raw==='STATUS_CANCEL') return {state:p.kind==='grizzly'?'refunded':'review'}
+      if(raw==='STATUS_REFUNDED')return {state:'refunded'}
       throw new Problem('上游状态待确认')
     }
   }

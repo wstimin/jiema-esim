@@ -20,9 +20,9 @@
 <form id="claim">
 <div class="row"><label for="code">兑换码 <span>CDK</span></label><button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button></div>
 <textarea id="code" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入你的兑换码" required></textarea>
-<button class="primary wide" id="go"><i data-i="Zap"></i><span>领取 / 查询号码</span></button>
+<button class="primary wide" id="go"><i data-i="Zap"></i><span>验证兑换码</span></button>
 </form>
-<div class="tip"><i data-i="ShieldCheck" data-size="16"></i>请妥善保管兑换码，凭原码可查回订单</div>
+<div id="wallet"></div><div class="tip"><i data-i="ShieldCheck" data-size="16"></i>请妥善保管兑换码，凭原码可查回订单</div>
 </section>
 <section class="panel receive">
 <div class="row"><h2><i data-i="MessageSquareText" data-size="21"></i>短信接收区</h2><label class="switch">自动刷新 <input type="checkbox" id="auto" checked></label></div>
@@ -33,9 +33,9 @@
 <section class="panel guide" id="guide">
 <div class="row"><h2>使用指南</h2><button id="faq" class="link">常见问题 <i data-i="ChevronRight" data-size="16"></i></button></div>
 <div class="steps">
-<div><i data-i="KeyRound" data-size="23"></i><div><b>01</b><strong>输入兑换码</strong><p>粘贴商家提供的 CDK，点击领取。</p></div></div>
-<div><i data-i="Smartphone" data-size="23"></i><div><b>02</b><strong>获取号码</strong><p>复制分配的号码，在有效期内使用。</p></div></div>
-<div><i data-i="Mail" data-size="23"></i><div><b>03</b><strong>接收短信</strong><p>保持页面打开，收到后可一键复制。</p></div></div>
+<div><i data-i="KeyRound" data-size="23"></i><div><b>01</b><strong>输入兑换码</strong><p>输入商家提供的 CDK，查看可用次数。</p></div></div>
+<div><i data-i="Smartphone" data-size="23"></i><div><b>02</b><strong>选择项目</strong><p>确认项目和国家后，领取临时号码。</p></div></div>
+<div><i data-i="Mail" data-size="23"></i><div><b>03</b><strong>接收短信</strong><p>收到短信后扣除 1 次，可一键复制。</p></div></div>
 </div></section>
 <footer><span>仅限本人或经授权的短信验证，请勿用于违规用途。</span><a hidden href="/admin"><i data-i="LockKeyhole" data-size="14"></i>管理后台</a></footer>
 </div></main>

@@ -1,0 +1,136 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomBytes} from 'node:crypto'
+import {openStore} from '../store.js'
+import {adapter,grizzly} from '../providers.js'
+import {fakeVendor} from './vendor.mjs'
+import {limitUSD} from '../market.js'
+
+test('new installations have no preconfigured channels, cards or sales',t=>{
+  const s=openStore(':memory:',randomBytes(32))
+  t.after(()=>s.close())
+  const {sources,goods,cards,totals,ledger}=s.admin('overview',{})
+  for(const rows of [sources,goods,cards,ledger,s.catalog().products])assert.deepEqual(rows,[])
+  assert.equal(totals.count,0)
+  assert.throws(()=>s.admin('source',{kind:'demo',name:'fixture',secret:'fixture'}))
+})
+
+function setup(t,opts={}){
+  let now=Date.parse('2026-01-01T15:59:45Z'),buys=[],cancels=0
+  t.mock.method(Date,'now',()=>now)
+  const vendor=fakeVendor()
+  const s=openStore(':memory:',randomBytes(32),()=>({
+    ...vendor,...opts.vendor,
+    buy:async params=>{buys.push(params);return vendor.buy(params)},
+    cancel:async ref=>{cancels++;return opts.cancel?opts.cancel():vendor.cancel(ref)}
+  }))
+  t.after(()=>s.close())
+  s.admin('source',{name:'测试通道',kind:'grizzly',secret:'fixture'})
+  s.admin('plan',{pid:1,uses:3,validity:'forever',services:['chat','mail'],allCountries:true,currency:'USD',price:10,cap:'0.26',name:'测试次数卡',...opts.plan})
+  const [code]=s.admin('issue',{id:1,count:1,sale:10}).codes
+  return {s,code,buys,cancels:()=>cancels,advance:ms=>now+=ms,
+    view:()=>s.redeem({code,inspect:true,service:'chat'}),
+    claim:(revision=0,country='')=>s.redeem({code,claim:true,service:'chat',country,revision}),
+    cancel:(revision=1)=>s.redeem({code,cancel:true,revision})}
+}
+test('directory and price parsing, upstream cancellation time and cancel request',async()=>{
+  const actions=[]
+  const a=adapter({kind:'grizzly',url:grizzly,secret:'fixture'},async url=>{
+    const q=url.searchParams,act=q.get('action')
+    actions.push(act)
+    if(act==='getServicesList')return '{"status":"success","services":[{"code":"test","name":"测试"}]}'
+    if(act==='getCountries')return '{"0":{"id":0,"eng":"Test","chn":"国家"}}'
+    if(act==='getPrices')return '{"0":{"test":{"cost":"0.2","count":5}}}'
+    if(act==='getNumberV2')return JSON.stringify({activationId:11,phoneNumber:12025550100,activationTime:'2026-01-01 12:00:00',activationCancel:'2026-01-01 12:05:00',activationCost:.2,currency:840})
+    if(act==='setStatus'){assert.equal(q.get('status'),'8');assert.equal(q.get('id'),'11');return 'ACCESS_CANCEL'}
+  })
+  const dir=await a.directory()
+  assert.equal(dir.countries[0].code,'0')
+  assert.equal(dir.services[0].code,'test')
+  assert.equal((await a.prices('test'))[0].stock,5)
+  const order=await a.buy({service:'test',country:'0',cap:200000})
+  assert.equal(order.cancelDelay,300000)
+  assert.equal((await a.cancel(order.ref)).state,'refunded')
+  assert.equal(actions.length,5)
+})
+test('concurrent claims reserve a single use, client cannot bypass restrictions',async t=>{
+  const a=setup(t)
+  const view=await a.view()
+  assert.equal(view.total,3)
+  assert.deepEqual(view.countries,[])
+  assert(!JSON.stringify(view).includes('cost'))
+  await assert.rejects(a.claim(0,'12'),/自动分配/)
+  await assert.rejects(a.s.redeem({code:a.code,claim:true,revision:0,service:'video'}))
+  const concurrent=Promise.all(Array.from({length:10},()=>a.claim()))
+  assert(a.s.active())
+  await concurrent
+  assert.equal(a.buys.length,1)
+  assert.equal(a.buys[0].country,'12')
+  assert((await a.view()).locked)
+  await assert.rejects(a.cancel(),/可取消/)
+  assert.equal(a.cancels(),0)
+  a.advance(3500)
+  const released=await a.cancel()
+  assert(!released.locked)
+  assert.equal(released.used,0)
+  assert.equal(a.cancels(),1)
+  await assert.rejects(a.claim(0),/变化/)
+  await a.claim(1)
+  await assert.rejects(a.cancel(1),/变化/)
+})
+test('CNY cap and manual country selection are enforced server side',async t=>{
+  assert.equal(limitUSD(1800000,'CNY',7.2),250000)
+  const a=setup(t,{plan:{manual:true,currency:'CNY',cap:'1.80'}})
+  assert.deepEqual((await a.view()).countries.map(c=>c.code),['12','16'])
+  await assert.rejects(a.claim(0,'36'))
+  await a.claim(0,'16')
+  assert.equal(a.buys[0].cap,250000)
+  assert.equal(a.buys[0].country,'16')
+})
+test('late cancellation sees SMS first, and revenue reconciles to card price over two days',async t=>{
+  const a=setup(t)
+  await a.claim()
+  a.advance(10000)
+  const done=await a.cancel()
+  assert.equal(done.used,1)
+  assert.equal(a.cancels(),0)
+  for(let i=1;i<3;i++){
+    await a.claim(i)
+    a.advance(11000)
+    await Promise.all([a.view(),a.view(),a.s.tick()])
+  }
+  assert.equal((await a.view()).used,3)
+  assert(!(await a.view()).canUse)
+  a.s.admin('expense',{day:'2026-01-02',note:'手续费',amount:.1})
+  const {totals,summary,ledger}=a.s.admin('overview',{})
+  assert.equal(ledger.length,3)
+  assert.equal(totals.sales,1000)
+  assert.equal(totals.spend,432)
+  assert.equal(summary[0].profit,667-288-10)
+  assert.equal(summary[1].sales,333)
+})
+test('timeout cannot release credit without confirmed refund',async t=>{
+  const a=setup(t,{vendor:{poll:async()=>({state:'waiting'})},cancel:()=>{throw Error('network')}})
+  await a.claim()
+  a.advance(5000)
+  await assert.rejects(a.cancel())
+  assert((await a.view()).locked)
+  a.advance(1500000)
+  assert.equal((await a.view()).state,'review')
+  assert.equal((await a.claim(1)).locked,true)
+  a.s.admin('resolve',{id:1,state:'fresh',revision:1})
+  assert.equal((await a.view()).used,0)
+  assert((await a.view()).canUse)
+})
+for(const mode of ['first','issue'])test('validity starts on '+mode,async t=>{
+  const a=setup(t,{plan:{validity:mode,days:1}})
+  a.advance(86400001)
+  if(mode==='first'){
+    assert.equal((await a.view()).until,null)
+    await a.claim()
+    a.advance(86400001)
+    await a.view()
+  }
+  assert(!(await a.view()).canUse)
+  await assert.rejects(a.claim(mode==='first'?1:0),/过期/)
+})

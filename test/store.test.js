@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {fakeVendor} from './vendor.mjs'
 import {openStore} from '../store.js'
 import {createApp} from '../server.js'
 import {randomBytes} from 'node:crypto'
@@ -11,7 +12,7 @@ import {join} from 'node:path'
 
 const key=randomBytes(32)
 const p={name:'测试',kind:'grizzly',secret:'Test-secret-12345678'}
-const g={pid:2,name:'测试',country:'12',region:'地区',service:'test',cap:0.35,price:4.5}
+const g={pid:1,name:'测试',country:'12',region:'地区',service:'test',cap:0.35,price:4.5}
 function init(t,make){
   const s=openStore(':memory:',key,make)
   t.after(()=>s.close())
@@ -19,7 +20,7 @@ function init(t,make){
   s.admin('goods',g)
   return s
 }
-function issue(s){return s.admin('issue',{id:2,count:1}).codes[0]}
+function issue(s){return s.admin('issue',{id:1,count:1}).codes[0]}
 const activation={cost:350000,phone:'+12025550100',ref:'124',ttl:1200000}
 test('Grizzly V2 normalizes price, currency, phone, lifetime and status',async()=>{
   const client=adapter({...p,url:grizzly},async u=>{
@@ -54,7 +55,7 @@ test('repeated concurrent claims only create one purchase',async t=>{
   assert.equal((await s.redeem({code:code.toLowerCase()})).phone,activation.phone)
   assert.ok(!JSON.stringify(s.admin('overview',{})).includes(p.secret))
   assert.ok(!JSON.stringify(s.catalog()).includes('cap'))
-  assert.throws(()=>s.admin('source',{...p,id:2}))
+  assert.throws(()=>s.admin('source',{...p,id:1}))
 })
 test('known rejection is retryable, ambiguous purchase stays in review',async t=>{
   let calls=0
@@ -71,10 +72,10 @@ test('known rejection is retryable, ambiguous purchase stays in review',async t=
 test('pricing guard, multiple providers, routing and suspended supply',async t=>{
   const s=init(t,p=>({balance:async()=>p.kind==='compatible'?12:34}))
   s.admin('source',{kind:'compatible',url:'https://example.org/api',name:'second',secret:'another'})
-  assert.equal(await s.admin('balance',{id:3}).then(r=>r.balance),12)
+  assert.equal(await s.admin('balance',{id:2}).then(r=>r.balance),12)
   assert.throws(()=>s.admin('goods',{...g,price:2.52}))
   const code=issue(s)
-  s.admin('toggle',{id:2,type:'sources'})
+  s.admin('toggle',{id:1,type:'sources'})
   assert.equal(s.catalog().products.length,0)
   await assert.rejects(s.redeem({code,claim:true}))
 })
@@ -97,13 +98,14 @@ test('polling, price snapshot, gross profit, expiry',async t=>{
 })
 test('persistent database reopens with no plaintext secret or CDK',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'mayu-')),file=join(dir,'test.db')
-  const s=openStore(file,key)
+  const s=openStore(file,key,fakeVendor)
   s.admin('source',p)
+  s.admin('goods',g)
   const [code]=s.admin('issue',{id:1,count:1}).codes
   await s.redeem({code,claim:true})
   s.close()
   for(const v of [p.secret,code,'+1 202 555 0148'])assert(!readFileSync(file).includes(v))
-  const again=openStore(file,key)
+  const again=openStore(file,key,fakeVendor)
   assert.equal((await again.redeem({code})).phone,'+1 202 555 0148')
   again.close()
   unlinkSync(file);rmdirSync(dir)

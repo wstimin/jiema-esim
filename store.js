@@ -1,6 +1,8 @@
 import {DatabaseSync} from 'node:sqlite'
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
-import {adapter,grizzly,endpoint,Problem,Declined,dollars} from './providers.js'
+import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
+import {market,planDetails,limitUSD,chinaDay} from './market.js'
+import {openOrders} from './orders.js'
 
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 const codeHash=s=>digest(s.toUpperCase().replace(/[-\s]/g,''))
@@ -40,14 +42,44 @@ export function openStore(path,key,make=adapter) {
   const slug=()=>one('SELECT slug FROM entrance').slug
   const settings=()=>one('SELECT brand,contact,fx FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
-  run("INSERT OR IGNORE INTO sources(id,name,kind,url,secret) VALUES(1,'内置模拟通道','demo','','')")
-  run("INSERT OR IGNORE INTO goods(id,pid,name,region,service,country,cap,price,fx,stock,synced) VALUES(1,1,'演示短信','美国','demo','12',200000,200,7.2,100,?)",Date.now())
+  // Existing installations may still have the retired test provider.
+  db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
+    UPDATE goods SET enabled=0 WHERE pid IN (SELECT id FROM sources WHERE kind='demo');
+    UPDATE cards SET state='void',phone=NULL,sms=NULL WHERE gid IN
+      (SELECT id FROM goods WHERE pid IN (SELECT id FROM sources WHERE kind='demo'));`)
+  function add(table,column){
+    if(!all('PRAGMA table_info('+table+')').some(c=>c.name===column.split(' ')[0]))db.exec('ALTER TABLE '+table+' ADD COLUMN '+column)
+  }
+  add('goods','plan TEXT')
+  add('cards','used INTEGER DEFAULT 0')
+  add('cards','firstAt INTEGER')
+  add('cards','revision INTEGER DEFAULT 0')
+  add('cards','sale INTEGER')
+  add('cards','cancelAt INTEGER')
+  db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
+    CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS one_open ON orders(cid) WHERE state IN ('buying','waiting','review');
+    CREATE INDEX IF NOT EXISTS card_history ON orders(cid,id);
+    CREATE INDEX IF NOT EXISTS order_day ON orders(day);
+    CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY,day TEXT,amount INTEGER,note TEXT);
+    BEGIN IMMEDIATE;
+    UPDATE cards SET sale=(SELECT price FROM goods WHERE id=cards.gid) WHERE sale IS NULL;
+    INSERT INTO orders(cid,state,project,region,started,finished,ref,cost,fx,revenue,spend,day,note)
+    SELECT c.id,c.state,g.name,g.region,c.started,CASE WHEN c.state='done' THEN c.started END,c.ref,c.cost,g.fx,
+      CASE WHEN c.state='done' THEN g.price END,CASE WHEN c.state='done' THEN round(c.cost*g.fx/10000) END,
+      CASE WHEN c.state='done' THEN date(c.started/1000,'unixepoch','+8 hours') END,'旧版订单，收入日按取号日估算'
+    FROM cards c JOIN goods g ON g.id=c.gid WHERE c.state NOT IN ('fresh','void') AND c.revision=0;
+    UPDATE cards SET revision=1,used=CASE WHEN state='done' THEN 1 ELSE 0 END WHERE state NOT IN ('fresh','void') AND revision=0;
+    UPDATE orders SET state='review',note='取号时服务重启，请核对账单' WHERE state='buying';
+    COMMIT;`)
   run("UPDATE cards SET state='review',note='下单期间服务重启，请核对上游账单' WHERE state='buying'")
   const source=id=>{
     const p=one('SELECT * FROM sources WHERE id=?',Number(id))
-    check(p,'供应商不存在')
+    check(p&&p.kind!=='demo','供应商不存在')
     return make({...p,secret:decrypt(p.secret)})
   }
+  const listings=market({source,all,run,one})
+  const orders=openOrders({db,one,all,run,source,settings,listings,encrypt,decrypt,check})
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND p.enabled=1 AND p.kind!='demo' ORDER BY g.id DESC")
     const {brand,contact}=settings()
@@ -59,11 +91,22 @@ export function openStore(path,key,make=adapter) {
     switch(action) {
       case 'overview': return {
         ...settings(),slug:slug(),
-        sources:all('SELECT id,name,kind,url,enabled FROM sources'),
-        goods:all('SELECT * FROM goods ORDER BY id DESC'),
-        totals:one("SELECT count(*) AS count, COALESCE(sum(g.price),0) AS sales, COALESCE(sum(round(c.cost*g.fx/10000)),0) AS spend"+join+"WHERE c.state='done' AND p.kind!='demo'"),
-        cards:all('SELECT c.id,c.tail,c.state,c.created,c.started,c.expires,c.ref,c.cost,c.note,g.name,g.region,g.fx,g.price,p.name AS provider,p.kind'+join+
-          "WHERE c.tail LIKE ? ORDER BY c.id DESC LIMIT 200",'%'+String(b.q||'').replace(/[^a-zA-Z0-9]/g,'').slice(-6))
+        sources:all('SELECT id,name,kind,url,enabled,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind<>\'demo\''),
+        goods:all("SELECT * FROM goods WHERE pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
+        ...orders.report(b),
+        cards:all('SELECT c.id,c.tail,c.state,c.used,c.revision,c.created,c.firstAt,c.started,c.expires,c.ref,c.cost,c.note,g.name,g.region,g.fx,c.sale AS price,g.plan,p.name AS provider,p.kind'+join+
+          "WHERE p.kind!='demo' AND c.tail LIKE ? ORDER BY c.id DESC LIMIT 200",'%'+String(b.q||'').replace(/[^a-zA-Z0-9]/g,'').slice(-6))
+      }
+      case 'directory':return listings.directory(id,!!b.force)
+      case 'prices':{
+        check(/^[\w-]{1,24}$/.test(b.service),'请选择项目')
+        return listings.prices(id,b.service,!!b.force)
+      }
+      case 'expense':{
+        const amount=Math.round(decimal(b.amount,999999)*100)
+        check(amount>0&&/^\d{4}-\d\d-\d\d$/.test(b.day)&&Number.isFinite(Date.parse(b.day))&&b.day<=chinaDay(Date.now()),'请检查日期与支出')
+        run('INSERT INTO expenses(day,amount,note) VALUES(?,?,?)',b.day,amount,field(b.note,80))
+        break
       }
       case 'entrance':{
         const path=field(b.slug,49).replace(/^\//,'')
@@ -87,10 +130,17 @@ export function openStore(path,key,make=adapter) {
           check(old && old.kind===kind && old.url===url,'更换平台或地址请新建供应商')
           check(!one("SELECT c.id"+join+"WHERE g.pid=? AND c.state IN ('buying','waiting','review')",id),'请先处理该通道未结束的订单')
           run('UPDATE sources SET name=?,secret=? WHERE id=?',name,secret,id)
+          listings.invalidate(id)
         }else{
           check(!one('SELECT id FROM sources WHERE name=?',name),'供应商名称重复')
           run('INSERT INTO sources(name,kind,url,secret) VALUES(?,?,?,?)',name,kind,url,secret)
         }
+        return one('SELECT id FROM sources WHERE name=?',name)
+      }
+      case 'manual':{
+        const plan=JSON.parse(one('SELECT plan FROM goods WHERE id=?',id)?.plan||'null')
+        check(plan,'仅次数套餐支持切换手选')
+        run('UPDATE goods SET plan=? WHERE id=?',JSON.stringify({...plan,manual:!plan.manual}),id)
         break
       }
       case 'balance':return source(id).balance().then(balance=>({balance}))
@@ -103,6 +153,14 @@ export function openStore(path,key,make=adapter) {
           return q
         })
       }
+      case 'plan':{
+        const pid=Number(b.pid),fx=settings().fx,plan=planDetails(b,fx)
+        check(one('SELECT id FROM sources WHERE id=? AND enabled=1',pid),'请选择已启用的供应商')
+        const cap=limitUSD(plan.amount,plan.currency,fx),price=Math.round(decimal(b.price,999999)*100)
+        check(price>cap*fx/10000*plan.uses,'整卡售价须高于采购上限乘以次数的折算成本')
+        run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan) VALUES(?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan))
+        break
+      }
       case 'goods': {
         const pid=Number(b.pid),{service,country}=serviceOf(b),cap=dollars(b.cap),price=Math.round(decimal(b.price,999999)*100),fx=settings().fx
         check(one("SELECT id FROM sources WHERE id=? AND enabled=1 AND kind!='demo'",pid),'请选择已启用的正式供应商')
@@ -112,7 +170,8 @@ export function openStore(path,key,make=adapter) {
       }
       case 'toggle':{
         const table=b.type==='goods'?'goods':'sources'
-        check(id>1,'模拟通道仅供后台测试')
+        check(table==='goods'?one("SELECT id FROM goods WHERE id=? AND pid IN (SELECT id FROM sources WHERE kind!='demo')",id):
+          one("SELECT id FROM sources WHERE id=? AND kind!='demo'",id),'记录不存在')
         run('UPDATE '+table+' SET enabled=1-enabled WHERE id=?',id)
         break
       }
@@ -121,69 +180,34 @@ export function openStore(path,key,make=adapter) {
         const count=Number(b.count)
         check(Number.isInteger(count)&&count>=1&&count<=100,'每次可生成 1 至 100 张')
         const codes=[]
+        const g=one('SELECT * FROM goods WHERE id=?',id)
+        const sale=b.sale!=null&&b.sale!==''?Math.round(decimal(b.sale,999999)*100):g.price
+        check(sale>0,'整卡售价必须大于零')
         db.exec('BEGIN IMMEDIATE')
         try{
           for(let i=0;i<count;i++){
             const code='MY-'+randomBytes(15).toString('hex').toUpperCase().match(/.{6}/g).join('-')
-            run('INSERT INTO cards(hash,tail,gid,created) VALUES(?,?,?,?)',codeHash(code),code.slice(-6),id,Date.now())
+            run('INSERT INTO cards(hash,tail,gid,created,sale) VALUES(?,?,?,?,?)',codeHash(code),code.slice(-6),id,Date.now(),sale)
             codes.push(code)
           }
           db.exec('COMMIT')
         }catch(e){db.exec('ROLLBACK');throw e}
         return {codes}
       }
-      case 'resolve':{
-        const row=one('SELECT state FROM cards WHERE id=?',id)
-        check(row && ((row.state==='fresh'&&b.state==='void') || (row.state==='review'&&['fresh','void'].includes(b.state))),'当前状态不可操作')
-        run("UPDATE cards SET state=?,ref=NULL,started=NULL,expires=NULL,cost=NULL,phone=NULL,sms=NULL,note=NULL,last=0 WHERE id=?",b.state,id)
-        break
-      }
+      case 'resolve':return orders.resolve(id,b)
       default:throw new Problem('接口不存在')
     }
     return {ok:true}
   }
-  const get=hash=>one('SELECT c.*,g.name,g.region,g.pid,g.service,g.country,g.cap,p.enabled AS active,p.kind'+join+'WHERE c.hash=?',hash)
-  const polling=new Set()
-  async function update(row){
-    const now=Date.now()
-    if(row.state!=='waiting'||now-row.last<9500||polling.has(row.id))return
-    if(!run("UPDATE cards SET last=? WHERE id=? AND state='waiting' AND last=?",now,row.id,row.last).changes)return
-    polling.add(row.id)
-    let result
-    try {result=await source(row.pid).poll(row.ref)} catch {result={state:'waiting'}}
-    finally {polling.delete(row.id)}
-    if(result.state==='waiting' && now>=row.expires) result={state:'review',note:'号码到期，请核对上游是否扣费'}
-    if(result.state!=='waiting')run("UPDATE cards SET state=?,sms=?,note=? WHERE id=? AND state='waiting'",result.state,result.sms?encrypt(result.sms):null,result.note||null,row.id)
-  }
-  async function redeem({code,claim}){
-    const hash=codeHash(field(code,80))
-    let r=get(hash)
-    check(r && r.state!=='void','兑换码无效或已停用')
-    if(r.state==='fresh'){
-      check(claim===true,'此码尚未兑换，请手动领取')
-      check(r.active,'供应商暂不可用，请联系商家')
-      const now=Date.now()
-      if(run("UPDATE cards SET state='buying',started=?,note=NULL WHERE id=? AND state='fresh'",now,r.id).changes){
-        try {
-          const a=await source(r.pid).buy(r)
-          run("UPDATE cards SET state='waiting',ref=?,phone=?,cost=?,expires=?,last=? WHERE id=?",a.ref,encrypt(a.phone),a.cost,now+a.ttl,now,r.id)
-        } catch(e){
-          const declined=e instanceof Declined
-          run("UPDATE cards SET state=?,note=? WHERE id=?",declined?'fresh':'review',e instanceof Problem?e.message:'下单结果不明',r.id)
-          if(declined)throw new Problem('当前通道不可用，兑换码未核销，请稍后重试或联系商家')
-        }
-      }
-    }else await update(r)
-    r=get(hash)
-    const {name,region,tail,id,expires,state,kind}=r
-    const visible=['waiting','done'].includes(state)&&expires>Date.now()
-    return {name,region,tail,id,expires,serverTime:Date.now(),state:!visible&&['done','waiting'].includes(state)?'expired':state,
-      demo:kind==='demo',phone:visible?decrypt(r.phone):'',sms:visible?decrypt(r.sms):''}
+  let claiming=0
+  async function redeem(b){
+    if(b.claim)claiming++
+    try{return await orders.redeem(codeHash(field(b.code,80)),b)}
+    finally{if(b.claim)claiming--}
   }
   async function tick(){
-    run("UPDATE cards SET phone=NULL,sms=NULL WHERE expires<=? AND phone IS NOT NULL AND state!='waiting'",Date.now())
-    const rows=all("SELECT c.*,g.pid"+join+"WHERE c.state='waiting' AND c.last<=? ORDER BY c.last LIMIT 20",Date.now()-9500)
-    await Promise.all(rows.map(update))
+    listings.sync().catch(()=>{})
+    await orders.tick()
   }
   const sessions={
     set(hash,expires){
@@ -193,6 +217,6 @@ export function openStore(path,key,make=adapter) {
     get:hash=>one('SELECT expires FROM sessions WHERE hash=?',hash)?.expires,
     delete:hash=>run('DELETE FROM sessions WHERE hash=?',hash)
   }
-  const active=()=>!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")
+  const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")
   return {admin,redeem,tick,catalog,slug,sessions,active,close:()=>db.close()}
 }

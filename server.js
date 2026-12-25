@@ -47,11 +47,12 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(limited(ip,'api',180))return json({error:'请求过于频繁，请稍后再试'},429)
       let raw=''
       req.setEncoding('utf8')
-      for await(const s of req){raw+=s;if(raw.length>8192)return json({},413)}
+      for await(const s of req){raw+=s;if(raw.length>32768)return json({},413)}
       let b
       try{b=JSON.parse(raw);if(!b||typeof b!=='object')throw Error()}catch{return json({},400)}
       if(url==='/api/redeem'){
-        if(updates.running()&&b.claim)return json({error:'系统正在更新，请稍后再领取'},503)
+        if(updates.running()&&(b.claim||b.cancel))return json({error:'系统正在更新，请稍后操作'},503)
+        if(b.claim&&typeof b.claim!=='boolean')return json({},400)
         if(b.claim&&limited(ip,'redeem',20))return json({error:'领取频率过高，请稍后再试'},429)
         return json(await store.redeem(b))
       }

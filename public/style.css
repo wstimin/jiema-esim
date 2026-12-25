@@ -41,3 +41,28 @@ article{padding:15px 19px;border:1px solid #e6e5ff;background:#fafaff;border-rad
 .bar .brand{max-width:32%;overflow:hidden}.bar .brand span{overflow:hidden;text-overflow:ellipsis}
 @media(max-width:800px){.bar .brand{max-width:60%}}
 @media(max-width:365px){h1{font-size:22px}.hero p{font-size:12px}.hero:before{background-position:right -67px bottom}.bar nav{font-size:12px}.bar nav svg{width:14px}}
+.pair:has(.pass){align-items:start}.pair:has(.pass) .receive{position:sticky;top:16px;min-height:420px}
+#desk:has(.pass) .hero{height:143px;background-position:right 12% top}
+.redeem:has(.pass) .tabs{margin:15px 0 12px}.redeem:has(.pass) #go{margin-top:12px;min-height:41px}
+#desk:has(.pass) .hero h1{font-size:31px;margin:4px 0 6px}
+#desk:has(.pass) .hero p{font-size:14px}
+.pass{padding:18px 20px;margin:18px 0;background:radial-gradient(circle at 92% 18%,#ffffff23 0 16%,transparent 16.4% 25%,#ffffff12 25.3% 32%,transparent 32.3%),linear-gradient(118deg,#5944e7,#7b67fa);color:white;border-radius:14px}
+.pass strong{overflow-wrap:anywhere}.pass button{white-space:nowrap;font-size:13px;color:white!important}
+.pass small{display:block;color:#f3f0ff;margin-top:6px}
+.counters{display:grid;grid-template-columns:repeat(4,1fr);margin:17px 0 9px;font-size:12px;color:#eeecff}
+.counters span+span{border-left:1px solid #ffffff38;padding-left:15px}
+.counters b{display:block;color:white;font-size:22px;line-height:1.3}
+.pass progress{width:100%;height:5px;appearance:none;border:none;background:#ffffff40;border-radius:5px;display:block;overflow:hidden}
+.pass progress::-webkit-progress-bar{background:transparent}.pass progress::-webkit-progress-value{background:white}
+#services,#countryList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-height:205px;overflow:auto;margin:10px 0 16px}
+#services button,#countryList button,.cardTabs button{border:1px solid var(--line);border-radius:10px;padding:10px;text-align:left;justify-content:start;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+#services button[aria-pressed=true],#countryList button[aria-pressed=true],.cardTabs button[aria-pressed=true]{border-color:#8272ff;color:#5140db;background:#f6f5ff}
+#services small{display:block;font-weight:400;font-size:12px}#services .ic,#countryList small{margin-left:auto}
+.monogram{border-radius:9px;width:31px;height:31px;color:white;font:700 16px Roboto,sans-serif}
+.shade0{background:#399780}.shade1{background:#7062de}.shade2{background:#323656}.shade3{background:#c57146}.shade4{background:#3580cf}
+.selection{color:#616982;font-size:13px;text-align:center;background:#f6f7fc;padding:9px;border-radius:9px}
+#wallet .wide{margin-top:11px}.cardTabs{display:flex;flex-wrap:wrap;gap:5px;margin-top:15px}.cardTabs button{font-size:12px;padding:6px 10px}
+#messages .success{background:#f2fcf9;border-color:#ceefe4}.success .value b{color:#00775c}
+.await{display:flex;align-items:center;gap:8px}.await span{background:#e2a126;width:8px;height:8px;border-radius:100%}.cancel{color:#af443d}
+@media(max-width:800px){.pair:has(.pass) .receive{position:static;min-height:300px}#desk:has(.pass) .hero{height:122px}#desk:has(.pass) .hero h1{font-size:23px}#desk:has(.pass) .hero p{font-size:12px}#desk:has(.pass) .hero:before{background-size:auto 100%}}
+@media(max-width:500px){#services button,#countryList button{padding:9px 7px;gap:5px}.pass{padding:15px}.counters span+span{padding-left:8px}.monogram{width:27px;height:27px}.cardTabs{max-height:130px;overflow:auto}#services .ic{display:none}}
