@@ -29,4 +29,5 @@ domain=$(sed -n 's/^DOMAIN=//p' .env)
 if grep -q '^COMPOSE_PROFILES=panel' .env; then
   printf '请在面板中配置 HTTPS，并反代至 http://127.0.0.1:%s，详见 README。\n' "$(sed -n 's/^LOCAL_PORT=//p' .env)"
 fi
-printf '应用容器已启动。请确认域名与证书就绪后访问 https://%s/admin\n' "$domain"
+slug=$(docker compose exec -T app node -e "const db=new (require('node:sqlite').DatabaseSync)('/data/mayu.sqlite',{readOnly:true});console.log(db.prepare('SELECT slug FROM entrance').get().slug)")
+printf '应用容器已启动。请确认域名与证书就绪后访问 https://%s/%s\n' "$domain" "$slug"

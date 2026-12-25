@@ -21,17 +21,19 @@ export function latest(release){
     throw new Problem('未找到可校验的正式更新包')
   return {version:tag.slice(1),sha}
 }
-async function download(url,limit){
+async function download(url,limit,onProgress){
   try{
     const res=await fetch(url,{headers:{'User-Agent':'Mayu-Updater/'+version},redirect:'follow',signal:AbortSignal.timeout(15000)})
     if(!['api.github.com','github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(new URL(res.url).hostname))throw new Problem('更新地址无效')
     if(!res.ok)throw new Problem('GitHub 返回 '+res.status+'，请检查访问权限或稍后再试')
     let size=0
+    const total=Number(res.headers?.get('content-length'))
     const chunks=[]
     for await(const part of res.body){
       size+=part.byteLength
       if(size>limit)throw new Problem('更新文件过大')
       chunks.push(part)
+      if(total>0)onProgress?.(Math.min(1,size/total))
     }
     return Buffer.concat(chunks)
   }catch(e){
@@ -47,7 +49,8 @@ export const allowed=name=>/^(?:package\.json|[a-zA-Z0-9_-]+\.js|public\/[a-zA-Z
 export async function stage(root,target,report,read=download){
   if(!revision.test(target.sha)||compare(target.version,version)<=0)throw new Problem('无法安装此版本')
   report(12,'正在下载 GitHub 更新包')
-  const raw=await read('https://github.com/'+repo+'/releases/download/v'+target.version+'/mayu-update.json',12*1024*1024)
+  const raw=await read('https://github.com/'+repo+'/releases/download/v'+target.version+'/mayu-update.json',12*1024*1024,
+    ratio=>report(12+Math.floor(28*ratio),'下载更新包 '+Math.floor(ratio*100)+'%'))
   report(42,'正在校验 SHA-256')
   if(createHash('sha256').update(raw).digest('hex')!==target.sha)throw new Problem('更新包校验失败')
   const bundle=JSON.parse(raw)
@@ -101,7 +104,7 @@ export function updater({root,activate,check=findRelease,prepare=stage,active}){
     ;(async()=>{
       const release=await check()
       if(release.sha!==target.sha||release.version!==target.version)throw new Problem('版本标签已变化，请重新检测')
-      report(9,'正在读取文件清单')
+      report(9,'正在获取更新包')
       const dir=await prepare(root,target,report)
       report(78,'正在切换应用版本')
       activate({dir,job:{...job}})
