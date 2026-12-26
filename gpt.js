@@ -1,0 +1,496 @@
+// GPT 协议登录（auth.openai.com）：邮箱 -> 密码 -> 2FA(TOTP) -> 邮箱验证码(从接码地址读取) -> 换取令牌
+// 所有 OpenAI 侧请求走 settings.auto_proxy（如已开启），读取接码地址由调用方直连完成。
+import {request as httpRequest} from 'node:http'
+import {request as httpsRequest} from 'node:https'
+import {createHash, createHmac, randomBytes, randomUUID} from 'node:crypto'
+import {execFile} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import {dirname, join} from 'node:path'
+import zlib from 'node:zlib'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const RUNNER = join(HERE, 'sentinel-runner.js')
+const SDK = join(HERE, 'sentinel-sdk.js')
+
+const AUTH = 'https://auth.openai.com'
+const SENTINEL = 'https://sentinel.openai.com'
+const SENTINEL_SV = '20260810913b'
+const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
+const REDIRECT = 'http://localhost:1455/auth/callback'
+const SCOPE = 'openid email profile offline_access'
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const PROFILE = {
+  user_agent: UA, screen_width: 1920, screen_height: 1080,
+  language: 'en-US', languages: ['en-US', 'en'], platform: 'Win32', vendor: 'Google Inc.',
+  hardware_concurrency: 8, device_memory: 8, max_touch_points: 0, device_pixel_ratio: 1, timezone: 'UTC'
+}
+
+const tryParse = s => { try { return JSON.parse(s) } catch { return null } }
+const b64url = buf => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+// ---------- Cookie jar ----------
+class Jar {
+  constructor() { this.cookies = [] }
+  seed(domain, name, value) { this._set({ name, value, domain, path: '/' }) }
+  setFrom(host, list) {
+    for (const line of list || []) {
+      const [pair, ...attrs] = String(line).split(';')
+      const i = pair.indexOf('='); if (i < 0) continue
+      const name = pair.slice(0, i).trim(), value = pair.slice(i + 1).trim()
+      let domain = host.toLowerCase(), path = '/'
+      for (const a of attrs) {
+        const j = a.indexOf('='); if (j < 0) continue
+        const k = a.slice(0, j).trim().toLowerCase(), v = a.slice(j + 1).trim()
+        if (k === 'domain' && v) domain = v.replace(/^\./, '').toLowerCase()
+        if (k === 'path' && v) path = v
+      }
+      this._set({ name, value, domain, path })
+    }
+  }
+  _set(c) {
+    this.cookies = this.cookies.filter(x => !(x.name === c.name && x.domain === c.domain && x.path === c.path))
+    this.cookies.push(c)
+  }
+  header(host) {
+    host = host.toLowerCase()
+    return this.cookies.filter(c => host === c.domain || host.endsWith('.' + c.domain)).map(c => c.name + '=' + c.value).join('; ')
+  }
+}
+
+// ---------- HTTP ----------
+function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = null, timeout = 30000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url)
+    const isHttps = u.protocol === 'https:'
+    const mod = isHttps ? httpsRequest : httpRequest
+    const payload = body == null ? null : Buffer.from(body)
+    const h = { ...headers, host: u.host }
+    if (payload && !Object.keys(h).some(k => k.toLowerCase() === 'content-length')) h['content-length'] = String(payload.length)
+    let done = false
+    const fail = e => { if (!done) { done = true; reject(e) } }
+    const respond = res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => {
+        if (done) return
+        done = true
+        let buf = Buffer.concat(chunks)
+        try {
+          const enc = String(res.headers['content-encoding'] || '').toLowerCase()
+          if (enc === 'gzip') buf = zlib.gunzipSync(buf)
+          else if (enc === 'deflate') buf = zlib.inflateSync(buf)
+          else if (enc === 'br') buf = zlib.brotliDecompressSync(buf)
+        } catch {}
+        resolve({ status: res.statusCode, headers: res.headers, body: buf.toString('utf8') })
+      })
+      res.on('error', fail)
+    }
+    const send = socket => mod({
+      hostname: u.hostname, port: Number(u.port || (isHttps ? 443 : 80)),
+      path: u.pathname + u.search, method, headers: h, agent: false,
+      ...(socket ? { socket } : {}), ...(isHttps ? { servername: u.hostname } : {})
+    }, respond)
+    if (proxy && isHttps) {
+      const p = new URL(proxy)
+      const auth = p.username ? 'Basic ' + Buffer.from(decodeURIComponent(p.username) + ':' + decodeURIComponent(p.password)).toString('base64') : null
+      const tunnel = httpRequest({
+        host: p.hostname, port: Number(p.port || 80), method: 'CONNECT',
+        path: u.hostname + ':' + (u.port || 443),
+        headers: auth ? { 'Proxy-Authorization': auth } : {}
+      })
+      tunnel.setTimeout(timeout, () => tunnel.destroy(new Error('proxy timeout')))
+      tunnel.on('connect', (res, socket) => {
+        if (res.statusCode !== 200) { socket.destroy(); fail(new Error('代理连接失败 ' + res.statusCode)); return }
+        const req = send(socket)
+        req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
+        req.on('error', fail)
+        req.end(payload || undefined)
+      })
+      tunnel.on('error', fail)
+      tunnel.end()
+    } else {
+      const req = send(null)
+      req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
+      req.on('error', fail)
+      req.end(payload || undefined)
+    }
+  })
+}
+
+function createSession(proxy) {
+  const s = { proxy: proxy || null, jar: new Jar(), deviceId: randomUUID(), sentinelSid: randomUUID(), loggingId: randomUUID(), navId: randomUUID(), frameLoaded: false }
+  for (const d of ['chatgpt.com', 'auth.openai.com', 'sentinel.openai.com']) {
+    s.jar.seed(d, 'oai-did', s.deviceId)
+    s.jar.seed(d, 'oai-locale', 'en-US')
+  }
+  return s
+}
+
+async function req(s, url, { method = 'GET', headers = {}, body = null, timeout = 30000 } = {}) {
+  const u = new URL(url)
+  const h = { ...headers }
+  const c = s.jar.header(u.hostname)
+  if (c) h.cookie = h.cookie ? h.cookie + '; ' + c : c
+  const r = await rawRequest(url, { method, headers: h, body, proxy: s.proxy, timeout })
+  if (r.headers['set-cookie']) s.jar.setFrom(u.hostname, r.headers['set-cookie'])
+  try {
+    const d = tryParse(r.body)
+    const meta = d && (d['oai-client-auth-session'] || d.auth_session || d.authSession)
+    if (meta) s.authSession = meta
+  } catch {}
+  return r
+}
+
+const isCallback = u => {
+  try {
+    const x = new URL(u)
+    return (x.hostname === 'localhost' || x.hostname === '127.0.0.1') && x.port === '1455' && x.pathname === '/auth/callback'
+  } catch { return false }
+}
+
+async function follow(s, url, { headers = {}, method = 'GET', max = 15, stopAt = null } = {}) {
+  let cur = url
+  for (let i = 0; i < max; i++) {
+    if (stopAt && stopAt(cur)) return { url: cur, stopped: true, status: 0, headers: {}, body: '' }
+    const r = await req(s, cur, { method, headers })
+    const loc = r.headers.location
+    if (r.status >= 300 && r.status < 400 && loc) {
+      const next = new URL(loc, cur).href
+      if (stopAt && stopAt(next)) return { ...r, url: next, stopped: true }
+      if ([301, 302, 303].includes(r.status)) { method = 'GET' }
+      cur = next
+      continue
+    }
+    return { ...r, url: cur }
+  }
+  throw new Error('重定向次数过多')
+}
+
+// ---------- headers ----------
+function commonHeaders() {
+  return {
+    'user-agent': UA,
+    'accept-language': 'en-US,en;q=0.9',
+    'sec-ch-ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"Windows"',
+    'accept-encoding': 'gzip, deflate, br'
+  }
+}
+function authHeaders(referer) {
+  const h = {
+    ...commonHeaders(), accept: 'application/json', 'content-type': 'application/json',
+    'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty',
+    priority: 'u=1, i', origin: AUTH
+  }
+  if (referer) h.referer = referer
+  return h
+}
+function navHeaders(referer = '', userInitiated = true, target = AUTH) {
+  let site = 'none'
+  if (referer) site = referer.startsWith(target) ? 'same-origin' : (referer.startsWith('https://chatgpt.com') || referer.startsWith('https://auth.openai.com') || referer.startsWith('https://sentinel.openai.com') ? 'cross-site' : 'none')
+  const h = {
+    ...commonHeaders(),
+    accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+    'sec-fetch-site': site, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document',
+    priority: 'u=0, i', 'upgrade-insecure-requests': '1'
+  }
+  if (referer) h.referer = referer
+  if (userInitiated) h['sec-fetch-user'] = '?1'
+  return h
+}
+function sentinelReqHeaders() {
+  return {
+    ...commonHeaders(), accept: '*/*', 'content-type': 'text/plain;charset=UTF-8',
+    origin: SENTINEL, referer: `${SENTINEL}/backend-api/sentinel/frame.html?sv=${SENTINEL_SV}`,
+    'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', priority: 'u=1, i'
+  }
+}
+function sentinelFrameHeaders() {
+  return {
+    ...commonHeaders(),
+    accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+    referer: AUTH + '/', 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe',
+    priority: 'u=0, i', 'upgrade-insecure-requests': '1'
+  }
+}
+
+// ---------- Sentinel ----------
+function runSentinel(payload) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [RUNNER], {
+      env: { ...process.env, OPENAI_SENTINEL_SDK_FILE: SDK, TZ: PROFILE.timezone },
+      cwd: HERE, timeout: 90000, maxBuffer: 8 * 1024 * 1024
+    }, (err, stdout, stderr) => {
+      if (err) return reject(new Error('sentinel 运行失败: ' + String(stderr || err.message).slice(0, 200)))
+      const out = tryParse(stdout)
+      if (!out) return reject(new Error('sentinel 输出无效'))
+      resolve(out)
+    })
+    child.stdin.end(JSON.stringify(payload))
+  })
+}
+
+function formatSo(value, challenge, deviceId, flow) {
+  const v = String(value || '').trim()
+  if (!v) return ''
+  if (v.startsWith('{')) {
+    const data = tryParse(v) || {}
+    if (!data || typeof data.so !== 'string' || !data.so.trim()) throw new Error('SO token 无效')
+    data.c = challenge; data.id = deviceId; data.flow = flow
+    return JSON.stringify(data)
+  }
+  return JSON.stringify({ so: v, c: challenge, id: deviceId, flow })
+}
+
+async function sentinelHeaders(s, flow) {
+  if (!s.frameLoaded) {
+    s.frameLoaded = true
+    try { await follow(s, `${SENTINEL}/backend-api/sentinel/frame.html?sv=${SENTINEL_SV}`, { headers: sentinelFrameHeaders() }) } catch {}
+  }
+  const cookie = `oai-did=${s.deviceId}; oai-locale=en-US`
+  const base = { flow, device_id: s.deviceId, ...PROFILE, cookie, sentinel_sid: s.sentinelSid }
+  const pre = await runSentinel({ ...base, action: 'requirements', challenge: {}, request_p: '' })
+  const p = pre.request_p
+  if (!p) throw new Error('未生成 requirements')
+  const r = await req(s, `${SENTINEL}/backend-api/sentinel/req`, { method: 'POST', headers: sentinelReqHeaders(), body: JSON.stringify({ p, id: s.deviceId, flow }) })
+  const data = tryParse(r.body)
+  if (!data || !data.token) throw new Error('challenge 异常 HTTP ' + r.status)
+  const solved = await runSentinel({ ...base, action: 'solve', challenge: data, request_p: p, behavior_duration_ms: 4200 })
+  const token = solved.token
+  if (!token) throw new Error('未生成 token')
+  const parsed = typeof token === 'string' ? (tryParse(token) || {}) : token
+  const headers = { 'openai-sentinel-token': typeof token === 'string' ? token : JSON.stringify(token) }
+  if (solved.so_token) headers['openai-sentinel-so-token'] = formatSo(solved.so_token, parsed.c || data.token, s.deviceId, flow)
+  return headers
+}
+
+// ---------- TOTP ----------
+function base32Decode(str) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  let bits = 0, value = 0
+  const out = []
+  for (const ch of String(str).toUpperCase().replace(/=+$/, '').replace(/[\s-]/g, '')) {
+    const idx = alphabet.indexOf(ch); if (idx < 0) continue
+    value = (value << 5) | idx; bits += 5
+    if (bits >= 8) { out.push((value >>> (bits - 8)) & 0xff); bits -= 8 }
+  }
+  return Buffer.from(out)
+}
+export function totp(secret, now = Date.now()) {
+  let s = String(secret || '').trim()
+  if (s.toLowerCase().startsWith('otpauth://')) {
+    const m = s.match(/[?&]secret=([^&]+)/i); s = m ? decodeURIComponent(m[1]) : ''
+  }
+  const key = base32Decode(s)
+  const counter = Math.floor(now / 1000 / 30)
+  const buf = Buffer.alloc(8); buf.writeBigUInt64BE(BigInt(counter))
+  const mac = createHmac('sha1', key).update(buf).digest()
+  const off = mac[mac.length - 1] & 0x0f
+  return ((mac.readUInt32BE(off) & 0x7fffffff) % 1000000).toString().padStart(6, '0')
+}
+
+// ---------- response helpers ----------
+const lower = d => JSON.stringify(d || {}).toLowerCase()
+const resText = d => lower(d)
+function pageType(d) { return String(d?.page?.type || '').trim() }
+function continueUrl(d) {
+  if (!d) return ''
+  const p = d.page || {}
+  return String(d.continue_url || d.external_url || d.redirect_url || d.url || p.continue_url || p.external_url || p.redirect_url || p.url || '')
+}
+function factorId(d, cont) {
+  const p = d?.page?.payload || {}
+  const v = d?.factor_id || d?.id || p.factor_id || p.id || (String(cont).includes('/mfa-challenge/') ? String(cont).replace(/\/+$/, '').split('/').pop() : '')
+  return String(v || '')
+}
+const isPasswordStep = d => ['log-in/password', 'login/password', 'password_verify', '"page":"password"', '"type":"password"', '"type":"login_password"'].some(x => resText(d).includes(x))
+const isEmailOtpStep = d => ['email-verification', 'email_otp', 'email-otp', 'email_otp_send'].some(x => resText(d).includes(x))
+const isMfaStep = (d, cont = '') => String(cont).toLowerCase().includes('/mfa-challenge/') || ['mfa-challenge', 'mfa_challenge', 'totp', '"type":"mfa"'].some(x => resText(d).includes(x))
+const isPhoneStep = d => ['add-phone', 'add_phone', 'phone-verification', 'phone_verification', 'phone_otp'].some(x => resText(d).includes(x))
+
+function expectJson(r, label) {
+  const data = tryParse(r.body)
+  if (r.status < 200 || r.status >= 300 || !data || data.error || data.success === false) {
+    let msg = ''
+    if (data && data.error) msg = typeof data.error === 'string' ? data.error : (data.error.message || data.error.code || JSON.stringify(data.error))
+    if (!msg) msg = String(r.body || '').slice(0, 200)
+    throw new Error(label + '失败 HTTP ' + r.status + ': ' + msg)
+  }
+  return data
+}
+
+// ---------- auth steps ----------
+async function submitEmail(s, email) {
+  const headers = { ...authHeaders(AUTH + '/log-in'), ...(await sentinelHeaders(s, 'authorize_continue')) }
+  const r = await req(s, AUTH + '/api/accounts/authorize/continue', { method: 'POST', headers, body: JSON.stringify({ username: { kind: 'email', value: email } }) })
+  if (r.status !== 200 && r.status !== 204) {
+    const d = tryParse(r.body)
+    throw new Error('提交邮箱失败 HTTP ' + r.status + ': ' + String(d ? (d.error?.message || d.error || r.body) : r.body).slice(0, 200))
+  }
+  return tryParse(r.body) || {}
+}
+async function passwordVerify(s, password) {
+  const headers = { ...authHeaders(AUTH + '/log-in/password'), ...(await sentinelHeaders(s, 'password_verify')) }
+  const r = await req(s, AUTH + '/api/accounts/password/verify', { method: 'POST', headers, body: JSON.stringify({ password }) })
+  if (r.status !== 200) {
+    const d = tryParse(r.body)
+    throw new Error('密码验证失败 HTTP ' + r.status + ': ' + String(d ? (d.error?.message || d.error || r.body) : r.body).slice(0, 200))
+  }
+  return tryParse(r.body) || {}
+}
+async function mfaIssue(s, factor) {
+  const r = await req(s, AUTH + '/api/accounts/mfa/issue_challenge', { method: 'POST', headers: authHeaders(AUTH + '/mfa-challenge'), body: JSON.stringify({ id: factor, type: 'totp', force_fresh_challenge: false }) })
+  if (r.status !== 200) throw new Error('MFA challenge 失败 HTTP ' + r.status)
+  return tryParse(r.body) || {}
+}
+async function mfaVerify(s, factor, code) {
+  const r = await req(s, AUTH + '/api/accounts/mfa/verify', { method: 'POST', headers: authHeaders(AUTH + '/mfa-challenge/' + factor), body: JSON.stringify({ id: factor, type: 'totp', code }) })
+  if (r.status !== 200) throw new Error('2FA 验证失败 HTTP ' + r.status + ': ' + String(r.body).slice(0, 200))
+  return tryParse(r.body) || {}
+}
+async function emailOtpValidate(s, code) {
+  const headers = { ...authHeaders(AUTH + '/email-verification'), ...(await sentinelHeaders(s, 'email_otp_validate')) }
+  const r = await req(s, AUTH + '/api/accounts/email-otp/validate', { method: 'POST', headers, body: JSON.stringify({ code }) })
+  if (r.status !== 200) {
+    const d = tryParse(r.body)
+    const code2 = d?.error?.code || d?.error?.type || ''
+    throw new Error('邮箱验证码提交失败 HTTP ' + r.status + (code2 ? ' (' + code2 + ')' : '') + ': ' + String(r.body).slice(0, 160))
+  }
+  return tryParse(r.body) || {}
+}
+
+function decodeMeta(value) {
+  if (value && typeof value === 'object') return value
+  if (typeof value !== 'string' || !value) return {}
+  try {
+    const seg = value.split('.')[0]
+    const pad = '='.repeat((4 - seg.length % 4) % 4)
+    return JSON.parse(Buffer.from(seg.replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64').toString('utf8'))
+  } catch { return {} }
+}
+function workspaceId(s, data) {
+  const pick = p => { for (const w of p?.workspaces || []) if (w && w.id) return String(w.id); return '' }
+  for (const c of s.jar.cookies) if (c.name === 'oai-client-auth-session') { const id = pick(decodeMeta(c.value)); if (id) return id }
+  return pick(decodeMeta(data?.['oai-client-auth-session'] || data?.auth_session || data?.authSession || s.authSession))
+}
+
+async function selectWorkspace(s, data) {
+  const wid = workspaceId(s, data)
+  if (!wid) return null
+  const r = await req(s, AUTH + '/api/accounts/workspace/select', { method: 'POST', headers: authHeaders(AUTH + '/sign-in-with-chatgpt/codex/consent'), body: JSON.stringify({ workspace_id: wid }) })
+  const loc = r.headers.location
+  if (loc && isCallback(new URL(loc, AUTH).href)) return new URL(loc, AUTH).href
+  const j = tryParse(r.body) || {}
+  let next = j.redirect_url || j.continue_url || j.url || j.next || j.location || loc || ''
+  if (!next) return null
+  next = new URL(next, AUTH).href
+  const f = await follow(s, next, { headers: navHeaders(AUTH + '/', false), stopAt: isCallback })
+  return f.stopped ? f.url : (isCallback(f.url) ? f.url : null)
+}
+
+async function exchangeCode(s, code, verifier) {
+  const body = new URLSearchParams({ grant_type: 'authorization_code', client_id: CLIENT_ID, code, redirect_uri: REDIRECT, code_verifier: verifier }).toString()
+  const r = await req(s, AUTH + '/oauth/token', { method: 'POST', headers: { ...commonHeaders(), accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body })
+  const tok = tryParse(r.body) || {}
+  if (r.status !== 200 || !tok.access_token) throw new Error('换取令牌失败 HTTP ' + r.status + ': ' + String(r.body).slice(0, 200))
+  return tok
+}
+
+async function refreshFlow(proxy, refreshToken) {
+  const s = createSession(proxy)
+  const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: CLIENT_ID }).toString()
+  const r = await req(s, AUTH + '/oauth/token', { method: 'POST', headers: { ...commonHeaders(), accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' }, body })
+  const tok = tryParse(r.body) || {}
+  if (r.status !== 200 || !tok.access_token) throw new Error('刷新令牌失败 HTTP ' + r.status + ': ' + String(r.body).slice(0, 200))
+  return tok
+}
+
+// ---------- main login flow ----------
+async function loginFlow({ email, password, totpSecret, proxy, getCode, step }) {
+  const s = createSession(proxy)
+  const verifier = b64url(randomBytes(64))
+  const challenge = b64url(createHash('sha256').update(verifier).digest())
+  const state = b64url(randomBytes(32))
+  const qs = new URLSearchParams({
+    client_id: CLIENT_ID, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPE, state,
+    code_challenge: challenge, code_challenge_method: 'S256', prompt: 'login',
+    id_token_add_organizations: 'true', codex_cli_simplified_flow: 'true',
+    'ext-oai-did': s.deviceId, auth_session_logging_id: s.loggingId, screen_hint: 'login_or_signup'
+  })
+  await follow(s, `${AUTH}/oauth/authorize?${qs}`, { headers: navHeaders('', true) })
+
+  step('提交邮箱')
+  let data = await submitEmail(s, email)
+  let pwdDone = false, mfaDone = false, otpDone = false
+  for (let i = 0; i < 8; i++) {
+    const cont = continueUrl(data)
+    if (isPasswordStep(data) && !pwdDone) {
+      if (!password) throw new Error('该账号需要密码登录，但未提供登录密码')
+      pwdDone = true; step('提交密码')
+      data = await passwordVerify(s, password)
+      continue
+    }
+    if (isMfaStep(data, cont) && !mfaDone) {
+      if (!totpSecret) throw new Error('该账号需要 2FA 动态码，但未提供可用的 2FA 密钥')
+      mfaDone = true; step('提交 2FA 动态码')
+      const fid = factorId(data, cont)
+      if (!fid) throw new Error('未获取到 MFA factor_id')
+      await mfaIssue(s, fid)
+      data = await mfaVerify(s, fid, totp(totpSecret))
+      continue
+    }
+    if (isEmailOtpStep(data) && !otpDone) {
+      otpDone = true
+      step('等待邮箱验证码')
+      const code = await getCode()
+      step('提交邮箱验证码')
+      data = await emailOtpValidate(s, code)
+      continue
+    }
+    break
+  }
+  if (isPhoneStep(data)) throw new Error('上游要求手机号验证，当前流程不支持')
+
+  let callback = null
+  const cont = continueUrl(data)
+  if (cont) {
+    const r = await follow(s, new URL(cont, AUTH).href, { headers: navHeaders(AUTH + '/', false), stopAt: isCallback })
+    callback = r.stopped ? r.url : (isCallback(r.url) ? r.url : null)
+  }
+  if (!callback) callback = await selectWorkspace(s, data)
+  if (!callback) throw new Error('登录流程结束但未获取到授权回调')
+
+  const cu = new URL(callback)
+  const gerr = cu.searchParams.get('error')
+  if (gerr) throw new Error('授权服务器返回错误: ' + gerr + ' ' + (cu.searchParams.get('error_description') || ''))
+  const code = cu.searchParams.get('code')
+  if (!code) throw new Error('授权回调缺少 code')
+  const st = cu.searchParams.get('state')
+  if (st && st !== state) throw new Error('state 不匹配')
+
+  step('换取令牌')
+  const tokens = await exchangeCode(s, code, verifier)
+  return { tokens, code }
+}
+
+export async function gptLogin({ email, password, secret, proxy, getCode, onStep }) {
+  const step = typeof onStep === 'function' ? onStep : () => {}
+  const rawSecret = String(secret || '').trim()
+  const clean = rawSecret.replace(/\s/g, '')
+  const totpLike = /^[A-Z2-7]{16,64}$/i.test(clean)
+  if (rawSecret && !totpLike) {
+    // 第三段是 RefreshToken：先尝试直接刷新令牌
+    step('刷新令牌')
+    try {
+      const tokens = await refreshFlow(proxy, rawSecret)
+      return { tokens, mode: 'refresh' }
+    } catch (e) {
+      if (!password) throw e
+    }
+  }
+  if (!password) throw new Error('缺少登录密码')
+  step('打开 GPT 登录')
+  const out = await loginFlow({ email, password, totpSecret: totpLike ? clean : '', proxy, getCode, step })
+  return { tokens: out.tokens, code: out.code, mode: 'login' }
+}

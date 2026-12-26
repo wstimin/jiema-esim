@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite'
 import {request as httpRequest} from 'node:http'
 import {request as httpsRequest} from 'node:https'
+import {gptLogin} from './gpt.js'
 
 const proxyFetch=async(url,proxy)=>{
   const u=new URL(url)
@@ -98,6 +99,10 @@ export function openStore(path,key,make=adapter) {
   add('settings','auto_proxy TEXT')
   add('settings','auto_proxy_type TEXT DEFAULT "dynamic"')
   add('settings','auto_proxy_enabled INTEGER DEFAULT 0')
+  add('auto_accounts','password TEXT')
+  add('auto_accounts','secret TEXT')
+  add('auto_accounts','tokens TEXT')
+  add('auto_jobs','cdk_hash TEXT')
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS one_open ON orders(cid) WHERE state IN ('buying','waiting','review');
@@ -337,15 +342,21 @@ export function openStore(path,key,make=adapter) {
     run('INSERT INTO auto_jobs(hash,cdk_hash,mode,status,total,created) VALUES(?,?,?,?,?,?)',jobHash,hash,'auto','running',accounts.length,now)
     const jobId=one('SELECT id FROM auto_jobs WHERE hash=?',jobHash).id
     for(const a of accounts){
-      run('INSERT INTO auto_accounts(job_id,account,type,status,sms_url,created) VALUES(?,?,?,?,?,?)',
-        jobId,String(a.account).slice(0,200),String(a.type||'auto').slice(0,20), 'pending',String(a.sms_url||'').slice(0,2000),now)
+      run('INSERT INTO auto_accounts(job_id,account,type,status,sms_url,password,secret,created) VALUES(?,?,?,?,?,?,?,?)',
+        jobId,String(a.account).slice(0,200),String(a.type||'auto').slice(0,20), 'pending',String(a.sms_url||'').slice(0,2000),
+        a.password?encrypt(String(a.password).slice(0,512)):'',a.secret?encrypt(String(a.secret).slice(0,512)):'',now)
     }
     return {job_id:jobId,hash:jobHash,total:accounts.length}
   }
   function autoJob(id){
     const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(id))
     if(!job)return null
-    const accounts=all('SELECT id,account,type,status,phone,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+    const accounts=all('SELECT id,account,type,status,phone,code,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+      .map(a=>{
+        let tokens=null
+        if(a.tokens){try{tokens=JSON.parse(decrypt(a.tokens))}catch{}}
+        return {...a,tokens}
+      })
     return {...job,accounts}
   }
   function autoList(code){
@@ -358,12 +369,26 @@ export function openStore(path,key,make=adapter) {
   }
   const AUTO_CONCURRENCY = 3
   let autoActive = 0
+  // 直连读取接码地址里的 6 位验证码；wait=true 时轮询等待（GPT 触发邮件后验证码才到）
+  async function smsCode(smsUrl,{wait=false,timeoutMs=120000}={}){
+    const deadline=Date.now()+timeoutMs
+    for(;;){
+      try{
+        const res=await fetch(smsUrl,{signal:AbortSignal.timeout(15000)})
+        const text=await res.text()
+        const m=text.match(/(\d{6})/)
+        if(m)return m[1]
+      }catch{}
+      if(!wait||Date.now()>=deadline)return ''
+      await new Promise(r=>setTimeout(r,3000))
+    }
+  }
   async function autoProcess(){
     if(autoActive >= AUTO_CONCURRENCY)return
     const jobs=all("SELECT id FROM auto_jobs WHERE status IN ('pending','running')")
     for(const job of jobs){
       if(autoActive >= AUTO_CONCURRENCY)break
-      const pending=all(`SELECT a.id,a.account,a.sms_url FROM auto_accounts a
+      const pending=all(`SELECT a.id,a.account,a.sms_url,a.password,a.secret FROM auto_accounts a
         WHERE a.job_id=? AND a.status='pending' LIMIT 5`,job.id)
       if(!pending.length){
         const remaining=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status IN ('pending','processing')",job.id).n
@@ -380,25 +405,29 @@ export function openStore(path,key,make=adapter) {
         autoActive++
         run('UPDATE auto_accounts SET status=? WHERE id=?','processing',acc.id)
         const smsUrl=acc.sms_url
-        if(!smsUrl){run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','failed','缺少接码地址',acc.id);autoActive--;continue}
+        const password=acc.password?decrypt(acc.password):''
+        const secret=acc.secret?decrypt(acc.secret):''
         try{
-          let text
-          const proxyRow=one("SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1")
-          const proxySetting=proxyRow?.auto_proxy?.trim()
-          if(proxyRow?.auto_proxy_enabled && proxySetting){
-            text=await proxyFetch(smsUrl,proxySetting)
+          if(password||secret){
+            // GPT 流程：协议登录 -> 触发/提交邮箱验证码 -> 换取令牌
+            if(!smsUrl)throw new Error('缺少接码地址')
+            const proxyRow=one("SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1")
+            const proxy=proxyRow?.auto_proxy_enabled&&proxyRow.auto_proxy?.trim()?proxyRow.auto_proxy.trim():null
+            const out=await gptLogin({
+              email:acc.account,password,secret,proxy,
+              getCode:async()=>{const c=await smsCode(smsUrl,{wait:true});if(!c)throw new Error('未读取到邮箱验证码');return c},
+              onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
+            })
+            run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
           }else{
-            const res=await fetch(smsUrl,{signal:AbortSignal.timeout(15000)})
-            text=await res.text()
-          }
-          const m=text.match(/(\d{6})/)
-          if(m){
-            run('UPDATE auto_accounts SET status=?,phone=?,code=?,result=?,finished=? WHERE id=?','done',m[1],m[1],'验证成功',Date.now(),acc.id)
-          }else{
-            run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','未读取到验证码',Date.now(),acc.id)
+            // 仅接码地址：直连读取一次验证码
+            if(!smsUrl){run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','failed','缺少接码地址',acc.id);continue}
+            const code=await smsCode(smsUrl)
+            if(code)run('UPDATE auto_accounts SET status=?,phone=?,code=?,result=?,finished=? WHERE id=?','done',code,code,'验证成功',Date.now(),acc.id)
+            else run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','未读取到验证码',Date.now(),acc.id)
           }
         }catch(e){
-          run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','接码地址请求失败',Date.now(),acc.id)
+          run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed',String(e?.message||'处理失败').slice(0,200),Date.now(),acc.id)
         }finally{
           autoActive--
         }
@@ -418,9 +447,13 @@ export function openStore(path,key,make=adapter) {
   async function autoExport(jobId){
     const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(jobId))
     check(job,'作业不存在')
-    const rows=all('SELECT account,type,phone,code,status,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
-    const header='账号,类型,手机号,验证码,状态,结果,创建时间,完成时间\n'
-    const body=rows.map(r=>[r.account,r.type||'auto',r.phone||'',r.code||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\n')
+    const rows=all('SELECT account,type,phone,code,status,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+    const header='账号,类型,手机号,验证码,状态,结果,创建时间,完成时间,访问令牌,刷新令牌\n'
+    const body=rows.map(r=>{
+      let at='',rt=''
+      if(r.tokens){try{const t=JSON.parse(decrypt(r.tokens));at=t.access_token||'';rt=t.refresh_token||''}catch{}}
+      return [r.account,r.type||'auto',r.phone||'',r.code||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():'',at,rt].map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')
+    }).join('\n')
     return header+body
   }
   async function tick(){
