@@ -60,10 +60,25 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/catalog')return json(store.catalog())
       if(!url.startsWith('/api/')){
         if(url==='/admin.html')return json({},404)
-        const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url
+        const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url
         if(!assets.has(file))return json({},404)
         res.writeHead(200,{'Content-Type':types[extname(file)]+';charset=utf-8'})
         return res.end(assets.get(file))
+      }
+      // 自主接码 API（允许 GET）
+      if(url==='/api/auto/export'){
+        const job_id=Number(new URL(req.url,'http://x').searchParams.get('job_id'))
+        const csv=await store.autoExport(job_id)
+        res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="auto-job-'+job_id+'.csv"'})
+        return res.end(csv)
+      }
+      const autoJobMatch=url.match(/^\/api\/auto\/job\/(\d+)$/)
+      if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1])))
+      const autoAccountMatch=url.match(/^\/api\/auto\/account\/(\d+)$/)
+      if(autoAccountMatch)return json(store.autoAccount(Number(autoAccountMatch[1])))
+      if(url==='/api/auto/list'){
+        const params=new URL(req.url,'http://x').searchParams
+        return json(store.autoList(params.get('code')))
       }
       if(req.method!=='POST'||req.headers['content-type']!=='application/json'||
         (req.headers.origin && new URL(req.headers.origin).host!==req.headers.host))return json({error:'请求来源不匹配'},403)
@@ -73,12 +88,6 @@ export function createApp(store,adminKey,secure=true,options={}) {
       for await(const s of req){raw+=s;if(raw.length>(url==='/api/admin/project'?98304:32768))return json({},413)}
       let b
       try{b=JSON.parse(raw);if(!b||typeof b!=='object')throw Error()}catch{return json({},400)}
-      if(url==='/api/redeem'){
-        if(updates.running()&&(b.claim||b.cancel))return json({error:'系统正在更新，请稍后操作'},503)
-        if(b.claim&&typeof b.claim!=='boolean')return json({},400)
-        if(b.claim&&limited(ip,'redeem',20))return json({error:'领取频率过高，请稍后再试'},429)
-        return json(await store.redeem(b))
-      }
       const session=req.headers.cookie?.match(/(?:^|; *)mayu=([a-f0-9]+)/)?.[1]
       function grant(){
         const token=randomBytes(32).toString('hex')
@@ -95,6 +104,15 @@ export function createApp(store,adminKey,secure=true,options={}) {
         grant()
         return json({ok:true})
       }
+      if(url==='/api/redeem'){
+        if(updates.running()&&(b.claim||b.cancel))return json({error:'系统正在更新，请稍后操作'},503)
+        if(b.claim&&typeof b.claim!=='boolean')return json({},400)
+        if(b.claim&&limited(ip,'redeem',20))return json({error:'领取频率过高，请稍后再试'},429)
+        return json(await store.redeem(b))
+      }
+      if(url==='/api/auto/validate')return json(await store.autoValidate(b))
+      if(url==='/api/auto/submit')return json(await store.autoSubmit(b))
+      if(url==='/api/auto/cancel')return json(await store.autoCancel(b))
       if(!session||!(sessions.get(sessionHash(session))>Date.now()))return json({error:'请登录管理后台'},401)
       if(url==='/api/logout'){sessions.delete(sessionHash(session));return json({ok:true})}
       if(!url.startsWith('/api/admin/'))return json({},404)

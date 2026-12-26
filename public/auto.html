@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>码屿 · 自主接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/auto.js"></script></head>
+<body>
+<header><div class="wrap bar">
+<a href="/" class="brand"><img src="/logo.svg" alt="" width="37"><span id="brand">码屿</span></a>
+<nav><a href="/" class="link"><i data-i="ArrowLeft" data-size="16"></i>返回接码工作台</a></nav>
+</div></header>
+<main id="desk">
+<div class="wrap">
+<section class="hero"><div>
+<div class="eyebrow"><span></span> AUTO SMS WORKSPACE</div>
+<h1>自主接码<span>自动</span></h1>
+<p>提交账号与接码地址，系统自动读取验证码并完成验证，完成后导出结果。</p></div></section>
+
+<section class="panel redeem">
+<h2><i data-i="Ticket" data-size="21"></i>验证兑换码</h2>
+<div class="row"><label for="code">兑换码 <span>CDK · 自动模式</span></label><button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button></div>
+<textarea id="code" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入自动模式 CDK" required></textarea>
+<button class="primary wide" id="validate"><i data-i="Zap"></i><span>验证 CDK</span></button>
+<div id="wallet" class="card"></div>
+<div class="tip"><i data-i="ShieldCheck" data-size="16"></i>仅支持「自动模式」的 CDK，验证后可提交账号</div>
+</section>
+
+<section class="panel receive">
+<div class="row"><h2><i data-i="Users" data-size="21"></i>提交账号</h2></div>
+<div class="row"><label for="accounts">账号列表 <span>每行一个，可混合粘贴</span></label></div>
+<textarea id="accounts" rows="6" spellcheck="false" placeholder="邮箱----登录密码----2FA密钥----接码地址
+示例: user@example.com----pass123----ABCDEFGHIJK----https://sms.example.com/fetch?key=xxx"></textarea>
+<div class="row format"><i data-i="FileText" data-size="16"></i><div>
+格式：<code>邮箱----登录密码----2FA密钥----接码地址</code><br>
+<code>邮箱----登录密码----RefreshToken----接码地址</code><br>
+字段之间建议使用四个半角横线（----），接码地址为系统自动读取验证码的 URL。
+</div></div>
+<button class="primary wide" id="submit"><i data-i="Send" data-size="16"></i><span>提交自动处理</span></button>
+</section>
+
+<section class="panel guide" id="progress" hidden>
+<div class="row"><h2><i data-i="Activity" data-size="21"></i>处理进度</h2><span id="jobStatus" class="tag pending">待处理</span></div>
+<div class="counters"><span>总数<b id="cntTotal">0</b></span><span>成功<b id="cntSuccess">0</b></span><span>失败<b id="cntFail">0</b></span></div>
+<div id="accountList"></div>
+<div class="row bottom" id="exportRow" hidden><button class="primary wide" id="export"><i data-i="Download" data-size="16"></i><span>导出结果 CSV</span></button></div>
+</section>
+
+<footer><span>仅限本人或经授权的账号验证，请勿用于违规用途。</span></footer>
+</div></main>
+<dialog><div class="row"><h2 id="title"></h2><button class="outline" aria-label="关闭" id="close"><i data-i="X"></i></button></div><div id="details"></div></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

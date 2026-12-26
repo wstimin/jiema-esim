@@ -180,7 +180,8 @@ function supplier(id){
     ${field('priority','优先级（数字小的优先）','',p?.priority??100,'type="number" min="1" max="9999"')}
     ${select('kind','接口类型',option('grizzly','GrizzlySMS · 灰熊')+option('compatible','兼容接口 · USD'))}
     <label>API 密钥<input type="password" name="secret" maxlength="512" autocomplete="new-password" placeholder="${p?'留空保留原密钥':'加密保存'}" ${p?'':'required'}></label>
-    <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label></div>
+    <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label>
+    ${field('proxy','代理地址（可选，如 http://user:pass@ip:port）','',p?.proxy||'')}</div>
     <p>同优先级下优先选择低价。更换平台或账号请添加新通道，已有订单始终由原通道处理。</p>
     ${submit(p?'保存更改':'保存并同步')}</form>`+
     (p?details([['上次目录同步',time(p.synced)],['上次查询余额',time(p.checked)],['余额',p.balance==null?'未查询':'$'+p.balance]])+
@@ -282,6 +283,7 @@ function planForm(create){
       ${select('currency','采购上限币种',option('USD','USD · 美元')+option('CNY','CNY · 人民币'))}
       ${field('cap','单次采购上限','例如 0.25','','type="number" min=".000001" step=".000001"')}
       ${select('scope','适用范围',option('all','通用卡 · 全部上架项目')+option('some','专用卡 · 指定项目'))}
+      ${select('mode','CDK 模式',option('manual','手动模式 · 用户自己取号查短信')+option('auto','自动模式 · 自主接码自动读码'))}
       ${create?field('count','生成张数','',1,'type="number" min="1" max="100"'):''}
     </div>
     <div id="specific" hidden>${picker('services','项目')}</div>
@@ -296,7 +298,7 @@ function planForm(create){
         ${submit(create?'生成 CDK':'保存并上架')}</form>`)
   const f=$('#sheet form'),{scope,days,validity,manual,uses,price,cap,currency}=f.elements
   const [projects,regions]=Array.from(f.querySelectorAll('.pick'),node=>initPicker(node))
-  f.selection=()=>({manual:manual.checked,services:[...projects],countries:[...regions],allServices:scope.value==='all',allCountries:!regions.size})
+  f.selection=()=>({manual:manual.checked,mode:mode.value,services:[...projects],countries:[...regions],allServices:scope.value==='all',allCountries:!regions.size})
   f.oninput=()=>{
     $('#specific').hidden=scope.value==='all'
     days.disabled=validity.value==='forever'

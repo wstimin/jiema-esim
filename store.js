@@ -1,4 +1,37 @@
 import {DatabaseSync} from 'node:sqlite'
+import {request as httpRequest} from 'node:http'
+import {request as httpsRequest} from 'node:https'
+
+const proxyFetch=async(url,proxy)=>{
+  const u=new URL(url)
+  const p=new URL(proxy)
+  // HTTP CONNECT tunnel to the proxy, then TLS to target
+  return new Promise((resolve,reject)=>{
+    const tunnel=httpRequest({
+      host:p.hostname,port:Number(p.port||80),method:'CONNECT',
+      path:u.hostname+':'+(u.port||443),
+      headers:{'Proxy-Authorization':'Basic '+Buffer.from((p.username||'')+':'+(p.password||'')).toString('base64')}
+    })
+    tunnel.on('connect',(res,socket)=>{
+      if(res.statusCode!==200){socket.destroy();reject(new Error('proxy connect failed'));return}
+      const req=httpsRequest({
+        hostname:u.hostname,port:u.port||443,path:u.pathname+u.search,
+        socket,agent:false,timeout:15000
+      },res2=>{
+        let body=''
+        res2.setEncoding('utf8')
+        res2.on('data',s=>{body+=s;if(body.length>1024*1024)req.destroy(new Error('size'))})
+        res2.on('end',()=>res2.statusCode===200?resolve(body):reject(new Error('status')))
+        res2.on('error',reject)
+      })
+      req.on('error',reject)
+      req.on('timeout',()=>req.destroy(new Error('timeout')))
+      req.end()
+    })
+    tunnel.on('error',reject)
+    tunnel.end()
+  })
+}
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
 import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
 import {market,planDetails,limitUSD,chinaDay} from './market.js'
@@ -36,7 +69,9 @@ export function openStore(path,key,make=adapter) {
     "CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY,name TEXT UNIQUE,kind TEXT,url TEXT,secret TEXT,enabled INTEGER DEFAULT 1);" +
     "CREATE TABLE IF NOT EXISTS goods(id INTEGER PRIMARY KEY,pid INTEGER REFERENCES sources(id),name TEXT,region TEXT,service TEXT,country TEXT,cap INTEGER,price INTEGER,fx REAL,enabled INTEGER DEFAULT 1,stock INTEGER,synced INTEGER);" +
     "CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,tail TEXT,gid INTEGER REFERENCES goods(id),state TEXT DEFAULT 'fresh',created INTEGER,started INTEGER,expires INTEGER,ref TEXT,phone TEXT,cost INTEGER,sms TEXT,note TEXT,last INTEGER DEFAULT 0);" +
-    "CREATE INDEX IF NOT EXISTS bystate ON cards(state,last)")
+    "CREATE INDEX IF NOT EXISTS bystate ON cards(state,last);" +
+    "CREATE TABLE IF NOT EXISTS auto_jobs(id INTEGER PRIMARY KEY,hash TEXT,cdk_tail TEXT,mode TEXT DEFAULT 'auto',status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);" +
+    "CREATE TABLE IF NOT EXISTS auto_accounts(id INTEGER PRIMARY KEY,job_id INTEGER REFERENCES auto_jobs(id),account TEXT,type TEXT DEFAULT 'auto',status TEXT DEFAULT 'pending',sms_url TEXT,phone TEXT,code TEXT,result TEXT,created INTEGER,finished INTEGER,cost INTEGER DEFAULT 0);")
   run("INSERT OR IGNORE INTO settings VALUES(1,'码屿','',7.2,?)",encrypt('mayu'))
   db.exec("CREATE TABLE IF NOT EXISTS entrance(id INTEGER PRIMARY KEY,slug TEXT NOT NULL);" +
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
@@ -58,6 +93,9 @@ export function openStore(path,key,make=adapter) {
   add('cards','revision INTEGER DEFAULT 0')
   add('cards','sale INTEGER')
   add('cards','cancelAt INTEGER')
+  add('goods','mode TEXT DEFAULT "manual"')
+  add('cards','mode TEXT DEFAULT "manual"')
+  if(!all('PRAGMA table_info(auto_jobs)').some(c=>c.name==='cdk_hash'))db.exec('ALTER TABLE auto_jobs ADD COLUMN cdk_hash TEXT')
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS one_open ON orders(cid) WHERE state IN ('buying','waiting','review');
@@ -78,6 +116,7 @@ export function openStore(path,key,make=adapter) {
   add('sources','priority INTEGER DEFAULT 100')
   add('sources','balance REAL')
   add('sources','checked INTEGER')
+  add('sources','proxy TEXT')
   add('orders','pid INTEGER REFERENCES sources(id)')
   add('orders','provider TEXT')
   db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
@@ -108,7 +147,7 @@ export function openStore(path,key,make=adapter) {
         const where=join+"WHERE (p.kind IS NULL OR p.kind!='demo') AND (c.tail LIKE ? OR g.name LIKE ?) AND (?='' OR c.state=?)"
         const args=['%'+q.slice(-6),'%'+q+'%',String(b.state||''),String(b.state||'')]
         return {...settings(),slug:slug(),strategy:registry.strategy(),
-          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
+          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced,proxy FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
           goods:all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
           ...orders.report(b,{args,size,offset}),
           cardCount:one('SELECT count(*) n'+where,...args).n,
@@ -166,9 +205,9 @@ export function openStore(path,key,make=adapter) {
             run('UPDATE sources SET secret=?,balance=NULL,checked=NULL WHERE id=?',encrypt(field(b.secret,512)),id)
             listings.invalidate(id)
           }
-          run('UPDATE sources SET name=?,priority=? WHERE id=?',name,priority,id)
+          run('UPDATE sources SET name=?,priority=?,proxy=? WHERE id=?',name,priority,b.proxy??'',id)
         }else{
-          run('INSERT INTO sources(name,kind,url,secret,priority) VALUES(?,?,?,?,?)',name,kind,url,encrypt(field(b.secret,512)),priority)
+          run('INSERT INTO sources(name,kind,url,secret,priority,proxy) VALUES(?,?,?,?,?,?)',name,kind,url,encrypt(field(b.secret,512)),priority,b.proxy??'')
         }
         registry.invalidate()
         return one('SELECT id FROM sources WHERE name=?',name)
@@ -201,7 +240,7 @@ export function openStore(path,key,make=adapter) {
         }
         const cap=limitUSD(plan.amount,plan.currency,fx),price=Math.round(decimal(b.price,999999)*100)
         check(price>cap*fx/10000*plan.uses,'整卡售价须高于采购上限乘以次数的折算成本')
-        return {id:run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan) VALUES(?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan)).lastInsertRowid}
+        return {id:run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan,mode) VALUES(?,?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan),b.mode||'manual').lastInsertRowid}
       }
       case 'createCards':{
         db.exec('BEGIN IMMEDIATE')
@@ -239,7 +278,7 @@ export function openStore(path,key,make=adapter) {
         try{
           for(let i=0;i<count;i++){
             const code='MY-'+randomBytes(15).toString('hex').toUpperCase().match(/.{6}/g).join('-')
-            run('INSERT INTO cards(hash,tail,gid,created,sale) VALUES(?,?,?,?,?)',codeHash(code),code.slice(-6),id,Date.now(),sale)
+            run('INSERT INTO cards(hash,tail,gid,created,sale,mode) VALUES(?,?,?,?,?,?)',codeHash(code),code.slice(-6),id,Date.now(),sale,g.mode)
             codes.push(code)
           }
           if(!nested)db.exec('COMMIT')
@@ -257,9 +296,129 @@ export function openStore(path,key,make=adapter) {
     try{return await orders.redeem(codeHash(field(b.code,80)),b)}
     finally{if(b.claim)claiming--}
   }
+  async function autoValidate(b){
+    const code=field(b.code,80)
+    const hash=codeHash(code)
+    const card=one(`SELECT c.*,g.name,g.region,g.price,g.mode,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,hash)
+    check(card&&card.state!=='void','兑换码无效或已停用')
+    const now=Date.now()
+    const plan=card.plan?JSON.parse(card.plan):null
+    const total=plan?.uses||1
+    check(card.mode==='auto','此 CDK 为手动模式，无法用于自主接码')
+    check(!card.expires||card.expires>now,'卡片已过期')
+    check(card.used<total,'次数已用完')
+    return {name:card.name,tail:card.tail,mode:card.mode,used:card.used,total,expires:card.expires,price:card.price}
+  }
+  async function autoSubmit(b){
+    const code=field(b.code,80)
+    const hash=codeHash(code)
+    const card=one(`SELECT c.id,c.hash,c.used,c.expires,g.mode,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,hash)
+    check(card&&card.state!=='void','兑换码无效或已停用')
+    check(card.mode==='auto','此 CDK 为手动模式')
+    const plan=card.plan?JSON.parse(card.plan):null
+    const total=plan?.uses||1
+    const now=Date.now()
+    check(!card.expires||card.expires>now,'卡片已过期')
+    const accounts=Array.isArray(b.accounts)?b.accounts.filter(a=>typeof a==='object'&&a.account):[]
+    check(accounts.length>0&&accounts.length<=500,'账号数量须在 1 至 500 之间')
+    const need=accounts.length
+    check(card.used+need<=total,'剩余次数不足，当前剩余 '+(total-card.used)+' 次')
+    const jobHash=digest(Math.random().toString()+Date.now())
+    run('INSERT INTO auto_jobs(hash,cdk_hash,mode,status,total,created) VALUES(?,?,?,?,?,?)',jobHash,hash,'auto','running',accounts.length,now)
+    const jobId=one('SELECT id FROM auto_jobs WHERE hash=?',jobHash).id
+    for(const a of accounts){
+      run('INSERT INTO auto_accounts(job_id,account,type,status,sms_url,created) VALUES(?,?,?,?,?,?)',
+        jobId,String(a.account).slice(0,200),String(a.type||'auto').slice(0,20), 'pending',String(a.sms_url||'').slice(0,2000),now)
+    }
+    return {job_id:jobId,hash:jobHash,total:accounts.length}
+  }
+  function autoJob(id){
+    const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(id))
+    if(!job)return null
+    const accounts=all('SELECT id,account,type,status,phone,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+    return {...job,accounts}
+  }
+  function autoList(code){
+    const hash=codeHash(field(code,80))
+    const jobs=all('SELECT id,hash,status,total,success,fail,created,finished FROM auto_jobs WHERE cdk_hash=? ORDER BY id DESC LIMIT 50',hash)
+    return jobs
+  }
+  function autoAccount(id){
+    return one('SELECT * FROM auto_accounts WHERE id=?',Number(id))
+  }
+  const AUTO_CONCURRENCY = 3
+  let autoActive = 0
+  async function autoProcess(){
+    if(autoActive >= AUTO_CONCURRENCY)return
+    const jobs=all("SELECT id FROM auto_jobs WHERE status IN ('pending','running')")
+    for(const job of jobs){
+      if(autoActive >= AUTO_CONCURRENCY)break
+      const pending=all(`SELECT a.id,a.account,a.sms_url,s.proxy FROM auto_accounts a
+        JOIN auto_jobs j ON j.id=a.job_id
+        JOIN cards c ON c.hash=j.cdk_hash
+        JOIN goods g ON g.id=c.gid
+        LEFT JOIN sources s ON s.id=g.pid
+        WHERE a.job_id=? AND a.status='pending' LIMIT 5`,job.id)
+      if(!pending.length){
+        const remaining=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status IN ('pending','processing')",job.id).n
+        if(!remaining){
+          const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",job.id).n
+          const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",job.id).n
+          run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','done',succ,fail,Date.now(),job.id)
+        }
+        continue
+      }
+      run('UPDATE auto_jobs SET status=? WHERE id=? AND status=?','running',job.id,'pending')
+      for(const acc of pending){
+        if(autoActive >= AUTO_CONCURRENCY)break
+        autoActive++
+        run('UPDATE auto_accounts SET status=? WHERE id=?','processing',acc.id)
+        const smsUrl=acc.sms_url
+        if(!smsUrl){run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','failed','缺少接码地址',acc.id);autoActive--;continue}
+        try{
+          let text
+          if(acc.proxy){
+            text=await proxyFetch(smsUrl,acc.proxy)
+          }else{
+            const res=await fetch(smsUrl,{signal:AbortSignal.timeout(15000)})
+            text=await res.text()
+          }
+          const m=text.match(/(\d{6})/)
+          if(m){
+            run('UPDATE auto_accounts SET status=?,phone=?,code=?,result=?,finished=? WHERE id=?','done',m[1],m[1],'验证成功',Date.now(),acc.id)
+          }else{
+            run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','未读取到验证码',Date.now(),acc.id)
+          }
+        }catch(e){
+          run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','接码地址请求失败',Date.now(),acc.id)
+        }finally{
+          autoActive--
+        }
+      }
+    }
+  }
+  async function autoCancel(b){
+    const id=Number(b.job_id)
+    const job=one('SELECT * FROM auto_jobs WHERE id=?',id)
+    check(job,'作业不存在')
+    run('UPDATE auto_accounts SET status=? WHERE job_id=? AND status IN ("pending","processing")','failed',id)
+    const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",id).n
+    const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",id).n
+    run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,Date.now(),id)
+    return {ok:true}
+  }
+  async function autoExport(jobId){
+    const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(jobId))
+    check(job,'作业不存在')
+    const rows=all('SELECT account,type,phone,code,status,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+    const header='账号,类型,手机号,验证码,状态,结果,创建时间,完成时间\n'
+    const body=rows.map(r=>[r.account,r.type||'auto',r.phone||'',r.code||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\n')
+    return header+body
+  }
   async function tick(){
     listings.sync().catch(()=>{})
     await orders.tick()
+    autoProcess().catch(()=>{})
   }
   db.exec('CREATE TABLE IF NOT EXISTS admin_password(id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash BLOB NOT NULL)')
   const sessions={
@@ -279,5 +438,6 @@ export function openStore(path,key,make=adapter) {
     delete:hash=>run('DELETE FROM sessions WHERE hash=?',hash)
   }
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")
-  return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close()}
+  return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),
+    autoValidate,autoSubmit,autoJob,autoList,autoAccount,autoCancel,autoExport}
 }
