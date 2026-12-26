@@ -72,7 +72,7 @@ export function openStore(path,key,make=adapter) {
     "CREATE INDEX IF NOT EXISTS bystate ON cards(state,last);" +
     "CREATE TABLE IF NOT EXISTS auto_jobs(id INTEGER PRIMARY KEY,hash TEXT,cdk_tail TEXT,mode TEXT DEFAULT 'auto',status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);" +
     "CREATE TABLE IF NOT EXISTS auto_accounts(id INTEGER PRIMARY KEY,job_id INTEGER REFERENCES auto_jobs(id),account TEXT,type TEXT DEFAULT 'auto',status TEXT DEFAULT 'pending',sms_url TEXT,phone TEXT,code TEXT,result TEXT,created INTEGER,finished INTEGER,cost INTEGER DEFAULT 0);")
-  run("INSERT OR IGNORE INTO settings VALUES(1,'码屿','',7.2,?)",encrypt('mayu'))
+  run("INSERT OR IGNORE INTO settings(id,brand,contact,fx,proof) VALUES(1,'码屿','',7.2,?)",encrypt('mayu'))
   db.exec("CREATE TABLE IF NOT EXISTS entrance(id INTEGER PRIMARY KEY,slug TEXT NOT NULL);" +
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
