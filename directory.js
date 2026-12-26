@@ -60,7 +60,7 @@ export function openDirectory({db,all,one,run}){
   const lookup=(pid,kind,code)=>index().locals.get(key(pid,kind,code))
   function manage(b){
     const unit=index().units.get(Number(b.id))
-    if(!unit)throw new Problem('项目或国家不存在')
+    if(unit?.kind!=='countries')throw new Problem('国家或地区不存在')
     if(b.action==='toggle')run('UPDATE units SET enabled=1-enabled WHERE id=?',unit.id)
     else if(b.action==='move'){
       const target=index().units.get(Number(b.target))

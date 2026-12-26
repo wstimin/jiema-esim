@@ -2,6 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
 import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
 import {market,planDetails,limitUSD,chinaDay} from './market.js'
+import {openProjects} from './projects.js'
 import {openDirectory} from './directory.js'
 import {openOrders} from './orders.js'
 
@@ -87,7 +88,9 @@ export function openStore(path,key,make=adapter) {
     check(p&&p.kind!=='demo','供应商不存在')
     return make({...p,secret:decrypt(p.secret)})
   }
-  const listings=market({source,all,run,one,registry})
+  const projects=openProjects({db,one,all,run,registry})
+  const catalogUnits=()=>[...projects.index().list,...registry.index().list.filter(x=>x.kind==='countries')]
+  const listings=market({source,all,run,one,registry,projects})
   const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
@@ -113,7 +116,10 @@ export function openStore(path,key,make=adapter) {
             ' ORDER BY c.id DESC LIMIT ? OFFSET ?',...args,size,offset)
         }
       }
-      case 'units':return registry.index().list
+      case 'units':return catalogUnits()
+      case 'library':return projects.library(b)
+      case 'project':return projects.save(b)
+      case 'publish':return projects.toggle(b)
       case 'unit':return registry.manage(b)
       case 'quotes':return listings.quotes(field(b.service,24),!!b.force)
       case 'strategy':{
@@ -190,7 +196,7 @@ export function openStore(path,key,make=adapter) {
         const pid=b.pid==null?null:Number(b.pid),fx=settings().fx,plan=planDetails(b,fx)
         if(pid!==null)check(one("SELECT id FROM sources WHERE id=? AND enabled=1 AND kind!='demo'",pid),'请选择已启用的供应商')
         else for(const kind of ['services','countries']){
-          const allowed=new Set(registry.index().list.filter(u=>u.kind===kind&&u.enabled).map(u=>u.code))
+          const allowed=new Set(catalogUnits().filter(u=>u.kind===kind&&u.enabled).map(u=>u.code))
           check(plan[kind].every(code=>allowed.has(code)),'项目或国家已变更，请重新选择')
         }
         const cap=limitUSD(plan.amount,plan.currency,fx),price=Math.round(decimal(b.price,999999)*100)
@@ -264,5 +270,5 @@ export function openStore(path,key,make=adapter) {
     delete:hash=>run('DELETE FROM sessions WHERE hash=?',hash)
   }
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")
-  return {admin,redeem,tick,catalog,slug,sessions,active,close:()=>db.close()}
+  return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close()}
 }

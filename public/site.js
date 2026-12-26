@@ -89,7 +89,7 @@ function logo(name){
 function chooseProjects(r){
   const box=$('#services')
   if(!box)return
-  box.innerHTML=filter(r.services,$('#serviceSearch').value).map(s=>`<button type="button" data-project="${esc(s.code)}" aria-pressed="${s.code===r.service}">${logo(s.name)}<span>${esc(s.name)}<small>库存 ${s.stock}</small></span>${s.code===r.service?icon('CircleCheck',16):''}</button>`).join('')||'<p>暂无匹配项目</p>'
+  box.innerHTML=filter(r.services,$('#serviceSearch').value).map(s=>`<button type="button" data-project="${esc(s.code)}" aria-pressed="${s.code===r.service}">${s.icon?'<img class="monogram" alt="" src="'+esc(s.icon)+'">':logo(s.name)}<span>${esc(s.name)}<small>${s.category?esc(s.category)+' · ':''}库存 ${s.stock}</small></span>${s.code===r.service?icon('CircleCheck',16):''}</button>`).join('')||'<p>'+($('#serviceSearch').value?'暂无匹配项目':'当前没有符合此卡范围且有库存的上架项目')+'</p>'
 }
 function chooseCountries(r){
   if(!$('#countryList'))return
@@ -111,7 +111,7 @@ function wallet(){
     <div class="counters"><span>可用次数<b>${left}</b></span><span>已使用<b>${r.used}</b></span><span>冻结中<b>${Number(r.locked)}</b></span><span>总次数<b>${r.total}</b></span></div>
     <progress value="${left}" max="${r.total}"></progress><small>${date}</small></div>`+
     (r.canUse?(r.custom?`<div class="row"><strong>选择项目</strong><button class="link" id="retryOptions">${icon('RefreshCw',14)}刷新项目</button></div>
-      <input id="serviceSearch" type="search" placeholder="搜索项目名称或代码" aria-label="搜索项目"><div id="services"></div>
+      <input id="serviceSearch" type="search" placeholder="搜索项目名称或分类" aria-label="搜索项目"><div id="services"></div>
       ${r.warning?'<p>'+esc(r.warning)+'</p>':''}
       ${r.manual&&r.service?' <strong>选择国家或地区</strong><input id="regionSearch" type="search" aria-label="搜索国家" placeholder="搜索国家或地区"><div id="countryList"></div>':''}
       <div class="selection">${esc(serviceOf(r)?.name||'待选项目')} · ${esc(region)} · 成功后扣 1 次</div>`:
@@ -139,6 +139,7 @@ async function request(r,action){
   try{
     const data=await api('redeem',{code:r.code,inspect,claim,cancel,service:r.service,country:r.country,revision:r.revision})
     if(!items.includes(r))return
+    if(inspect){r.services=[];r.countries=[];r.warning=''}
     Object.assign(r,data,{offset:data.serverTime-Date.now(),error:''})
     if(inspect&&!serviceOf(r)){r.service='';r.country=''}
     if(r.country&&!r.countries?.some(c=>c.code===r.country))r.country=''

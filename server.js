@@ -23,7 +23,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
   return createServer(async(req,res)=>{
     const url=req.url.split('?')[0]
     const ip=secure?req.headers['x-real-ip']||req.socket.remoteAddress:req.socket.remoteAddress
-    res.setHeader('Content-Security-Policy',"default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('Cache-Control','no-store')
@@ -34,6 +34,12 @@ export function createApp(store,adminKey,secure=true,options={}) {
     try{
       if(options.ready&&!options.ready())return json({error:'启动中'},503)
       if(url==='/health')return json({ok:true,version})
+      if(/^\/project-icon\/\d+$/.test(url)){
+        const png=store.projectIcon(Number(url.split('/').pop()))
+        if(!png)return json({},404)
+        res.writeHead(200,{'Content-Type':'image/png'})
+        return res.end(png)
+      }
       if(url==='/api/catalog')return json(store.catalog())
       if(!url.startsWith('/api/')){
         if(url==='/admin.html')return json({},404)
@@ -47,7 +53,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(limited(ip,'api',180))return json({error:'请求过于频繁，请稍后再试'},429)
       let raw=''
       req.setEncoding('utf8')
-      for await(const s of req){raw+=s;if(raw.length>32768)return json({},413)}
+      for await(const s of req){raw+=s;if(raw.length>(url==='/api/admin/project'?98304:32768))return json({},413)}
       let b
       try{b=JSON.parse(raw);if(!b||typeof b!=='object')throw Error()}catch{return json({},400)}
       if(url==='/api/redeem'){

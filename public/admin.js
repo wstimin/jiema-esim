@@ -1,10 +1,11 @@
 import {$,api,esc as e,icon,icons,copy,notify,money,time,labels} from './common.js'
+import {workbench} from './projects.js'
 icons()
 const pages={
- home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','项目管理'],countries:['Globe2','国家管理'],
+ home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','前台项目'],library:['Layers3','上游项目库'],countries:['Globe2','国家管理'],
  cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],
  settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
-let d,page,range={},units=[],seq=0
+let d,page,range={},units=[],seq=0,workspace
 const pager={number:1,size:20,q:'',state:''}
 const drawer=$('#drawer')
 const post=(k,b={})=>api('admin/'+k,b)
@@ -83,8 +84,8 @@ function settings(){
 }
 
 
-const unitKind=()=>page==='projects'?'services':'countries'
-const getUnit=id=>units.find(x=>x.id===+id)
+const unitKind=()=>['projects','library'].includes(page)?'services':'countries'
+const getUnit=id=>units.find(x=>x.id===+id&&x.kind===unitKind())
 function sources(){
   const active=d.sources.filter(x=>x.enabled).length
   return `<div class="route row"><i>${icon('Radio',21)}</i><div><strong>新订单分配</strong><p>${active} 个通道已启用 · 库存与采购上限始终生效</p></div>
@@ -95,14 +96,14 @@ function sources(){
       (r.balance==null?'—':'$'+r.balance)+btn('balance',r.id,'查询'),r.priority,r.synced?time(r.synced):'尚未同步',status(r.enabled),btn('edit',r.id,'管理')],'添加供应商后，系统将自动同步项目和国家'))
 }
 function directoryPage(){
-  const projects=page==='projects',kind=unitKind(),list=units.filter(u=>u.kind===kind)
-  return block(toolbar(projects?'项目名称或代码':'国家名称或代码',btn('syncAll',0,'同步全部目录'))+
+  const kind=unitKind(),list=units.filter(u=>u.kind===kind)
+  return block(toolbar('国家名称或代码',btn('syncAll',0,'同步全部目录'))+
     directoryList(list,r=>[r.name,r.alias,r.code,...r.links.map(x=>sourceName(x.pid))].join(' '),
-      (projects?'项目':'国家 / 地区')+'|关联供应商|在用通道|状态|操作',r=>{
+      '国家 / 地区'+'|关联供应商|在用通道|状态|操作',r=>{
         const ids=[...new Set(r.links.map(x=>x.pid))]
         return ['<strong>'+e(r.name)+'</strong><small>'+e(r.code)+'</small>',e(ids.slice(0,2).map(sourceName).join('、')||'未关联')+(ids.length>2?' 等 '+ids.length+' 家':''),
           ids.filter(id=>d.sources.find(s=>s.id===id)?.enabled).length,status(r.enabled),
-          (projects?btn('quotes',r.id,'报价'):'')+btn('unit',r.id,'管理')]
+          btn('unit',r.id,'管理')]
       },'请先在供应商管理中添加通道并同步目录'))
 }
 const scopeLabel=g=>!g.plan?'旧版单次':g.plan.services.length?'指定项目':'通用'
@@ -122,6 +123,7 @@ function orders(){
       '#'+r.id+'<small>…'+e(r.tail)+'</small>',e(r.project)+'<small>'+e(r.region)+'</small>',e(r.provider),tag(r.state),time(r.finished||r.started),btn('order',r.id,'详情')]))+pagination(d.orderCount))
 }
 function openSheet(title,body){
+  drawer.classList.remove('wideSheet')
   $('#sheetTitle').textContent=title
   $('#sheet').innerHTML=body
   $('#error').hidden=true
@@ -154,7 +156,7 @@ function supplier(id){
 }
 function unitDetails(id){
   const u=getUnit(id)
-  openSheet(page==='projects'?'项目详情':'国家或地区',`<form id="rename" data-id="${id}">${field('name','前台显示名称','',u.name,'maxlength="100"')}
+  openSheet('国家或地区',`<form id="rename" data-id="${id}">${field('name','前台显示名称','',u.name,'maxlength="100"')}
     <div class="tools">${submit('保存名称')}${btn('unitToggle',id,u.enabled?'停用':'启用')}</div></form>
     <h3>上游关联</h3><p>名称相同的条目自动合并。不同名称可手动改绑，修改会影响后续新订单。</p>
     ${table('供应商|上游名称 / 代码|操作',u.links.map((x,i)=>[e(sourceName(x.pid)),e(x.name)+'<small>'+e(x.local)+'</small>',btn('move',id+'-'+i,'改绑')]))}`)
@@ -168,10 +170,21 @@ function moveLink(id){
   search.oninput=()=>$('#move select').innerHTML='<option value="">请选择目标</option>'+units.filter(v=>v.kind===u.kind&&v.id!==u.id&&matches(v,search.value)).map(v=>option(v.id,v.name+' · '+v.code)).join('')
   search.oninput()
 }
-async function quotes(id){
-  const u=getUnit(id)
-  openSheet(u.name+' · 报价与库存','<div class="tools"><input id="priceQuery" type="search" placeholder="搜索国家或供应商">'+btn('quotes',id,'刷新报价')+'</div><div id="quotes">正在获取报价…</div>')
-  const target=$('#quotes'),query=$('#priceQuery'),rows=await post('quotes',{service:u.code,force:true})
+async function quotes(id,raw=false){
+  const u=raw?workspace.rawItem(id):getUnit(id)
+  openSheet(u.name+' · 报价与库存','<div class="tools"><input id="priceQuery" type="search" placeholder="搜索国家或供应商">'+btn(raw?'rawQuote':'quotes',id,'刷新报价')+'</div><div id="quotes">正在获取报价…</div>')
+  const target=$('#quotes'),query=$('#priceQuery')
+  let rows
+  if(raw){
+    const names=new Map()
+    for(const region of units.filter(x=>x.kind==='countries')){
+      for(const x of region.links)if(x.pid===u.pid)names.set(x.local,region.name)
+    }
+    const provider=sourceName(u.pid)
+    rows=(await post('prices',{id:u.pid,service:u.local,force:true}))
+      .map(x=>({...x,country:names.get(x.country)||x.country,provider})).sort((a,b)=>a.cost-b.cost)
+  }else rows=await post('quotes',{service:u.code,force:true})
+  if(!target.isConnected)return
   query.oninput=()=>{target.innerHTML=table('国家 / 地区|供应商|采购价|库存',rows.filter(x=>(x.country+x.provider).toLowerCase().includes(query.value.trim().toLowerCase())).map(x=>[e(x.country),e(x.provider),usd(x.cost)+'<small>'+money(x.cost*d.fx/10000)+'</small>',x.stock]))}
   query.oninput()
 }
@@ -183,25 +196,37 @@ function picker(kind,label){
     <label>${label}<input type="search" autocomplete="off" placeholder="搜索并勾选${label}" id="${kind}Query"></label>
     <div class="chips"></div><div class="options" hidden></div></div>`
 }
-function initPicker(node){
-  const items=units.filter(x=>x.enabled&&x.kind===node.dataset.kind)
+function initPicker(node,initial=[]){
+  const items=units.filter(x=>(x.enabled||initial.includes(x.code))&&x.kind===node.dataset.kind)
   const input=node.querySelector('input'),options=node.querySelector('.options'),chips=node.querySelector('.chips')
-  const picked=new Set()
+  const picked=new Set(initial)
   function render(){
     chips.innerHTML=items.filter(x=>picked.has(x.code)).map(x=>`<button type="button" data-remove="${e(x.code)}">${e(x.name)} ×</button>`).join('')
     options.innerHTML=items.filter(x=>matches(x,input.value)).map(x=>`<label><input type="checkbox" data-val="${e(x.code)}" ${picked.has(x.code)?'checked':''}>${e(x.name)} <small>${e(x.code)}</small></label>`).join('')||'<p>没有匹配条目，请先同步目录</p>'
   }
   input.onfocus=input.oninput=()=>{options.hidden=false;render()}
-  node.onfocusout=ev=>{if(!node.contains(ev.relatedTarget))options.hidden=true}
+  node.onfocusout=()=>{
+    setTimeout(()=>{if(!node.contains(document.activeElement))options.hidden=true},200)
+  }
+  node.onkeydown=ev=>{
+    if(ev.key==='Escape'&&!options.hidden){
+      ev.preventDefault();input.focus();options.hidden=true
+    }
+  }
+  node.onpointerdown=ev=>{if(ev.target===input&&options.hidden){options.hidden=false;render()}}
   options.onchange=ev=>{
     const x=ev.target
     if(x.checked)picked.add(x.dataset.val)
     else picked.delete(x.dataset.val)
-    input.focus();render()
+    input.focus();render();node.dispatchEvent(new Event('selection'))
   }
-  chips.onclick=ev=>{picked.delete(ev.target.dataset.remove);input.focus();render()}
+  chips.onclick=ev=>{picked.delete(ev.target.dataset.remove);input.focus();render();node.dispatchEvent(new Event('selection'))}
+  if(initial.length)render()
   return picked
 }
+document.addEventListener('click',ev=>{
+  for(const pick of document.querySelectorAll('.pick'))if(!ev.composedPath().includes(pick))pick.querySelector('.options').hidden=true
+})
 function planForm(create){
   openSheet(create?'生成 CDK':'新增卡种',`<form id="${create?'createCards':'plan'}">
     <div class="fields">
@@ -210,7 +235,7 @@ function planForm(create){
       ${field('price','整卡售价（元）','例如 30','','type="number" min=".01" step=".01"')}
       ${select('currency','采购上限币种',option('USD','USD · 美元')+option('CNY','CNY · 人民币'))}
       ${field('cap','单次采购上限','例如 0.25','','type="number" min=".000001" step=".000001"')}
-      ${select('scope','适用范围',option('all','通用卡 · 全部项目')+option('some','专用卡 · 指定项目'))}
+      ${select('scope','适用范围',option('all','通用卡 · 全部上架项目')+option('some','专用卡 · 指定项目'))}
       ${create?field('count','生成张数','',1,'type="number" min="1" max="100"'):''}
     </div>
     <div id="specific" hidden>${picker('services','项目')}</div>
@@ -224,7 +249,7 @@ function planForm(create){
     <p>${create?'本次配置会保存为卡种，后续可直接追加发卡。':''}只从有库存且未超限的通道取号。</p>
         ${submit(create?'生成 CDK':'保存并上架')}</form>`)
   const f=$('#sheet form'),{scope,days,validity,manual,uses,price,cap,currency}=f.elements
-  const [projects,regions]=Array.from(f.querySelectorAll('.pick'),initPicker)
+  const [projects,regions]=Array.from(f.querySelectorAll('.pick'),node=>initPicker(node))
   f.selection=()=>({manual:manual.checked,services:[...projects],countries:[...regions],allServices:scope.value==='all',allCountries:!regions.size})
   f.oninput=()=>{
     $('#specific').hidden=scope.value==='all'
@@ -287,30 +312,40 @@ narrow.onchange=()=>nav(!narrow.matches)
 nav(!narrow.matches)
 $('#nav').onclick=()=>{if(narrow.matches)nav(false)}
 document.onkeydown=ev=>{if(ev.key==='Escape'&&narrow.matches)nav(false)}
-$('#x').onclick=()=>drawer.close()
-drawer.onclose=()=>{$('#sheet').innerHTML=''}
+function discard(){
+  const f=$('#project')
+  return !f?.dirty?.()||confirm('有尚未保存的项目修改，确定关闭吗？')
+}
+$('#x').onclick=()=>{if(discard())drawer.close()}
+drawer.oncancel=ev=>{if(!discard())ev.preventDefault()}
+drawer.onclose=()=>{if(!drawer.open){$('#sheet').innerHTML='';drawer.classList.remove('wideSheet')}}
 let jump
 async function refresh(){
   const n=++seq,hash=location.hash.slice(1)
   const next=Object.hasOwn(pages,hash)?hash:'home'
   if(page!==next){
-    Object.assign(pager,{q:jump||'',state:'',number:1})
+    if(drawer.open&&!discard()){history.replaceState(null,'','#'+page);return}
+    Object.assign(pager,{q:jump||'',state:'',number:1,pid:''})
     jump=null
     drawer.close()
     window.scrollTo(0,0)
   }
   const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:{}
-  const [data,list]=await Promise.all([post('overview',filters),['projects','countries','goods','cards'].includes(next)?post('units'):[]])
+  const [data,list,library]=await Promise.all([post('overview',filters),
+    ['projects','library','countries','goods','cards'].includes(next)?post('units'):[],
+    next==='library'?post('library',{...pager,page:pager.number}):null])
   if(n!==seq)return
   page=next;d=data;units=list
+  workspace=workbench({sources:d.sources,units,library,pager,option,post,btn,mainButton,toolbar,block,table,directoryList,pagination,openSheet,picker,initPicker})
   $('#login').hidden=true;$('.shell').hidden=false
   $('#brand').textContent=d.brand
   $('#heading').textContent=pages[page][1]
   $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
   $('#view').dataset.page=page
-  $('#view').innerHTML=({home,sources,projects:directoryPage,countries:directoryPage,goods,finance,cards,orders,settings,updates})[page]()
+  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,settings,updates})[page]()
   if($('#size'))$('#size').value=pager.size
-  if($('#search'))$('#search select').value=pager.state
+  if($('#search'))$('#search select[name=state]').value=pager.state
+  if($('#search [name=pid]'))$('#search [name=pid]').value=pager.pid
   if(page==='settings')drawEntrance()
   renderVersion()
   if(!inspected){inspected=true;inspectVersion(false)}
@@ -352,7 +387,7 @@ document.onsubmit=ev=>{
       location.replace('/'+result.slug+'#settings')
       return
     }else if(id==='range')range=b
-    else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1})
+    else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1,pid:b.pid||''})
     else{
       let action=id
       if(id==='source'&&f.dataset.id)Object.assign(b,{id:f.dataset.id,kind:f.elements.kind.value})
@@ -366,7 +401,14 @@ document.onsubmit=ev=>{
           Object.assign(b,{pid:x.pid,local:x.local})
         }
       }
-      const res=await post(action,b)
+      const res=await post(action,id==='project'?f.payload():b)
+      if(id==='project'){
+        Object.assign(pager,{number:1,state:'',q:'',pid:''})
+        notify(f.elements.enabled.checked?'前台项目已保存并上架':'已保存到未上架项目')
+        drawer.close()
+        if(page==='library'){location.hash='projects';return}
+        return refresh()
+      }
       if(drawer.contains(f))drawer.close()
       if(id==='source'&&(!b.id||b.secret)){
         notify('已保存，正在同步目录')
@@ -387,8 +429,10 @@ document.addEventListener('click',ev=>{
   const {action,id}=button.dataset
   button.disabled=true
   safe(async()=>{
-    const show={edit:supplier,add:supplier,create:()=>planForm(true),newPlan:()=>planForm(false),unit:unitDetails,
-      move:moveLink,quotes,templates:issue,issue,product,card:cardDetail,order:orderDetail,syncAll}
+    if(action==='publish'){if(await workspace.publish(id))await refresh();return}
+    const {newProject,editProject,attach}=workspace
+    const show={newProject,editProject,attach,edit:supplier,add:supplier,create:()=>planForm(true),newPlan:()=>planForm(false),unit:unitDetails,
+      move:moveLink,quotes,rawQuote:id=>quotes(id,true),templates:issue,issue,product,card:cardDetail,order:orderDetail,syncAll}
     if(Object.hasOwn(show,action))return show[action](id)
     if(action==='history'||action==='lookup'){
       jump=(action==='history'?d.cards:d.ledger).find(x=>x.id===+id).tail

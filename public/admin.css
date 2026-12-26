@@ -184,3 +184,71 @@ td [data-action=balance]{margin-left:12px}
  #view:is([data-page=cards],[data-page=orders],[data-page=goods]) .list td:last-child:before{display:none}
  #view:is([data-page=cards],[data-page=orders],[data-page=goods]) .list td:last-child{text-align:right;align-self:end}
 }
+
+/* Project library and storefront */
+#nav a:nth-child(5),#nav a:nth-child(9){margin-top:0}
+#nav a:nth-child(6),#nav a:nth-child(10){margin-top:12px}
+.store-head{margin-bottom:20px;gap:16px}
+.store-head p{font-size:13px;max-width:100%}
+.tally,.identity,.preview,.binding,.findLine,.sheetActions,#targets button,#results button,.publishLine{display:flex;align-items:center;gap:12px}
+.tally{font-size:14px;color:var(--sub);gap:9px;flex-wrap:wrap}
+.tally strong{color:var(--ink);font-size:23px}
+.tally span{height:16px;background:#d2daea;width:1px;margin:0 8px}
+.identity .symbol,.preview .symbol,#targets .symbol{width:38px;height:38px;border-radius:10px;flex:none;color:#3452b9;background:#e9eeff;font-weight:650;font-style:normal;font-size:18px;object-fit:contain}
+.identity small,.binding small,.preview small,#results span>small:last-child{display:block}
+#view[data-page=projects] .list th:first-child,#view[data-page=library] .list th:first-child{width:24%}
+#view[data-page=projects] .list th:last-child{width:21%}
+#view[data-page=library] #search{flex-basis:100%}
+#view[data-page=library] #search select[name=pid]{max-width:min(235px,100%);text-overflow:ellipsis}
+#drawer.wideSheet{width:min(628px,100%);scroll-padding:90px 0}
+#project .preview,.picked{padding:14px 16px;border:1px solid #dfe6fc;border-radius:12px;background:linear-gradient(115deg,#f1f5ff,#fafbff)}
+#project .preview .tools{margin-left:auto;gap:12px;font-size:13px}
+.preview strong{font-size:16px}
+.preview .symbol{height:46px;width:46px;border-radius:12px;background:#fff;box-shadow:0 1px 7px #3144821a}
+#pickIcon{flex:none;border-radius:12px}
+.mapping h3{font-size:15px}
+.binding,.findLine,.sheetActions,.publishLine{justify-content:space-between}
+.binding{padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
+.binding>div{flex:1}
+.binding .tick{font-weight:500;margin:0;font-size:13px}
+.binding .remove{width:44px;flex:none;color:#596988;border-radius:8px}
+.binding .remove:hover,#clearIcon:hover{color:#bc3131;background:#fff2f2}
+#finder{border:1px solid #dce3f1;border-radius:12px;margin-top:12px}
+.findLine{padding:10px;background:#f7f9fc;border-radius:12px 12px 0 0;gap:8px}
+.findLine input,.findLine select{margin:0}
+.findLine select{max-width:42%;text-overflow:ellipsis}
+#results,#targets{max-height:234px;overflow-y:auto;overscroll-behavior:contain;padding:5px}
+#results button,#targets button{padding:8px 12px;width:100%;text-align:left;justify-content:space-between;border-radius:8px;font-weight:550;font-size:14px}
+#results button:hover,#targets button:hover{background:#f5f7fb}
+#results button[aria-pressed=true]{background:var(--soft);color:var(--violet)}
+#targets button span{flex:1}
+#results small,.binding small{font-weight:400;font-size:12px;color:var(--sub)}
+#targets,.picked{margin-bottom:16px}
+#results .nothing{padding:18px 10px}
+.resultNav{padding:0 16px;border-top:1px solid var(--line);font-size:13px}
+#scopeCount{float:right;color:var(--sub);font-size:13px;font-weight:400;max-width:60%}
+.projectSwitch{cursor:pointer;position:relative;min-width:46px;display:flex;align-items:center;height:44px}
+.projectSwitch input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.projectSwitch span{border-radius:18px;width:44px;height:24px;background:#8391a9;padding:3px;display:flex;pointer-events:none}
+.projectSwitch input:focus-visible+span{outline:3px solid #8ea3fa;outline-offset:3px}
+.projectSwitch input:checked+span{background:var(--violet);justify-content:flex-end}
+.projectSwitch span:after{content:"";background:white;border-radius:50%;width:18px;height:18px}
+#project .sheetActions{position:sticky;bottom:0;background:white;border-top:1px solid var(--line);padding:14px 0;gap:8px;flex-wrap:wrap;z-index:1}
+#sheet:has(#project){padding-bottom:0}
+#drawer:has(#project) #error{position:sticky;bottom:76px;z-index:2}
+@media(max-width:580px){
+ .store-head .tools{width:100%;justify-content:space-between;gap:6px}
+ .store-head .tools a,.store-head .tools button{font-size:13px;padding-inline:10px}
+ .preview{flex-wrap:wrap;gap:8px}
+ .preview>div:not(.tools){flex:1 1 105px}
+ .preview .tools{flex-wrap:wrap}
+ .findLine{display:grid;grid-template-columns:minmax(0,1fr)}
+ .findLine select{max-width:100%}
+ #view[data-page=library] #search select[name=pid]{max-width:100%;flex-basis:100%}
+ .binding{gap:5px}
+ #sheet .resultNav{gap:0;padding-inline:10px}
+ #sheet .resultNav .tools{gap:10px}
+ .sheetActions button{padding-inline:14px}
+ #project .preview{padding:10px}
+ #project .preview .tools{gap:4px}
+}

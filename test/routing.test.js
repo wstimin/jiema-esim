@@ -30,14 +30,21 @@ function fixture(t){
   return {admin,log,add,advance:ms=>now+=ms,redeem:b=>store.redeem(b)}
 }
 
+function publish(admin,name='邮箱',regions=[]){
+  return admin('project',{name,category:'数字服务',enabled:true,regions,links:[{pid:1,local:'mail',active:true},{pid:2,local:'inbox',active:true}]})
+}
+
 test('independent card handles future suppliers, distinct codes, strategy and pinned returns',async t=>{
   const {admin,log,add,advance,redeem}=fixture(t)
   const [code]=admin('createCards',card).codes
   assert.equal(admin('overview').goods[0].pid,null)
   assert.equal((await redeem({code,inspect:true})).canUse,false)
   await add(1);await add(2)
+  assert.deepEqual((await redeem({code,inspect:true})).services,[])
+  publish(admin)
   const view=await redeem({code,inspect:true,service:'mail'})
-  assert.equal(view.services.length,3)
+  assert.equal(view.services.length,1)
+  assert.equal(view.services[0].category,'数字服务')
   assert.equal(view.countries.length,1)
   assert.equal(view.countries[0].stock,10)
   assert(!JSON.stringify(view).includes('通道2'))
@@ -70,6 +77,7 @@ test('independent card handles future suppliers, distinct codes, strategy and pi
 test('dedicated card never escapes its project, country or cap even with priority',async t=>{
   const {admin,log,add,redeem}=fixture(t)
   await add(1);await add(2)
+  publish(admin)
   const [code]=admin('createCards',{...card,cap:0.25,services:['mail'],countries:['12'],allServices:false,allCountries:false}).codes
   admin('strategy',{strategy:'priority'})
   const claim=(service,country)=>redeem({code,claim:true,revision:0,service,country})
@@ -80,9 +88,9 @@ test('dedicated card never escapes its project, country or cap even with priorit
   await assert.rejects(claim('mail','12'))
   admin('unit',{action:'toggle',id:region.id})
   const project=admin('units').find(x=>x.code==='mail')
-  admin('unit',{action:'toggle',id:project.id})
+  admin('publish',{id:project.id,version:project.version})
   await assert.rejects(claim('mail','12'))
-  admin('unit',{action:'toggle',id:project.id})
+  admin('publish',{id:project.id,version:project.version+1})
   await Promise.all([claim('mail','12'),claim('mail','12')])
   assert.deepEqual(log,[[2,'buy','inbox','98']])
 })
@@ -90,18 +98,23 @@ test('dedicated card never escapes its project, country or cap even with priorit
 test('manual project associations survive resync, same code with different names stays separate',async t=>{
   const {admin,add}=fixture(t)
   await add(1);await add(2)
-  const [a,b]=['其他1','其他2'].map(name=>admin('units').find(x=>x.name===name))
-  assert.notEqual(a.code,b.code)
-  const country=admin('units').find(x=>x.kind==='countries')
-  const params={action:'move',id:b.id,pid:2,local:'z'}
-  assert.throws(()=>admin('unit',{...params,target:country.id}))
-  admin('unit',{...params,target:a.id})
-  admin('unit',{action:'rename',id:a.id,name:'合并名称'})
+  const items=admin('library',{q:'其他'})
+  assert.equal(items.total,2)
+  assert.equal(admin('units').filter(x=>x.kind==='services').length,0)
+  const links=items.rows.map(({pid,local})=>({pid,local,active:true}))
+  const {id}=admin('project',{name:'合并名称',enabled:true,regions:['12'],links})
+  assert.throws(()=>admin('project',{name:'重复关联',enabled:true,regions:[],links}))
+  assert.throws(()=>admin('project',{name:'未同步',enabled:true,regions:[],links:[{pid:3,local:'z',active:true}]}))
   await admin('directory',{id:2,force:true})
-  const merged=admin('units').find(x=>x.id===a.id)
+  const merged=admin('units').find(x=>x.kind==='services'&&x.id===id)
   assert.equal(merged.name,'合并名称')
   assert.equal(merged.links.length,2)
-  assert.equal((await admin('quotes',{service:a.code})).length,2)
+  assert.equal((await admin('quotes',{service:merged.code})).length,2)
+  admin('project',{...merged,enabled:true,links:[{...links[0],active:false},links[1]]})
+  assert.equal((await admin('quotes',{service:merged.code})).length,1)
+  assert.throws(()=>admin('project',{...merged,enabled:true,links}))
+  assert.equal(admin('library',{state:'on',pid:1}).total,1)
+  assert.equal(admin('library',{state:'off',pid:2}).total,1)
 })
 
 test('card generation is atomic, search and pagination extend past 200 records',t=>{
@@ -115,4 +128,36 @@ test('card generation is atomic, search and pagination extend past 200 records',
   assert.equal(admin('overview',{q:first.slice(-6)}).cards.at(-1).id,1)
   assert.equal(admin('overview',{state:'fresh'}).cardCount,201)
   assert.equal(admin('overview',{state:'done'}).cardCount,0)
+})
+
+test('resync and new suppliers cannot publish a project, restrictions intersect and stale claims fail',async t=>{
+  const s=openStore(':memory:',randomBytes(32),fakeVendor)
+  t.after(()=>s.close())
+  const add=async name=>{
+    const {id}=s.admin('source',{kind:'grizzly',secret:'fixture',name})
+    await s.admin('directory',{id})
+  }
+  await add('通道一')
+  const [code]=s.admin('createCards',{...card,allCountries:false,countries:['12','16']}).codes
+  const inspect=()=>s.redeem({code,inspect:true,service:'chat'})
+  const claim=country=>s.redeem({code,claim:true,country,service:'chat',revision:0})
+  const project={name:'对话',category:'工具',enabled:false,regions:['16','36'],links:[{pid:1,local:'chat',active:true}]}
+  const {id}=s.admin('project',project)
+  assert.deepEqual((await inspect()).services,[])
+  await assert.rejects(claim('16'))
+  s.admin('publish',{id,version:1})
+  const view=await inspect()
+  assert.equal(view.services.length,1)
+  assert.deepEqual(view.countries.map(x=>x.code),['16'])
+  await assert.rejects(claim('36'))
+  await assert.rejects(claim('12'))
+  await add('通道二')
+  await s.admin('directory',{id:1,force:true})
+  assert.deepEqual((await inspect()).services,view.services)
+  assert.equal(s.admin('library',{state:'off'}).total,5)
+  s.admin('publish',{id,version:2})
+  await assert.rejects(claim('16'))
+  assert.deepEqual((await inspect()).services,[])
+  assert.equal(s.admin('overview',{}).orderCount,0)
+  assert.throws(()=>s.admin('project',{...project,name:'图标测试',links:[],icon:'invalid'}))
 })

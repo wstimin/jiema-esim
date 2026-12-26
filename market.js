@@ -22,7 +22,7 @@ export function planDetails(b,fx){
     services:b.allServices?[]:services,countries:b.allCountries?[]:countries}
 }
 
-export function market({source,all,run,one,registry}){
+export function market({source,all,run,one,registry,projects}){
   const epochs=new Map(),pending=new Map(),cache=new Map()
   function cached(key,ms,force,load){
     const hit=cache.get(key)
@@ -77,7 +77,8 @@ export function market({source,all,run,one,registry}){
   }
   async function choices(r,plan,fx,force=false){
     const cap=limitUSD(plan.amount,plan.currency,fx)
-    const providers=all("SELECT id FROM sources WHERE enabled=1 AND kind!='demo'")
+    const relevant=new Set(projects.index().list.filter(x=>x.enabled).flatMap(x=>x.links.filter(l=>l.active).map(l=>l.pid)))
+    const providers=all("SELECT id FROM sources WHERE enabled=1 AND kind!='demo'").filter(p=>relevant.has(p.id))
     const synced=await Promise.allSettled(providers.map(p=>directory(p.id)))
     const selected=scope(r.pid,'services',plan.services),regions=scope(r.pid,'countries',plan.countries)
     const revision=registry.revision()
@@ -89,18 +90,19 @@ export function market({source,all,run,one,registry}){
       function allowed(items,kind,restriction){
         const map=new Map()
         for(const x of items){
-          const unit=registry.lookup(p.id,kind,x.code)
+          const unit=kind==='services'?projects.lookup(p.id,x.code):registry.lookup(p.id,kind,x.code)
           if(unit?.enabled&&(!restriction||restriction.has(unit.code)))map.set(x.code,unit)
         }
         return map
       }
       const sm=allowed(services,'services',selected),cm=allowed(countries,'countries',regions)
       if(!sm.size||!cm.size)return []
-      const quotes=await rows(p.id,selected?[...sm.keys()]:[],force)
+      const quotes=await rows(p.id,[...sm.keys()],force)
       const result=[]
       for(const item of quotes){
         const project=sm.get(item.service),region=cm.get(item.country)
         if(!project||!region||item.stock<=0||item.cost>cap)continue
+        if(project.regions.length&&!project.regions.includes(region.code))continue
         result.push({pid:p.id,priority:p.priority,provider:p.name,localService:item.service,localCountry:item.country,
           service:project.code,country:region.code,stock:item.stock,cost:item.cost,project,region,revision})
       }
@@ -118,7 +120,14 @@ export function market({source,all,run,one,registry}){
       for(const row of rows){
         if(key==='region'&&only!==row.service)continue
         const {code,name,alias}=row[key]
-        if(!map.has(code))map.set(code,{code,name,alias:alias.slice(0,240),stock:0})
+        if(!map.has(code)){
+          const info={code,name,alias:alias.slice(0,240),stock:0}
+          if(key==='project'){
+            info.category=row.project.category
+            if(row.project.hasIcon)info.icon='/project-icon/'+row.project.id
+          }
+          map.set(code,info)
+        }
         map.get(code).stock+=row.stock
       }
       return [...map.values()]

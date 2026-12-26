@@ -15,7 +15,7 @@ test('new installations have no preconfigured channels, cards or sales',t=>{
   assert.throws(()=>s.admin('source',{kind:'demo',name:'fixture',secret:'fixture'}))
 })
 
-function setup(t,opts={}){
+async function setup(t,opts={}){
   let now=Date.parse('2026-01-01T15:59:45Z'),buys=[],cancels=0
   t.mock.method(Date,'now',()=>now)
   const vendor=fakeVendor()
@@ -26,6 +26,8 @@ function setup(t,opts={}){
   }))
   t.after(()=>s.close())
   s.admin('source',{name:'测试通道',kind:'grizzly',secret:'fixture'})
+  await s.admin('directory',{id:1})
+  for(const local of ['chat','mail','video'])s.admin('project',{name:local,enabled:true,regions:[],links:[{pid:1,local,active:true}]})
   s.admin('plan',{pid:1,uses:3,validity:'forever',services:['chat','mail'],allCountries:true,currency:'USD',price:10,cap:'0.26',name:'测试次数卡',...opts.plan})
   const [code]=s.admin('issue',{id:1,count:1,sale:10}).codes
   return {s,code,buys,cancels:()=>cancels,advance:ms=>now+=ms,
@@ -54,7 +56,7 @@ test('directory and price parsing, upstream cancellation time and cancel request
   assert.equal(actions.length,5)
 })
 test('concurrent claims reserve a single use, client cannot bypass restrictions',async t=>{
-  const a=setup(t)
+  const a=await setup(t)
   const view=await a.view()
   assert.equal(view.total,3)
   assert.deepEqual(view.countries,[])
@@ -80,7 +82,7 @@ test('concurrent claims reserve a single use, client cannot bypass restrictions'
 })
 test('CNY cap and manual country selection are enforced server side',async t=>{
   assert.equal(limitUSD(1800000,'CNY',7.2),250000)
-  const a=setup(t,{plan:{manual:true,currency:'CNY',cap:'1.80'}})
+  const a=await setup(t,{plan:{manual:true,currency:'CNY',cap:'1.80'}})
   assert.deepEqual((await a.view()).countries.map(c=>c.code),['12','16'])
   await assert.rejects(a.claim(0,'36'))
   await a.claim(0,'16')
@@ -88,7 +90,7 @@ test('CNY cap and manual country selection are enforced server side',async t=>{
   assert.equal(a.buys[0].country,'16')
 })
 test('late cancellation sees SMS first, and revenue reconciles to card price over two days',async t=>{
-  const a=setup(t)
+  const a=await setup(t)
   await a.claim()
   a.advance(10000)
   const done=await a.cancel()
@@ -110,7 +112,7 @@ test('late cancellation sees SMS first, and revenue reconciles to card price ove
   assert.equal(summary[1].sales,333)
 })
 test('timeout cannot release credit without confirmed refund',async t=>{
-  const a=setup(t,{vendor:{poll:async()=>({state:'waiting'})},cancel:()=>{throw Error('network')}})
+  const a=await setup(t,{vendor:{poll:async()=>({state:'waiting'})},cancel:()=>{throw Error('network')}})
   await a.claim()
   a.advance(5000)
   await assert.rejects(a.cancel())
@@ -123,7 +125,7 @@ test('timeout cannot release credit without confirmed refund',async t=>{
   assert((await a.view()).canUse)
 })
 for(const mode of ['first','issue'])test('validity starts on '+mode,async t=>{
-  const a=setup(t,{plan:{validity:mode,days:1}})
+  const a=await setup(t,{plan:{validity:mode,days:1}})
   a.advance(86400001)
   if(mode==='first'){
     assert.equal((await a.view()).until,null)
