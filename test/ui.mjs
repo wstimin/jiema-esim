@@ -30,8 +30,33 @@ try{
   const errors=[]
   page.on('pageerror',err=>{console.error(err);errors.push(err.message)})
   const url='http://127.0.0.1:'+app.address().port
+  const checkModal=async label=>{
+    await page.waitForSelector('#editorModal[open]')
+    const issues=await page.locator('#editorModal').evaluate(el=>{
+      const invalid=[],r=el.getBoundingClientRect()
+      if(Math.abs(r.left+r.right-innerWidth)>2||Math.abs(r.top+r.bottom-innerHeight)>2)invalid.push('off center')
+      if(r.left<5||r.top<5||r.bottom>innerHeight-5||r.right>innerWidth-5)invalid.push('missing gutters')
+      for(const n of el.querySelectorAll('#sheet,.modalBody,.sheetActions,.sheetTop')){
+        if(n.scrollWidth>n.clientWidth+1)invalid.push('overflow '+n.className)
+      }
+      const body=el.querySelector('.modalBody')||el.querySelector('#sheet')
+      const prev=body.scrollTop
+      for(const y of [0,body.scrollHeight]){
+        body.scrollTop=y
+        for(const node of el.querySelectorAll('#x,.sheetActions button')){
+          const b=node.getBoundingClientRect()
+          if(b.top<r.top-1||b.bottom>r.bottom+1)invalid.push('clipped action')
+        }
+      }
+      body.scrollTop=prev
+      return invalid
+    })
+    assert.deepEqual(issues,[],label+' '+issues)
+  }
   const snap=async name=>{
-    await page.screenshot({path:'preview/'+name+'.png',animations:'disabled',fullPage:!['mobile-admin','mobile-form'].includes(name)})
+    const editing=await page.locator('#editorModal[open]').count()
+    if(editing)await checkModal(name)
+    await page.screenshot({path:'preview/'+name+'.png',animations:'disabled',fullPage:!editing&&!['mobile-admin','mobile-form'].includes(name)})
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name)
   }
   await page.goto(url)
@@ -95,6 +120,7 @@ try{
   await page.click('[data-action=balance]')
   await page.locator('#toast').waitFor({state:'hidden'}); await snap('providers')
   await page.click('[data-action=edit][data-id="2"]')
+  await snap('supplier-modal')
   await page.fill('#source [name=priority]','5')
   await page.click('#source .primary')
   await page.locator('td').getByText('5',{exact:true}).waitFor()
@@ -135,7 +161,7 @@ try{
   await page.click('#addLink')
   for(const width of [320,390,760,1440]){
     await page.setViewportSize({width,height:900})
-    assert(await page.locator('#drawer').evaluate(el=>el.scrollWidth<=el.clientWidth),'drawer '+width)
+    await checkModal('project '+width)
     if(width===390)await snap('mobile-project')
   }
   await page.click('#x')
@@ -176,6 +202,10 @@ try{
   await page.click('#close')
   await page.waitForSelector('[data-action=card]')
   await snap('cards')
+  await page.click('[data-action=card]')
+  await checkModal('card detail')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#editorModal',{state:'hidden'})
   await page.click('a[href="#goods"]')
   await page.click('[data-action=issue]')
   await page.fill('#issue [name=count]','21')
@@ -219,10 +249,12 @@ try{
   await page.click('[data-action=create]')
   for(const width of [320,390]){
     await page.setViewportSize({width,height:844})
-    assert(await page.locator('#drawer').evaluate(n=>n.scrollWidth<=n.clientWidth))
+    await checkModal('CDK '+width)
   }
   await snap('mobile-form')
-  await page.click('#x')
+  await page.setViewportSize({width:720,height:360})
+  await checkModal('landscape CDK')
+  await page.click('#editorModal .sheetActions .outline')
   await page.goto(url)
   await snap('mobile')
   for(const width of [320,360,768,1024]){

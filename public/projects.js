@@ -97,7 +97,6 @@ export function workbench({sources,units,library,pager,option,post,btn,mainButto
         <label class="projectSwitch"><input type="checkbox" name="enabled" role="switch" aria-label="前台上架" ${project&&!project.enabled?'':'checked'}><span></span></label></div>
       <div class="sheetActions"><small id="routeHint" role="status"></small><button class="primary" type="submit"></button></div>
     </form>`)
-    $('#drawer').classList.add('wideSheet')
     const f=$('#project'),{name,category,enabled}=f.elements
     const regions=initPicker(f.querySelector('.pick'),project?.regions||[])
     const photo=$('#picture'),apply=f.querySelector('.primary'),finder=$('#finder')

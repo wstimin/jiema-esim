@@ -97,20 +97,30 @@ tbody tr:hover{background:#faf9ff}
 }
 
 
-dialog{padding:24px;max-width:100vw;max-height:94dvh}
-dialog::backdrop{background:#14234566;backdrop-filter:blur(2px)}
-#drawer{margin:0 0 0 auto;padding:0;width:min(540px,100%);height:100dvh;max-height:100dvh;border-radius:16px 0 0 16px}
-.sheetTop{background:white;border-bottom:1px solid var(--line);padding:14px 22px;position:sticky;top:0;z-index:1}
-.sheetTop h2{font-size:18px;flex:1}
-#sheet{padding:24px}
-#sheet form{display:grid;gap:18px}
-#sheet form>.primary{width:100%}
-#sheet>h3{margin:28px 0 8px;font-size:16px}
+dialog{padding:24px;position:fixed;inset:0;margin:auto;max-width:calc(100vw - 24px);max-height:calc(100dvh - 32px);border-radius:18px;box-shadow:0 18px 80px #21195530}
+dialog::backdrop{background:#24203c57;backdrop-filter:blur(3px)}
+#editorModal{--pad:26px;width:640px;height:fit-content;max-height:min(90dvh,960px);padding:0;overflow:hidden}
+#editorModal[open]{display:flex;flex-direction:column}
+#editorModal:has(#password,#issue){width:500px}
+#editorModal:has(#project,#createCards,#plan){width:736px}
+#editorModal:has(#quotes,#rename){width:860px}
+.sheetTop{border-bottom:1px solid var(--line);padding:12px calc(var(--pad) - 10px) 12px var(--pad);flex:none;flex-wrap:nowrap}
+.sheetTop h2{font-size:18px;flex:1;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+#sheet,#sheet .modalBody{min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding:16px;padding:22px var(--pad)}
+#sheet:has(>form),#sheet>form{display:flex;flex-direction:column;min-height:0;padding:0;overflow:hidden}
+#sheet .modalBody{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;gap:18px}
+#sheet .sheetActions{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);padding:14px var(--pad);background:#fcfbff}
+#sheet .sheetActions small{margin-right:auto}
+#sheet .sheetActions .outline{padding-inline:20px}
+#sheet dl{margin:0}
+#sheet dl:first-child div:first-child{padding-top:0}
+#sheet>dl+.tools,#sheet>dl+p,#sheet>p+.tools{margin-top:16px}
+#sheet .modalBody h3{margin:0;font-size:16px}
 #sheet .tools input{flex:1 1 150px}
 #sheet .tools{gap:18px}
 #sheet .fields{margin:0}
 #sheet p{margin:0;white-space:normal}
-#error{margin:0 24px 18px;padding:14px;background:#fef2f2;color:#ad241f;border-radius:10px}
+#error{flex:none;margin:12px var(--pad) 0;padding:10px 14px;max-height:18dvh;overflow:auto;background:#fef2f2;color:#ad241f;border-radius:10px}
 .fields{margin-bottom:18px}
 .fields .full{grid-column:1/-1}
 summary{cursor:pointer;line-height:44px}
@@ -161,8 +171,12 @@ dl{margin:16px 0}dl div{display:grid;grid-template-columns:32% 1fr;gap:10px;padd
 }
 @media(max-width:500px){
  .fields{grid-template-columns:1fr}
- #drawer{border-radius:0}
- #sheet,.sheetTop{padding:16px}
+ #editorModal{--pad:16px;max-height:calc(100dvh - 28px);border-radius:15px}
+ .sheetTop{padding-block:7px}
+ #sheet,#sheet .modalBody{padding-block:16px}
+ #sheet .sheetActions{padding-block:10px;gap:7px}
+ #sheet .sheetActions .outline,#sheet .sheetActions .primary{padding-inline:12px}
+ #sheet .sheetActions small{font-size:12px;line-height:1.35}
  .stats .panel:not(.list){padding:12px}.stats strong{font-size:19px}.stats .ic{display:none}
  .tasks a{flex-basis:100%}
  .tools input[type=date]{max-width:100%}
@@ -170,8 +184,8 @@ dl{margin:16px 0}dl div{display:grid;grid-template-columns:32% 1fr;gap:10px;padd
  #auth{padding:22px}
 }
 @media(prefers-reduced-motion:no-preference){
- #drawer[open]{animation:enter .16s ease-out}
- @keyframes enter{from{opacity:0;transform:translateX(12px)}}
+ #editorModal[open]{animation:enter .16s ease-out}
+ @keyframes enter{from{opacity:0;transform:scale(.98)}}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
@@ -200,14 +214,13 @@ td [data-action=balance]{margin-left:12px}
 #view[data-page=projects] .list th:last-child{width:21%}
 #view[data-page=library] #search{flex-basis:100%}
 #view[data-page=library] #search select[name=pid]{max-width:min(235px,100%);text-overflow:ellipsis}
-#drawer.wideSheet{width:min(628px,100%);scroll-padding:90px 0}
 #project .preview,.picked{padding:14px 16px;border:1px solid #e2dcff;border-radius:12px;background:linear-gradient(115deg,#f3f0ff,#fcfbff)}
 #project .preview .tools{margin-left:auto;gap:12px;font-size:13px}
 .preview strong{font-size:16px}
 .preview .symbol{height:46px;width:46px;border-radius:12px;background:#fff;box-shadow:0 1px 7px #3144821a}
 #pickIcon{flex:none;border-radius:12px}
 .mapping h3{font-size:15px}
-.binding,.findLine,.sheetActions,.publishLine{justify-content:space-between}
+.binding,.findLine,.publishLine{justify-content:space-between}
 .binding{padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
 .binding>div{flex:1}
 .binding .tick{font-weight:500;margin:0;font-size:13px}
@@ -233,9 +246,11 @@ td [data-action=balance]{margin-left:12px}
 .projectSwitch input:focus-visible+span{outline:3px solid #ae9ffc;outline-offset:3px}
 .projectSwitch input:checked+span{background:var(--violet);justify-content:flex-end}
 .projectSwitch span:after{content:"";background:white;border-radius:50%;width:18px;height:18px}
-#project .sheetActions{position:sticky;bottom:0;background:white;border-top:1px solid var(--line);padding:14px 0;gap:8px;flex-wrap:wrap;z-index:1}
-#sheet:has(#project){padding-bottom:0}
-#drawer:has(#project) #error{position:sticky;bottom:76px;z-index:2}
+@media(max-height:520px){
+ #editorModal{max-height:calc(100dvh - 16px)}
+ .sheetTop,#sheet .sheetActions{padding-block:5px}
+ #sheet .modalBody{padding-block:14px}
+}
 @media(max-width:580px){
  .store-head .tools{width:100%;justify-content:space-between;gap:6px}
  .store-head .tools a,.store-head .tools button{font-size:13px;padding-inline:10px}
@@ -257,7 +272,6 @@ td [data-action=balance]{margin-left:12px}
 .accessLine i{width:40px;height:40px;background:var(--soft);color:var(--violet);border-radius:12px}
 .accessLine strong{font-size:16px}
 .accessLine button{margin-left:auto;color:var(--violet)}
-#password{padding-top:4px}
 .secretBox{position:relative}
 .secretBox input{padding-right:50px}
 .secretBox button{position:absolute;right:0;top:0}

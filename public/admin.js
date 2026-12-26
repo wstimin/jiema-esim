@@ -8,7 +8,7 @@ const pages={
  settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
 let d,page,range={},units=[],seq=0,workspace
 const pager={number:1,size:20,q:'',state:''}
-const drawer=$('#drawer')
+const editorModal=$('#editorModal')
 const post=(k,b={})=>api('admin/'+k,b)
 const formData=f=>Object.fromEntries(new FormData(f))
 const tag=(state,s)=>`<span class="tag ${state}">${s||labels[state]}</span>`
@@ -142,13 +142,34 @@ function orders(){
       '#'+r.id+'<small>…'+e(r.tail)+'</small>',e(r.project)+'<small>'+e(r.region)+'</small>',e(r.provider),tag(r.state),time(r.finished||r.started),btn('order',r.id,'详情')]))+pagination(d.orderCount))
 }
 function openSheet(title,body){
-  drawer.classList.remove('wideSheet')
   $('#sheetTitle').textContent=title
-  $('#sheet').innerHTML=body
+  const sheet=$('#sheet')
+  sheet.innerHTML=body
+  // Keep the action row in the native form while the fields scroll independently.
+  const form=sheet.querySelector('form')
+  if(form){
+    const save=form.querySelector('button.primary')
+    const footer=save.closest('.sheetActions')||document.createElement('div')
+    footer.className='sheetActions'
+    footer.remove()
+    save.remove()
+    const cancel=document.createElement('button')
+    cancel.type='button'
+    cancel.className='outline'
+    cancel.textContent='取消'
+    cancel.onclick=()=>$('#x').click()
+    footer.append(cancel,save)
+    const content=document.createElement('div')
+    content.className='modalBody'
+    form.replaceWith(...form.childNodes)
+    content.append(...sheet.childNodes)
+    form.append(content,footer)
+    sheet.append(form)
+  }
   for(const box of $('#sheet').querySelectorAll('.tablebox'))localPages(box,'tbody tr',{small:true})
   $('#error').hidden=true
-  if(!drawer.open)drawer.showModal()
-  drawer.scrollTop=0
+  if(!editorModal.open)editorModal.showModal()
+  sheet.scrollTop=0
   $('#x').focus()
 }
 const details=rows=>'<dl>'+rows.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+e(v??'—')+'</dd></div>').join('')+'</dl>'
@@ -341,18 +362,18 @@ function discard(){
   const f=$('#project')
   return !f?.dirty?.()||confirm('有尚未保存的项目修改，确定关闭吗？')
 }
-$('#x').onclick=()=>{if(discard())drawer.close()}
-drawer.oncancel=ev=>{if(!discard())ev.preventDefault()}
-drawer.onclose=()=>{if(!drawer.open){$('#sheet').innerHTML='';drawer.classList.remove('wideSheet')}}
+$('#x').onclick=()=>{if(discard())editorModal.close()}
+editorModal.oncancel=ev=>{if(!discard())ev.preventDefault()}
+editorModal.onclose=()=>{if(!editorModal.open){$('#sheet').innerHTML=''}}
 let jump
 async function refresh(){
   const n=++seq,hash=location.hash.slice(1)
   const next=Object.hasOwn(pages,hash)?hash:'home'
   if(page!==next){
-    if(drawer.open&&!discard()){history.replaceState(null,'','#'+page);return}
+    if(editorModal.open&&!discard()){history.replaceState(null,'','#'+page);return}
     Object.assign(pager,{q:jump||'',state:'',number:1,pid:''})
     jump=null
-    drawer.close()
+    editorModal.close()
     window.scrollTo(0,0)
   }
   const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:{}
@@ -383,8 +404,8 @@ async function refresh(){
 }
 function safe(fn){
   return Promise.resolve().then(fn).catch(err=>{
-    if(err.status===401){drawer.close();$('#export').close();$('.shell').hidden=true;$('#login').hidden=false;$('#view').innerHTML='';d=null}
-    if(drawer.open){$('#error').textContent=err.message;$('#error').hidden=false;$('#error').scrollIntoView({block:'nearest'})}
+    if(err.status===401){editorModal.close();$('#export').close();$('.shell').hidden=true;$('#login').hidden=false;$('#view').innerHTML='';d=null}
+    if(editorModal.open){$('#error').textContent=err.message;$('#error').hidden=false;$('#error').scrollIntoView({block:'nearest'})}
     else if(err.message!=='请登录管理后台')notify(err.message)
   })
 }
@@ -416,7 +437,7 @@ document.onsubmit=ev=>{
       if(b.next===b.current)throw Error('新密码不能与当前密码相同')
       await post('password',b)
       f.reset()
-      drawer.close()
+      editorModal.close()
       try{sessionStorage.setItem('passwordChanged','yes')}catch{}
       location.reload()
       return
@@ -445,11 +466,11 @@ document.onsubmit=ev=>{
       if(id==='project'){
         Object.assign(pager,{number:1,state:'',q:'',pid:''})
         notify(f.elements.enabled.checked?'前台项目已保存并上架':'已保存到未上架项目')
-        drawer.close()
+        editorModal.close()
         if(page==='library'){location.hash='projects';return}
         return refresh()
       }
-      if(drawer.contains(f))drawer.close()
+      if(editorModal.contains(f))editorModal.close()
       if(id==='source'&&(!b.id||b.secret)){
         notify('已保存，正在同步目录')
         try{await post('directory',{id:res.id,force:true});notify('目录同步成功')}
@@ -490,7 +511,7 @@ document.addEventListener('click',ev=>{
     else if(['goods','sources'].includes(action))await post('toggle',{type:action,id})
     else if(['fresh','void'].includes(action)&&confirm(action==='fresh'?'已核实上游未扣费且无活动订单？恢复后可再次采购。':'确定作废此兑换码？此操作不能撤销。'))await post('resolve',{id,state:action,revision:d.cards.find(x=>x.id===+id)?.revision})
     else return
-    drawer.close()
+    editorModal.close()
     await refresh()
   }).finally(()=>button.disabled=false)
 })
