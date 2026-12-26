@@ -77,7 +77,7 @@ export function openStore(path,key,make=adapter) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,fx FROM settings')
+  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -96,7 +96,8 @@ export function openStore(path,key,make=adapter) {
   add('goods','mode TEXT DEFAULT "manual"')
   add('cards','mode TEXT DEFAULT "manual"')
   add('settings','auto_proxy TEXT')
-add('settings','auto_proxy_type TEXT DEFAULT "dynamic"')
+  add('settings','auto_proxy_type TEXT DEFAULT "dynamic"')
+  add('settings','auto_proxy_enabled INTEGER DEFAULT 0')
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS one_open ON orders(cid) WHERE state IN ('buying','waiting','review');
@@ -187,7 +188,16 @@ add('settings','auto_proxy_type TEXT DEFAULT "dynamic"')
       case 'settings':{
         const fx=decimal(b.fx,10000)
         check(fx>0 && typeof b.contact==='string' && b.contact.length<=160,'请检查汇率或购买说明')
-        run('UPDATE settings SET brand=?,contact=?,fx=?',field(b.brand,16),b.contact.trim(),fx)
+        const proxy=typeof b.auto_proxy==='string'?b.auto_proxy.trim():''
+        check(proxy.length<=500,'代理地址过长')
+        if(proxy){
+          let u
+          try{u=new URL(proxy)}catch{throw new Problem('代理地址格式有误，示例 http://user:pass@ip:port')}
+          check(['http:','https:'].includes(u.protocol),'代理地址仅支持 http 或 https')
+        }
+        const proxyType=['dynamic','static'].includes(b.auto_proxy_type)?b.auto_proxy_type:'dynamic'
+        const proxyEnabled=b.auto_proxy_enabled?1:0
+        run('UPDATE settings SET brand=?,contact=?,fx=?,auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?',field(b.brand,16),b.contact.trim(),fx,proxy,proxyType,proxyEnabled)
         break
       }
       case 'source':{
@@ -373,10 +383,10 @@ add('settings','auto_proxy_type TEXT DEFAULT "dynamic"')
         if(!smsUrl){run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','failed','缺少接码地址',acc.id);autoActive--;continue}
         try{
           let text
-          const proxySetting=one("SELECT auto_proxy FROM settings WHERE id=1")?.auto_proxy
-          const proxyEnabled=proxySetting && proxySetting.trim()
-          if(proxyEnabled){
-            text=await proxyFetch(smsUrl,proxySetting.trim())
+          const proxyRow=one("SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1")
+          const proxySetting=proxyRow?.auto_proxy?.trim()
+          if(proxyRow?.auto_proxy_enabled && proxySetting){
+            text=await proxyFetch(smsUrl,proxySetting)
           }else{
             const res=await fetch(smsUrl,{signal:AbortSignal.timeout(15000)})
             text=await res.text()

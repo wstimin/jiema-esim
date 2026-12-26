@@ -13,7 +13,7 @@ const parameters={N:32768,r:8,p:3,maxmem:64*1024*1024}
 const same=(a,b)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)))
 
 export function createApp(store,adminKey,secure=true,options={}) {
-  if(!adminKey || adminKey.length<16)throw new Error('管理密码必须至少 16 位')
+  if(!adminKey || adminKey.length<8)throw new Error('管理密码必须至少 8 位')
   const {sessions}=store,limits=new Map()
   const updates=updater({...options,active:store.active})
   const sessionHash=token=>digest(adminKey+':'+store.slug()+':'+token)
