@@ -82,7 +82,7 @@ function passwordSheet(){
     ${passwordField('current','当前密码')}
     ${passwordField('next','新密码')}
     ${passwordField('confirm','确认新密码')}
-    <p class="note">使用 16 至 128 位新密码，首尾不能有空格。保存后所有设备都会退出，请用新密码重新登录。</p>
+    <p class="note">使用 8 至 128 位新密码，首尾不能有空格。保存后所有设备都会退出，请用新密码重新登录。</p>
     ${submit('保存并重新登录')}</form>`)
   const form=$('#password')
   form.oninput=()=>{$('#error').hidden=true}

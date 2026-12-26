@@ -124,8 +124,8 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(action==='password'){
         if(limited(ip,'password',6))return json({error:'尝试过于频繁，请稍后再试'},429)
         const {current,next,confirm}=b
-        if(typeof next!=='string'||Array.from(next).length<16||next.length>128||next!==next.trim())
-          throw new Problem('新密码需为 16 至 128 位，首尾不能有空格')
+        if(typeof next!=='string'||Array.from(next).length<8||next.length>128||next!==next.trim())
+          throw new Problem('新密码需为 8 至 128 位，首尾不能有空格')
         if(next!==confirm)throw new Problem('两次输入的新密码不一致')
         if(next===current)throw new Problem('新密码不能与当前密码相同')
         const record=sessions.password()
