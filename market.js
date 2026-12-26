@@ -22,8 +22,8 @@ export function planDetails(b,fx){
     services:b.allServices?[]:services,countries:b.allCountries?[]:countries}
 }
 
-export function market({source,all,run,one}){
-  const pending=new Map(),cache=new Map()
+export function market({source,all,run,one,registry}){
+  const epochs=new Map(),pending=new Map(),cache=new Map()
   function cached(key,ms,force,load){
     const hit=cache.get(key)
     if(hit&&!force&&Date.now()-hit.time<ms)return Promise.resolve(hit.value)
@@ -37,6 +37,8 @@ export function market({source,all,run,one}){
     return task
   }
   function invalidate(pid){
+    epochs.set(pid,(epochs.get(pid)||0)+1)
+    registry.invalidate()
     for(const k of cache.keys())if(k.startsWith(pid+':'))cache.delete(k)
     run('DELETE FROM directories WHERE pid=?',pid)
   }
@@ -45,7 +47,10 @@ export function market({source,all,run,one}){
     if(!force&&old&&Date.now()-old.synced<6*3600000)return {...JSON.parse(old.body),synced:old.synced}
     try{
       return await cached(pid+':dir',60000,force,async()=>{
+        const epoch=epochs.get(pid)
         const data=await source(pid).directory()
+        if(epoch!==epochs.get(pid))throw new Problem('供应商配置已变更')
+        registry.ingest(pid,data)
         const synced=Date.now()
         run('INSERT OR REPLACE INTO directories VALUES(?,?,?)',pid,JSON.stringify(data),synced)
         return {...data,synced}
@@ -56,7 +61,7 @@ export function market({source,all,run,one}){
     }
   }
   function prices(pid,service='',force=false){
-    return cached(pid+':price:'+service,60000,force,()=>source(pid).prices(service))
+    return cached(pid+':price:'+epochs.get(pid)+':'+service,60000,force,()=>source(pid).prices(service))
   }
   async function rows(pid,services,force){
     if(!services.length||services.length>8)return prices(pid,'',force)
@@ -65,27 +70,64 @@ export function market({source,all,run,one}){
     if(!ok.length)throw results[0].reason
     return ok.flatMap(r=>r.value)
   }
-  // Never send costs, provider IDs or a rejected choice to a card holder.
-  async function choices(r,plan,fx){
+  // Translate legacy plan restrictions using only their original source's codes.
+  function scope(origin,kind,codes){
+    if(!codes.length)return null
+    return new Set(codes.map(code=>origin?registry.lookup(origin,kind,code)?.code:code).filter(Boolean))
+  }
+  async function choices(r,plan,fx,force=false){
     const cap=limitUSD(plan.amount,plan.currency,fx)
-    const selected=new Set(plan.services),regions=new Set(plan.countries)
-    const [{services,countries},quotes]=await Promise.all([directory(r.pid),rows(r.pid,plan.services,false)])
-    const sm=new Map(services.map(s=>[s.code,s])),cm=new Map(countries.map(c=>[c.code,c]))
-    const result=[]
-    for(const item of quotes){
-      if(!sm.has(item.service)||!cm.has(item.country)||item.stock<=0||item.cost>cap||
-        selected.size&&!selected.has(item.service)||regions.size&&!regions.has(item.country))continue
-      result.push({...item,project:sm.get(item.service),region:cm.get(item.country)})
-    }
-    return result
+    const providers=all("SELECT id FROM sources WHERE enabled=1 AND kind!='demo'")
+    const synced=await Promise.allSettled(providers.map(p=>directory(p.id)))
+    const selected=scope(r.pid,'services',plan.services),regions=scope(r.pid,'countries',plan.countries)
+    const revision=registry.revision()
+    const results=await Promise.allSettled(providers.map(async({id},i)=>{
+      const p=one('SELECT id,name,priority FROM sources WHERE id=? AND enabled=1',id)
+      if(!p)return []
+      if(synced[i].status==='rejected')throw synced[i].reason
+      const {services,countries}=synced[i].value
+      function allowed(items,kind,restriction){
+        const map=new Map()
+        for(const x of items){
+          const unit=registry.lookup(p.id,kind,x.code)
+          if(unit?.enabled&&(!restriction||restriction.has(unit.code)))map.set(x.code,unit)
+        }
+        return map
+      }
+      const sm=allowed(services,'services',selected),cm=allowed(countries,'countries',regions)
+      if(!sm.size||!cm.size)return []
+      const quotes=await rows(p.id,selected?[...sm.keys()]:[],force)
+      const result=[]
+      for(const item of quotes){
+        const project=sm.get(item.service),region=cm.get(item.country)
+        if(!project||!region||item.stock<=0||item.cost>cap)continue
+        result.push({pid:p.id,priority:p.priority,provider:p.name,localService:item.service,localCountry:item.country,
+          service:project.code,country:region.code,stock:item.stock,cost:item.cost,project,region,revision})
+      }
+      return result
+    }))
+    const ok=results.filter(r=>r.status==='fulfilled')
+    if(!ok.length&&providers.length)throw new Problem('上游暂无可用报价')
+    const byPrice=(a,b)=>a.cost-b.cost||b.stock-a.stock||a.pid-b.pid
+    const priority=registry.strategy()==='priority'
+    return ok.flatMap(x=>x.value).sort((a,b)=>(priority?a.priority-b.priority:0)||byPrice(a,b))
   }
   function publicOptions(rows,manual,only){
-    const services=new Map()
-    for(const row of rows){
-      if(!services.has(row.service))services.set(row.service,{...row.project,stock:0})
-      services.get(row.service).stock+=row.stock
+    function group(key){
+      const map=new Map()
+      for(const row of rows){
+        if(key==='region'&&only!==row.service)continue
+        const {code,name,alias}=row[key]
+        if(!map.has(code))map.set(code,{code,name,alias:alias.slice(0,240),stock:0})
+        map.get(code).stock+=row.stock
+      }
+      return [...map.values()]
     }
-    return {services:[...services.values()],countries:manual&&only?rows.filter(r=>r.service===only).map(r=>({...r.region,stock:r.stock})):[]}
+    return {services:group('project'),countries:manual&&only?group('region'):[]}
+  }
+  async function quotes(service,force){
+    const data=await choices({}, {amount:Number.MAX_SAFE_INTEGER,currency:'USD',services:[service],countries:[]},1,force)
+    return data.map(x=>({provider:x.provider,country:x.region.name,cost:x.cost,stock:x.stock}))
   }
   let next=0
   async function sync(){
@@ -95,5 +137,5 @@ export function market({source,all,run,one}){
       try{await directory(id)}catch{}
     }
   }
-  return {directory,prices,choices,publicOptions,sync,invalidate}
+  return {directory,prices,choices,publicOptions,sync,invalidate,quotes}
 }

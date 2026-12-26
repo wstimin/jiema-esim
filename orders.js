@@ -8,15 +8,15 @@ const deadline=r=>{
   const start=r.plan.validity==='issue'?r.created:r.firstAt
   return start==null?null:start+r.plan.days*day
 }
-export function openOrders({db,one,all,run,source,settings,listings,encrypt,decrypt,check}){
+export function openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check}){
   function transaction(fn){
     db.exec('BEGIN IMMEDIATE')
     try{const x=fn();db.exec('COMMIT');return x}
     catch(e){db.exec('ROLLBACK');throw e}
   }
   function find(hash){
-    const row=one(`SELECT c.*,g.name,g.region,g.service,g.country,g.pid,g.plan,g.cap,g.fx,p.enabled,p.kind
-      FROM cards c JOIN goods g ON g.id=c.gid JOIN sources p ON p.id=g.pid WHERE c.hash=?`,hash)
+    const row=one(`SELECT c.*,g.name,g.region,g.service,g.country,g.pid,g.plan,g.cap,g.fx,CASE WHEN g.plan IS NULL THEN p.enabled ELSE EXISTS(SELECT 1 FROM sources WHERE enabled=1 AND kind!='demo') END enabled,p.kind,p.name provider
+      FROM cards c JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=g.pid WHERE c.hash=?`,hash)
     check(row&&row.state!=='void','兑换码无效或已停用')
     row.plan=JSON.parse(row.plan)
     row.total=row.plan?.uses||1
@@ -62,14 +62,13 @@ export function openOrders({db,one,all,run,source,settings,listings,encrypt,decr
   }
   async function claim(r,b){
     const fx=r.plan?settings().fx:r.fx
-    let choice={service:r.service,country:r.country,project:{name:r.name},region:{name:r.region}}
+    let choice={pid:r.pid,provider:r.provider,localService:r.service,localCountry:r.country,project:{name:r.name},region:{name:r.region}}
     let cap=r.cap
     if(r.plan){
       check(b.revision===r.revision,'卡片状态有变化，请重新验证')
       check(!b.country||r.plan.manual,'当前套餐仅支持自动分配')
       const rows=await availability(r,fx)
-      choice=rows.filter(x=>x.service===b.service&&(!b.country||x.country===b.country))
-        .sort((a,b)=>a.cost-b.cost||b.stock-a.stock)[0]
+      choice=rows.find(x=>x.service===b.service&&(!b.country||x.country===b.country))
       check(choice,'该项目或地区暂不可用，请重新选择')
       cap=limitUSD(r.plan.amount,r.plan.currency,fx)
     }
@@ -80,16 +79,18 @@ export function openOrders({db,one,all,run,source,settings,listings,encrypt,decr
       if(current.revision!==r.revision||frozen(current.state))return null
       check(!current.until||now<current.until,'卡片已过期')
       check(current.enabled&&current.used<current.total,'卡片或供应商不可用')
+      check(one("SELECT 1 FROM sources WHERE id=? AND enabled=1 AND kind!='demo'",choice.pid),'供应商已停用，请重新选择')
+      check(!r.plan||choice.revision===registry.revision(),'目录或策略已变更，请重新选择')
       check(!r.plan||settings().fx===fx,'汇率已变化，请重新验证')
       check(!r.plan||!b.country||current.plan.manual,'当前套餐仅支持自动分配')
       run(`UPDATE cards SET state='buying',revision=revision+1,started=?,note=NULL,ref=NULL,phone=NULL,sms=NULL,
            expires=NULL,cost=NULL,last=0 WHERE id=?`,now,r.id)
-      return run(`INSERT INTO orders(cid,state,project,region,started,fx) VALUES(?,'buying',?,?,?,?)`,
-        r.id,choice.project.name,choice.region.name,now,fx).lastInsertRowid
+      return run(`INSERT INTO orders(cid,state,project,region,started,fx,pid,provider) VALUES(?,'buying',?,?,?,?,?,?)`,
+        r.id,choice.project.name,choice.region.name,now,fx,choice.pid,choice.provider).lastInsertRowid
     })
     if(!orderId)return
     try{
-      const a=await source(r.pid).buy({service:choice.service,country:choice.country,cap})
+      const a=await source(choice.pid).buy({service:choice.localService,country:choice.localCountry,cap})
       transaction(()=>{
         run(`UPDATE orders SET state='waiting',ref=?,cost=? WHERE id=?`,a.ref,a.cost,orderId)
         const received=Date.now()
@@ -110,11 +111,11 @@ export function openOrders({db,one,all,run,source,settings,listings,encrypt,decr
       check(!cancel,'正在查询上游，请稍后再试')
       return
     }
-    const orderId=last(r.id).id
+    const {id:orderId,pid}=last(r.id)
     run('UPDATE cards SET last=? WHERE id=?',now,r.id)
     polling.add(r.id)
     try{
-      const vendor=source(r.pid)
+      const vendor=source(pid)
       let result
       try{result=await vendor.poll(r.ref)}
       catch{if(cancel)throw new Problem('无法确认短信状态，请稍后重试');result={state:'waiting'}}
@@ -165,10 +166,10 @@ export function openOrders({db,one,all,run,source,settings,listings,encrypt,decr
     const rows=all("SELECT hash FROM cards WHERE state='waiting' AND last<=? ORDER BY last LIMIT 50",Date.now()-9500)
     await Promise.all(rows.map(r=>update(find(r.hash))))
   }
-  function report(b){
+  function report(b,{args,size,offset}){
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today
     check([from,to].every(s=>/^\d{4}-\d\d-\d\d$/.test(s))&&from<=to&&Date.parse(to)-Date.parse(from)<=365*day,'日期范围须在一年以内')
-    const join=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid JOIN sources p ON p.id=g.pid WHERE p.kind!='demo' AND o.state='done' `
+    const join=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid JOIN sources p ON p.id=o.pid WHERE p.kind!='demo' AND o.state='done' `
     const totals=one('SELECT count(*) count,coalesce(sum(revenue),0) sales,coalesce(sum(spend),0) spend'+join)
     const daily=all('SELECT o.day,count(*) count,sum(revenue) sales,sum(spend) spend'+join+' AND o.day BETWEEN ? AND ? GROUP BY o.day',from,to)
     const expenses=all('SELECT * FROM expenses WHERE day BETWEEN ? AND ? ORDER BY id DESC',from,to)
@@ -179,10 +180,14 @@ export function openOrders({db,one,all,run,source,settings,listings,encrypt,decr
       x.profit=x.sales-x.spend-x.expense
       summary.push(x)
     }
-    const breakdown=all('SELECT p.name AS provider,o.project,o.region,count(*) count,sum(revenue) sales,sum(spend) spend'+join+
-      ' AND o.day BETWEEN ? AND ? GROUP BY p.id,o.project,o.region ORDER BY count DESC',from,to)
-    const ledger=all('SELECT o.*,c.tail,p.name provider,g.name FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid JOIN sources p ON p.id=g.pid WHERE p.kind!=\'demo\' AND c.tail LIKE ? ORDER BY o.id DESC LIMIT 200','%'+String(b.q||'').replace(/[^\da-z]/gi,'').slice(-6))
-    return {totals,summary,expenses,breakdown,ledger,today,from,to}
+    const breakdown=all('SELECT o.provider,o.project,o.region,count(*) count,sum(revenue) sales,sum(spend) spend'+join+
+      ' AND o.day BETWEEN ? AND ? GROUP BY p.id,o.provider,o.project,o.region ORDER BY count DESC',from,to)
+    const where=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid JOIN sources p ON p.id=o.pid
+      WHERE p.kind!='demo' AND (c.tail LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?)`
+    const params=[args[0],args[1],args[1],args[1],args[2],args[3]]
+    const orderCount=one('SELECT count(*) n'+where,...params).n
+    const ledger=all('SELECT o.*,c.tail,g.name'+where+' ORDER BY o.id DESC LIMIT ? OFFSET ?',...params,size,offset)
+    return {orderCount,totals,summary,expenses,breakdown,ledger,today,from,to}
   }
   return {resolve,redeem,tick,report}
 }

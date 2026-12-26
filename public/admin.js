@@ -1,7 +1,12 @@
 import {$,api,esc as e,icon,icons,copy,notify,money,time,labels} from './common.js'
 icons()
-const pages={home:['LayoutDashboard','经营概览'],sources:['Cable','供应商'],goods:['Boxes','次数套餐'],finance:['ChartColumn','核销账本'],cards:['Ticket','发码与订单'],settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
-let d,page,q='',editing,range={}
+const pages={
+ home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','项目管理'],countries:['Globe2','国家管理'],
+ cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],
+ settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
+let d,page,range={},units=[],seq=0
+const pager={number:1,size:20,q:'',state:''}
+const drawer=$('#drawer')
 const post=(k,b={})=>api('admin/'+k,b)
 const formData=f=>Object.fromEntries(new FormData(f))
 const tag=(state,s)=>`<span class="tag ${state}">${s||labels[state]}</span>`
@@ -10,19 +15,41 @@ const btn=(a,id,s)=>`<button type="button" class="link" data-action="${a}" data-
 const panel=(i,title,html)=>`<section class="panel"><h2><i>${icon(i,19)}</i>${title}</h2>${html}</section>`
 const field=(name,label,placeholder='',value='',attr='')=>`<label>${label}<input required name="${name}" placeholder="${e(placeholder)}" value="${e(value)}" ${attr}></label>`
 const select=(name,label,options)=>`<label>${label}<select required name="${name}">${options}</select></label>`
-const option=(id,s)=>`<option value="${id}">${e(s)}</option>`
-const table=(titles,rows)=>rows.length?`<div class="tablebox"><table><thead><tr>${titles.split('|').map(s=>'<th>'+s+'</th>').join('')}</tr></thead><tbody>${rows.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`:'<p>暂无记录</p>'
+const option=(id,s)=>`<option value="${e(id)}">${e(s)}</option>`
 const submit=s=>`<button class="primary">${icon('Check',16)}${s}</button>`
 const sourceName=id=>d.sources.find(s=>s.id===id)?.name
 const usd=m=>'$'+m/1e6
 const validity=p=>!p||p.validity==='forever'?'永久':(p.validity==='issue'?'发码':'首次取号')+'起 '+p.days+' 天'
+function table(titles,rows,empty='暂无记录'){
+  const heads=titles.split('|')
+  return rows.length?`<div class="tablebox"><table><thead><tr>${heads.map(s=>'<th>'+s+'</th>').join('')}</tr></thead>
+    <tbody>${rows.map(row=>'<tr>'+row.map((v,i)=>'<td data-label="'+heads[i]+'"><div>'+v+'</div></td>').join('')+'</tr>').join('')}</tbody></table></div>`:
+    `<div class="empty">${icon('Inbox',28)}<p>${empty}</p></div>`
+}
+const mainButton=(action,s)=>`<button class="primary" type="button" data-action="${action}">${icon('Plus',17)}${s}</button>`
+const filters={on:'已启用',off:'已停用'}
+function toolbar(hint,actions='',states=filters){
+  return `<div class="barline"><form id="search"><label class="searchbox">${icon('Search',17)}<input type="search" name="q" aria-label="搜索" value="${e(pager.q)}" placeholder="${hint}" maxlength="80"></label>
+    <select aria-label="筛选状态" name="state">${option('','全部状态')}${Object.entries(states).map(x=>option(...x)).join('')}</select><button class="outline">搜索</button></form>
+    <div class="tools">${actions}</div></div>`
+}
+const start=()=>(pager.number-1)*pager.size
+function pagination(total){
+  const last=Math.max(1,Math.ceil(total/pager.size))
+  return `<div class="row pager"><small>共 ${total} 条</small><select id="size" aria-label="每页条数">${[20,50,100].map(n=>option(n,n+' 条 / 页')).join('')}</select>
+  <div class="tools"><button class="outline" data-action="prev" ${pager.number<=1?'disabled':''}>上一页</button>
+  ${pager.number} / ${last}<button class="outline" data-action="next" ${pager.number>=last?'disabled':''}>下一页</button></div></div>`
+}
+function directoryList(list,fields,headers,toRow,empty){
+  const data=list.filter(r=>(!pager.state||!!r.enabled===(pager.state==='on'))&&fields(r).toLowerCase().includes(pager.q.toLowerCase()))
+  pager.number=Math.min(pager.number,Math.max(1,Math.ceil(data.length/pager.size)))
+  return table(headers,data.slice(start(),start()+pager.size).map(toRow),list.length?'没有匹配结果':empty)+pagination(data.length)
+}
+function block(body){return '<section class="panel list">'+body+'</section>'}
 function cardsTable(list){
-  return table('卡号 / 尾号|套餐 / 通道|核销 / 总次|整卡售价|最近状态|生成时间 / 上游单号|操作与备注',list.map(r=>{
-    const p=JSON.parse(r.plan)
-    return ['#'+r.id+'<small>…'+e(r.tail)+'</small>',e(r.name)+'<small>'+e(r.provider)+'</small>',r.used+' / '+(p?.uses||1),money(r.price),tag(r.state),
-      time(r.created)+'<small>'+e(r.ref)+'</small>',
-      (r.state==='review'?btn('fresh',r.id,'已确认退款'):r.used<(p?.uses||1)&&!['waiting','buying','void'].includes(r.state)?btn('void',r.id,'作废'):'')+'<small>'+e(r.note)+'</small>']
-  }))
+  return table('CDK 尾号|卡种|已用 / 总次|售价|最近状态|操作',list.map(r=>[
+    '<strong>…'+e(r.tail)+'</strong>',e(r.name),r.used+' / '+(JSON.parse(r.plan)?.uses||1),
+    money(r.price),tag(r.state),btn('card',r.id,'详情')]),'暂无卡密，可直接生成通用卡或指定项目卡')
 }
 function metrics(rows){
   const sum=k=>rows.reduce((s,r)=>s+r[k],0)
@@ -34,8 +61,8 @@ function daily(rows){
 function home(){
   return '<div class="row period"><strong>今日经营</strong><small>'+d.today+' · 北京时间</small></div>'+metrics(d.summary.slice(0,1))+
     panel('ChartColumn','近 7 天核销',daily(d.summary)+'<div class="tools"><a href="#finance" class="link">查看完整账本 '+icon('ArrowRight',15)+'</a></div>')+
-    panel('Zap','快捷操作',`<div class="tasks">${['sources','goods','cards','settings'].map(k=>`<a href="#${k}">${icon(pages[k][0])}${pages[k][1]}${icon('ChevronRight',15)}</a>`).join('')}</div>`)+
-    panel('History','最近发码',cardsTable(d.cards.slice(0,6)))
+    panel('Zap','快捷操作',`<div class="tasks">${['sources','projects','cards','orders'].map(k=>`<a href="#${k}">${icon(pages[k][0])}${pages[k][1]}${icon('ChevronRight',15)}</a>`).join('')}</div>`)+
+    panel('History','最近发码',cardsTable(d.cards.slice(0,5)))
 }
 function finance(){
   return `<form id="range" class="tools period"><input aria-label="开始日期" type="date" required name="from" value="${d.from}">至<input aria-label="结束日期" type="date" required name="to" value="${d.to}"><button class="primary">查询</button>${btn('week',7,'近 7 天')}${btn('week',30,'近 30 天')}${btn('csv',0,'导出日报 CSV')}</form>`+
@@ -49,155 +76,349 @@ function saveText(filename,text){
   const a=document.createElement('a');a.href=url;a.download=filename;a.click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
-function sources(){
-  const p=editing
-  return panel('Server',p?'更新供应商密钥':'添加供应商',`<form id="source"><div class="fields">
-    ${select('kind','接口类型',option('grizzly','GrizzlySMS · 灰熊')+option('compatible','SMS-Activate 兼容接口 · USD'))}
-    ${field('name','通道名称','例如 灰熊主通道',p?.name||'GrizzlySMS','maxlength="40"')}
-    ${field('url','接口地址','https://…/handler_api.php',p?.url||'https://api.grizzlysms.com/stubs/handler_api.php','type="url"')}
-    ${field('secret','API 密钥','仅在服务端加密保存','','type="password" autocomplete="new-password" maxlength="512"')}
-    </div><p>次数卡需支持美元计价、getServicesList、getCountries、getNumberV2、getBalance、getStatus、setStatus 和 getPrices。请先确认供应商允许转售。</p>
-    <div class="tools">${submit(p?'更新密钥':'保存供应商')}${p?btn('reset',0,'取消编辑'):''}<a class="link" target="_blank" rel="noopener" href="https://grizzlysms.com/cn/docs">查看灰熊文档 ${icon('ArrowUpRight',15)}</a></div></form>`)+
-    panel('Layers3','供应商列表',table('通道名称|接口类型|状态|操作',d.sources.map(s=>[e(s.name),{grizzly:'GrizzlySMS',compatible:'兼容接口'}[s.kind],status(s.enabled),btn('directory',s.id,'同步目录')+btn('balance',s.id,'测试余额')+(s.synced?'<small>'+time(s.synced)+'</small>':'')+(btn('edit',s.id,'换密钥')+btn('sources',s.id,s.enabled?'停用':'启用'))])))+
-    '<p>停用供应商会暂停新领取，已有订单仍可查询。更换账号请新建通道。</p>'
-}
-function picker(kind,label){
-  return `<div class="pick"><div class="row"><strong>${label}</strong><label class="tick"><input type="checkbox" name="${kind}" ${kind==='allCountries'?'checked':''}>全部${label}</label></div>
-    <input type="search" id="${kind}Query" placeholder="搜索${label}名称或代码" autocomplete="off"><div id="${kind}List" class="pickList"></div>
-    <div class="chips" id="${kind}Tags"></div></div>`
-}
-function goods(){
-  const providers=d.sources.filter(s=>s.enabled).sort((a,b)=>b.id-a.id)
-  if(!providers.length)return panel('Boxes','次数套餐','<p>请先添加并启用供应商，系统将自动同步可选项目和国家。</p><div class="tools"><a href="#sources" class="primary">配置供应商</a></div>')
-  return panel('Boxes','已建套餐',table('套餐 / 渠道|次数|售价|单次上限|国家选择|有效期|操作',d.goods.map(g=>[
-    e(g.name)+'<small>'+e(sourceName(g.pid))+'</small>',g.plan?.uses||1,money(g.price),
-    (g.plan?.currency==='CNY'?'¥':'$')+(g.plan?.amount||g.cap)/1e6,
-    g.plan?(g.plan.manual?'允许手选':'自动分配'):e(g.region),validity(g.plan),btn('goods',g.id,g.enabled?'下架':'上架')+
-    (g.plan?btn('manual',g.id,g.plan.manual?'关闭手选':'开启手选'):btn('sync',g.id,'同步库存'))])))+
-    panel('Plus','新建次数套餐',`<form id="plan">
-    <div class="fields">${select('pid','供应商',providers.map(s=>option(s.id,s.name)).join(''))}${field('name','套餐名称','如 通用 10 次卡','','maxlength="40"')}</div>
-    <div class="row catalogStatus"><small id="syncNote">正在同步…</small><button type="button" id="resync" class="link">${icon('RefreshCw',15)}刷新目录</button></div>
-    <div class="fields">${picker('allServices','项目')}${picker('allCountries','国家')}</div>
-    <div class="quoteBox"><div class="row"><strong id="quoteTitle">项目报价与库存</strong><button type="button" id="reprice" class="link">更新报价</button></div><div id="quotes">点击项目名称查看各地上游价格，勾选加入套餐。</div></div>
-    <div class="fields">
-    ${field('uses','每卡次数','',10,'type="number" min="1" max="10000"')}
-    ${field('price','整卡售价（元）','例如 30','','type="number" min=".01" step=".01"')}
-    ${select('currency','采购上限币种',option('USD','USD · 美元')+option('CNY','CNY · 人民币'))}
-    ${field('cap','单次采购上限','例如 0.25','','type="number" min=".000001" step=".000001"')}
-    ${select('validity','有效期',option('forever','永久有效')+option('issue','从发码时起')+option('first','从首次成功取号时起'))}
-    ${field('days','有效天数','',30,'type="number" min="1" max="3650" disabled')}
-    </div><label class="tick"><input type="checkbox" name="manual">允许客户手动选择国家（默认自动分配）</label>
-    <p class="note" id="margin"></p>${submit('保存并上架')}</form>`)
-}
-function cards(){
-  const list=d.goods.filter(g=>g.enabled&&d.sources.find(p=>p.id===g.pid).enabled)
-  return (list.length?panel('Ticket','生成兑换码',`<form id="issue"><div class="fields">
-    ${select('id','选择套餐',list.map(g=>option(g.id,g.name+' · '+g.region+' / '+sourceName(g.pid)+' / '+money(g.price))).join(''))}
-    ${field('count','生成张数','',1,'type="number" min="1" max="100"')}
-    ${field('sale','本批每张售价（元）','',list[0]?.price/100,'type="number" min=".01" step=".01"')}
-    </div><p id="unit"></p><p>生成后请立即导出 TXT，导入发卡网。仅保留尾号用于对账。</p>${submit('生成兑换码')}</form>`):panel('Ticket','生成兑换码','<p>请先建立并上架次数套餐。</p><div class="tools"><a href="#goods" class="primary">设置套餐</a></div>'))+
-    panel('ClipboardList','卡片管理',`<form id="search"><input name="q" placeholder="搜索兑换码尾号（后 6 位）" value="${e(q)}" maxlength="6"><button class="outline">搜索</button></form>`+cardsTable(d.cards))+
-    panel('History','订单流水 · 最近 200 条',table('尾号 / 单号|项目 / 地区|通道|状态|核销收入|采购成本|时间',d.ledger.map(r=>[e(r.tail)+'<small>'+e(r.ref)+'</small>',e(r.project)+' · '+e(r.region),e(r.provider),tag(r.state),r.revenue==null?'—':money(r.revenue),r.cost==null?'—':usd(r.cost)+(r.spend!=null?' / '+money(r.spend):''),time(r.finished||r.started)])))
-}
 function settings(){
   return panel('Settings2','站点信息',`<form id="settings"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
     <label class="full">公开的联系与购买说明<textarea rows="4" name="contact" maxlength="160" placeholder="填写购买方式、客服联系方式和售后规则">${e(d.contact)}</textarea></label></div>
     <p>汇率用于次数卡后续新订单，不改变历史核销记录。管理密码通过服务器 .env 文件更改。</p>${submit('保存设置')}</form>`)
 }
+
+
+const unitKind=()=>page==='projects'?'services':'countries'
+const getUnit=id=>units.find(x=>x.id===+id)
+function sources(){
+  const active=d.sources.filter(x=>x.enabled).length
+  return `<div class="route row"><i>${icon('Radio',21)}</i><div><strong>新订单分配</strong><p>${active} 个通道已启用 · 库存与采购上限始终生效</p></div>
+  <div class="choice">${[['cost','最低价优先'],['priority','按优先级']].map(([k,v])=>`<button data-action="strategy" data-id="${k}" aria-pressed="${d.strategy===k}">${v}</button>`).join('')}</div></div>`+
+  block(toolbar('名称或域名',btn('syncAll',0,'同步全部目录')+mainButton('add','添加供应商'))+
+    directoryList(d.sources,r=>r.name+' '+r.url,'供应商|余额（美元）|优先级|目录同步|状态|操作',r=>[
+      '<strong>'+e(r.name)+'</strong><small>'+(r.kind==='grizzly'?'GrizzlySMS':'兼容接口')+'</small>',
+      (r.balance==null?'—':'$'+r.balance)+btn('balance',r.id,'查询'),r.priority,r.synced?time(r.synced):'尚未同步',status(r.enabled),btn('edit',r.id,'管理')],'添加供应商后，系统将自动同步项目和国家'))
+}
+function directoryPage(){
+  const projects=page==='projects',kind=unitKind(),list=units.filter(u=>u.kind===kind)
+  return block(toolbar(projects?'项目名称或代码':'国家名称或代码',btn('syncAll',0,'同步全部目录'))+
+    directoryList(list,r=>[r.name,r.alias,r.code,...r.links.map(x=>sourceName(x.pid))].join(' '),
+      (projects?'项目':'国家 / 地区')+'|关联供应商|在用通道|状态|操作',r=>{
+        const ids=[...new Set(r.links.map(x=>x.pid))]
+        return ['<strong>'+e(r.name)+'</strong><small>'+e(r.code)+'</small>',e(ids.slice(0,2).map(sourceName).join('、')||'未关联')+(ids.length>2?' 等 '+ids.length+' 家':''),
+          ids.filter(id=>d.sources.find(s=>s.id===id)?.enabled).length,status(r.enabled),
+          (projects?btn('quotes',r.id,'报价'):'')+btn('unit',r.id,'管理')]
+      },'请先在供应商管理中添加通道并同步目录'))
+}
+const scopeLabel=g=>!g.plan?'旧版单次':g.plan.services.length?'指定项目':'通用'
+const ceiling=g=>(g.plan?.currency==='CNY'?'¥':'$')+(g.plan?.amount||g.cap)/1e6
+function goods(){
+  return block(toolbar('搜索卡种名称',mainButton('newPlan','新增卡种'))+
+    directoryList(d.goods,r=>r.name,'卡种|次数|售价|单次上限|上架状态|操作',g=>[
+    '<strong>'+e(g.name)+'</strong><small>'+scopeLabel(g)+'</small>',g.plan?.uses||1,money(g.price),ceiling(g),
+    g.enabled?tag('done','已上架'):tag('closed','已下架'),btn('product',g.id,'详情')+(g.enabled?btn('issue',g.id,'发卡'):'')],'生成 CDK 时可直接创建卡种，之后可在这里重复发卡'))
+}
+function cards(){
+  return block(toolbar('卡密尾号或卡种',btn('templates',0,'按卡种发卡')+mainButton('create','生成 CDK'),labels)+cardsTable(d.cards)+pagination(d.cardCount))
+}
+function orders(){
+  return block(toolbar('尾号、上游单号、项目或供应商','',labels)+
+    table('订单 / 尾号|项目 / 地区|实际供应商|状态|时间|操作',d.ledger.map(r=>[
+      '#'+r.id+'<small>…'+e(r.tail)+'</small>',e(r.project)+'<small>'+e(r.region)+'</small>',e(r.provider),tag(r.state),time(r.finished||r.started),btn('order',r.id,'详情')]))+pagination(d.orderCount))
+}
+function openSheet(title,body){
+  $('#sheetTitle').textContent=title
+  $('#sheet').innerHTML=body
+  $('#error').hidden=true
+  if(!drawer.open)drawer.showModal()
+  drawer.scrollTop=0
+  $('#x').focus()
+}
+const details=rows=>'<dl>'+rows.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+e(v??'—')+'</dd></div>').join('')+'</dl>'
+function supplier(id){
+  const p=d.sources.find(x=>x.id===+id)
+  openSheet(p?'管理供应商':'添加供应商',`<form id="source" data-id="${p?.id||''}">
+    <div class="fields">${field('name','供应商名称','例如 灰熊主通道',p?.name||'GrizzlySMS','maxlength="40"')}
+    ${field('priority','优先级（数字小的优先）','',p?.priority??100,'type="number" min="1" max="9999"')}
+    ${select('kind','接口类型',option('grizzly','GrizzlySMS · 灰熊')+option('compatible','兼容接口 · USD'))}
+    <label>API 密钥<input type="password" name="secret" maxlength="512" autocomplete="new-password" placeholder="${p?'留空保留原密钥':'加密保存'}" ${p?'':'required'}></label>
+    <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label></div>
+    <p>同优先级下优先选择低价。更换平台或账号请添加新通道，已有订单始终由原通道处理。</p>
+    ${submit(p?'保存更改':'保存并同步')}</form>`+
+    (p?details([['上次目录同步',time(p.synced)],['上次查询余额',time(p.checked)],['余额',p.balance==null?'未查询':'$'+p.balance]])+
+    '<div class="tools">'+btn('directory',id,'同步目录')+btn('balance',id,'查询余额')+btn('sources',id,p.enabled?'停用通道':'启用通道')+'</div>':''))
+  const {kind,url}= $('#source').elements
+  kind.value=p?.kind||'grizzly';kind.disabled=!!p
+  url.readOnly=!!p||kind.value==='grizzly'
+  kind.onchange=()=>{
+    url.readOnly=kind.value==='grizzly'
+    url.value=url.readOnly?'https://api.grizzlysms.com/stubs/handler_api.php':''
+    $('#source').elements.secret.value=''
+    $('#source').elements.name.value=url.readOnly?'GrizzlySMS':''
+  }
+}
+function unitDetails(id){
+  const u=getUnit(id)
+  openSheet(page==='projects'?'项目详情':'国家或地区',`<form id="rename" data-id="${id}">${field('name','前台显示名称','',u.name,'maxlength="100"')}
+    <div class="tools">${submit('保存名称')}${btn('unitToggle',id,u.enabled?'停用':'启用')}</div></form>
+    <h3>上游关联</h3><p>名称相同的条目自动合并。不同名称可手动改绑，修改会影响后续新订单。</p>
+    ${table('供应商|上游名称 / 代码|操作',u.links.map((x,i)=>[e(sourceName(x.pid)),e(x.name)+'<small>'+e(x.local)+'</small>',btn('move',id+'-'+i,'改绑')]))}`)
+}
+function moveLink(id){
+  const [unit,pos]=id.split('-'),u=getUnit(unit),x=u.links[pos]
+  openSheet('改绑上游条目',details([['供应商',sourceName(x.pid)],['上游代码',x.local],['原关联',u.name]])+
+    `<form id="move" data-id="${id}"><label>搜索目标名称<input type="search" id="findTarget"></label>
+    ${select('target','目标条目','')}<p>仅将该供应商的这个代码移至目标条目。请确认两个条目的含义一致，原条目的专用卡不会自动增加新项目。</p>${submit('确认改绑')}</form>`)
+  const search=$('#findTarget')
+  search.oninput=()=>$('#move select').innerHTML='<option value="">请选择目标</option>'+units.filter(v=>v.kind===u.kind&&v.id!==u.id&&matches(v,search.value)).map(v=>option(v.id,v.name+' · '+v.code)).join('')
+  search.oninput()
+}
+async function quotes(id){
+  const u=getUnit(id)
+  openSheet(u.name+' · 报价与库存','<div class="tools"><input id="priceQuery" type="search" placeholder="搜索国家或供应商">'+btn('quotes',id,'刷新报价')+'</div><div id="quotes">正在获取报价…</div>')
+  const target=$('#quotes'),query=$('#priceQuery'),rows=await post('quotes',{service:u.code,force:true})
+  query.oninput=()=>{target.innerHTML=table('国家 / 地区|供应商|采购价|库存',rows.filter(x=>(x.country+x.provider).toLowerCase().includes(query.value.trim().toLowerCase())).map(x=>[e(x.country),e(x.provider),usd(x.cost)+'<small>'+money(x.cost*d.fx/10000)+'</small>',x.stock]))}
+  query.oninput()
+}
+
+
+const matches=(x,q)=>(x.name+' '+x.alias+' '+x.code).toLowerCase().includes(q.trim().toLowerCase())
+function picker(kind,label){
+  return `<div class="pick" data-kind="${kind}">
+    <label>${label}<input type="search" autocomplete="off" placeholder="搜索并勾选${label}" id="${kind}Query"></label>
+    <div class="chips"></div><div class="options" hidden></div></div>`
+}
+function initPicker(node){
+  const items=units.filter(x=>x.enabled&&x.kind===node.dataset.kind)
+  const input=node.querySelector('input'),options=node.querySelector('.options'),chips=node.querySelector('.chips')
+  const picked=new Set()
+  function render(){
+    chips.innerHTML=items.filter(x=>picked.has(x.code)).map(x=>`<button type="button" data-remove="${e(x.code)}">${e(x.name)} ×</button>`).join('')
+    options.innerHTML=items.filter(x=>matches(x,input.value)).map(x=>`<label><input type="checkbox" data-val="${e(x.code)}" ${picked.has(x.code)?'checked':''}>${e(x.name)} <small>${e(x.code)}</small></label>`).join('')||'<p>没有匹配条目，请先同步目录</p>'
+  }
+  input.onfocus=input.oninput=()=>{options.hidden=false;render()}
+  node.onfocusout=ev=>{if(!node.contains(ev.relatedTarget))options.hidden=true}
+  options.onchange=ev=>{
+    const x=ev.target
+    if(x.checked)picked.add(x.dataset.val)
+    else picked.delete(x.dataset.val)
+    input.focus();render()
+  }
+  chips.onclick=ev=>{picked.delete(ev.target.dataset.remove);input.focus();render()}
+  return picked
+}
+function planForm(create){
+  openSheet(create?'生成 CDK':'新增卡种',`<form id="${create?'createCards':'plan'}">
+    <div class="fields">
+      <label class="full">卡种名称<input name="name" required maxlength="40" placeholder="例如 通用 10 次卡"></label>
+      ${field('uses','每卡次数','',10,'type="number" min="1" max="10000"')}
+      ${field('price','整卡售价（元）','例如 30','','type="number" min=".01" step=".01"')}
+      ${select('currency','采购上限币种',option('USD','USD · 美元')+option('CNY','CNY · 人民币'))}
+      ${field('cap','单次采购上限','例如 0.25','','type="number" min=".000001" step=".000001"')}
+      ${select('scope','适用范围',option('all','通用卡 · 全部项目')+option('some','专用卡 · 指定项目'))}
+      ${create?field('count','生成张数','',1,'type="number" min="1" max="100"'):''}
+    </div>
+    <div id="specific" hidden>${picker('services','项目')}</div>
+    <details><summary>有效期与国家设置</summary>
+      <div class="fields">${select('validity','有效期',option('forever','永久有效')+option('issue','从发码起')+option('first','从首次成功取号起'))}
+      ${field('days','有效天数','',30,'type="number" min="1" max="3650" disabled')}</div>
+      <label class="tick"><input type="checkbox" name="manual">允许用户手动选择国家</label>
+      ${picker('countries','国家或地区')}<p>未指定国家时允许全部已启用地区。</p>
+    </details>
+    <div class="note" id="margin"></div>
+    <p>${create?'本次配置会保存为卡种，后续可直接追加发卡。':''}只从有库存且未超限的通道取号。</p>
+        ${submit(create?'生成 CDK':'保存并上架')}</form>`)
+  const f=$('#sheet form'),{scope,days,validity,manual,uses,price,cap,currency}=f.elements
+  const [projects,regions]=Array.from(f.querySelectorAll('.pick'),initPicker)
+  f.selection=()=>({manual:manual.checked,services:[...projects],countries:[...regions],allServices:scope.value==='all',allCountries:!regions.size})
+  f.oninput=()=>{
+    $('#specific').hidden=scope.value==='all'
+    days.disabled=validity.value==='forever'
+    days.parentElement.hidden=days.disabled
+    const revenue=price.value/uses.value,cost=cap.value*(currency.value==='CNY'?1:d.fx)
+    $('#margin').textContent=revenue&&cost?'单次收入 '+money(revenue*100)+' · 成本上限 '+money(cost*100)+' · 预计最低毛利 '+money((revenue-cost)*100):'当前汇率 1 美元 ≈ '+d.fx+' 元'
+  }
+  f.oninput()
+}
+function issue(id){
+  const list=d.goods.filter(g=>g.enabled&&(g.plan||d.sources.some(p=>p.enabled&&p.id===g.pid)))
+  if(!list.length)return openSheet('按卡种发卡','<p>暂无可发卡的卡种，请先生成 CDK。</p>'+mainButton('create','生成 CDK'))
+  openSheet('按卡种发卡',`<form id="issue">
+    ${select('id','卡种',list.map(g=>option(g.id,g.name+' · '+g.region+' / '+money(g.price))).join(''))}
+    <div class="fields">${field('count','生成张数','',1,'type="number" min="1" max="100"')}
+    ${field('sale','本批每张售价（元）','','','type="number" min=".01" step=".01"')}</div>
+    <p id="unit"></p>${submit('生成 CDK')}</form>`)
+  const f=$('#issue'),sel=f.elements.namedItem('id'),sale=f.elements.sale
+  if(id)sel.value=id
+  const selected=()=>list.find(g=>g.id===+sel.value)
+  sale.oninput=()=>$('#unit').textContent='每次核销约 '+money(sale.value*100/(selected().plan?.uses||1))+' · 按实际发卡价填写'
+  sel.onchange=()=>{sale.value=selected().price/100;sale.oninput()}
+  sel.onchange()
+}
+function product(id){
+  const g=d.goods.find(x=>x.id===+id),p=g.plan
+  const names=k=>p[k].map(code=>units.find(u=>u.kind===k&&(g.pid?u.links.some(x=>x.pid===g.pid&&x.local===code):u.code===code))?.name||code).join('、')||'全部'
+  openSheet(g.name,details([['类型',scopeLabel(g)],['每卡次数',p?.uses||1],['每张售价',money(g.price)],['单次上限',ceiling(g)],
+    ['有效期',validity(p)],['项目',p?names('services'):g.service],['国家',p?names('countries'):g.region],['手选国家',p?.manual?'允许':'关闭']])+
+    '<p>下架后不可继续发卡，已发的卡仍可使用。</p><div class="tools">'+btn('goods',id,g.enabled?'下架':'上架')+
+    (p?btn('manual',id,p.manual?'关闭手选':'开启手选'):btn('sync',id,'同步库存'))+(g.enabled?btn('issue',id,'继续发卡'):'')+'</div>')
+}
+function cardDetail(id){
+  const r=d.cards.find(x=>x.id===+id),p=JSON.parse(r.plan),total=p?.uses||1
+  openSheet('CDK · …'+r.tail,details([['卡种',r.name],['状态',labels[r.state]],['核销次数',r.used+' / '+total],['整卡售价',money(r.price)],
+    ['生成时间',time(r.created)],['有效期',validity(p)],['首次取号',time(r.firstAt)],['上游单号',r.ref],['备注',r.note]])+
+    '<div class="tools">'+btn('history',r.id,'查看订单')+(r.state==='review'?btn('fresh',r.id,'已确认退款'):
+    r.used<total&&!['waiting','buying','void'].includes(r.state)?btn('void',r.id,'作废此卡'):'')+'</div>')
+}
+function orderDetail(id){
+  const r=d.ledger.find(x=>x.id===+id)
+  openSheet('订单 #'+id,details([['CDK 尾号',r.tail],['状态',labels[r.state]],['项目',r.project],['地区',r.region],['供应商',r.provider],
+    ['上游单号',r.ref],['开始时间',time(r.started)],['结束时间',time(r.finished)],['上游报价',r.cost==null?null:usd(r.cost)],['汇率',r.fx],
+    ['核销收入',r.revenue==null?null:money(r.revenue)],['采购成本',r.spend==null?null:money(r.spend)],['备注',r.note]])+
+    btn('lookup',id,'查看关联卡片'))
+}
+
+
+const narrow=matchMedia('(max-width: 820px)')
+function nav(expand){
+  $('.shell').classList.toggle('compact',!expand)
+  $('#menu').setAttribute('aria-expanded',String(expand))
+  $('#shade').hidden=!narrow.matches||!expand
+  $('#sidebar').inert=narrow.matches&&!expand
+}
+$('#menu').onclick=()=>nav($('.shell').classList.contains('compact'))
+$('#shade').onclick=()=>nav(false)
+narrow.onchange=()=>nav(!narrow.matches)
+nav(!narrow.matches)
+$('#nav').onclick=()=>{if(narrow.matches)nav(false)}
+document.onkeydown=ev=>{if(ev.key==='Escape'&&narrow.matches)nav(false)}
+$('#x').onclick=()=>drawer.close()
+drawer.onclose=()=>{$('#sheet').innerHTML=''}
+let jump
 async function refresh(){
-  page=location.hash.slice(1)
-  if(!Object.hasOwn(pages,page))page='home'
-  if(page!=='cards')q=''
-  editing=null
-  d=await post('overview',{q,...(page==='finance'?range:{})})
+  const n=++seq,hash=location.hash.slice(1)
+  const next=Object.hasOwn(pages,hash)?hash:'home'
+  if(page!==next){
+    Object.assign(pager,{q:jump||'',state:'',number:1})
+    jump=null
+    drawer.close()
+    window.scrollTo(0,0)
+  }
+  const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:{}
+  const [data,list]=await Promise.all([post('overview',filters),['projects','countries','goods','cards'].includes(next)?post('units'):[]])
+  if(n!==seq)return
+  page=next;d=data;units=list
   $('#login').hidden=true;$('.shell').hidden=false
   $('#brand').textContent=d.brand
   $('#heading').textContent=pages[page][1]
-  $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a class="${k===page?'sel':''}" href="#${k}">${icon(i)}${s}</a>`).join('')
-  draw()
-}
-function draw(){
-  $('#view').innerHTML=({home,sources,goods,finance,cards,settings,updates})[page]()
+  $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
+  $('#view').dataset.page=page
+  $('#view').innerHTML=({home,sources,projects:directoryPage,countries:directoryPage,goods,finance,cards,orders,settings,updates})[page]()
+  if($('#size'))$('#size').value=pager.size
+  if($('#search'))$('#search select').value=pager.state
   if(page==='settings')drawEntrance()
   renderVersion()
   if(!inspected){inspected=true;inspectVersion(false)}
-  const f=$('#source')
-  if(f){
-    const {kind,url}=f.elements
-    kind.value=editing?.kind||'grizzly'
-    kind.disabled=!!editing
-    url.readOnly=!!editing||kind.value==='grizzly'
-    kind.onchange=()=>{
-      const fixed=kind.value==='grizzly'
-      url.readOnly=fixed;url.value=fixed?'https://api.grizzlysms.com/stubs/handler_api.php':''
-      f.elements.name.value=fixed?'GrizzlySMS':''
-      f.elements.secret.value=''
-    }
-  }
-  if($('#plan'))initPlan($('#plan'))
-  if($('#issue')){
-    const f=$('#issue'),sel=f.elements.namedItem('id'),sale=f.elements.sale
-    const selected=()=>d.goods.find(g=>g.id===Number(sel.value))
-    sale.oninput=()=>$('#unit').textContent='每次核销约 '+money(sale.value*100/(selected().plan?.uses||1))+' · 按实际发卡价填写'
-    sel.onchange=()=>{sale.value=selected().price/100;sale.oninput()}
-    sale.oninput()
-  }
 }
 function safe(fn){
   return Promise.resolve().then(fn).catch(err=>{
-    if(err.status===401){$('.shell').hidden=true;$('#login').hidden=false;$('#view').innerHTML='';d=null}
-    if(err.message!=='请登录管理后台')notify(err.message)
+    if(err.status===401){drawer.close();$('#export').close();$('.shell').hidden=true;$('#login').hidden=false;$('#view').innerHTML='';d=null}
+    if(drawer.open){$('#error').textContent=err.message;$('#error').hidden=false;$('#error').scrollIntoView({block:'nearest'})}
+    else if(err.message!=='请登录管理后台')notify(err.message)
   })
+}
+async function syncAll(){
+  const active=d.sources.filter(p=>p.enabled)
+  if(!active.length)return notify('请先添加并启用供应商')
+  let count=0
+  for(let i=0;i<active.length;i+=4){
+    const results=await Promise.allSettled(active.slice(i,i+4).map(p=>post('directory',{id:p.id,force:true})))
+    count+=results.filter(x=>x.status==='fulfilled').length
+  }
+  notify('已同步 '+count+' / '+active.length+' 个通道')
+  await refresh()
+}
+document.onchange=ev=>{
+  if(ev.target.id==='size'){pager.size=Number(ev.target.value);pager.number=1;safe(refresh)}
+  if(ev.target.matches('#search select'))ev.target.form.requestSubmit()
 }
 document.onsubmit=ev=>{
   ev.preventDefault()
-  const f=ev.target,b=formData(f),button=ev.submitter||f.querySelector('button')
-  if(button.disabled)return
-  button.disabled=true
+  const f=ev.target,b=formData(f),button=ev.submitter||f.querySelector('button.primary')
+  const id=f.getAttribute('id')
+  if(button?.disabled)return
+  if(button)button.disabled=true
+  $('#error').hidden=true
   safe(async()=>{
-    if(f.getAttribute('id')==='auth'){await api('login',{...b,slug:location.pathname.slice(1)});f.reset()}
-    else if(f.getAttribute('id')==='entrance'){
+    if(id==='auth'){await api('login',{...b,slug:location.pathname.slice(1)});f.reset()}
+    else if(id==='entrance'){
       const result=await post('entrance',b)
       if(result.slug===d.slug)return notify('入口地址未改变')
       location.replace('/'+result.slug+'#settings')
       return
-    }
-    else if(f.getAttribute('id')==='range')range=b
-    else if(f.getAttribute('id')==='search')q=b.q
+    }else if(id==='range')range=b
+    else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1})
     else{
-      if(f.getAttribute('id')==='source'&&editing)Object.assign(b,{id:editing.id,kind:editing.kind})
-      if(f.id==='plan')Object.assign(b,f.selection())
-      const res=await post(f.getAttribute('id'),b)
-      if(f.id==='source')post('directory',{id:res.id}).catch(()=>notify('已保存，目录同步失败，请核查接口'))
-      if(res.codes){$('#codes').value=res.codes.join('\n');$('dialog').showModal();q=''}
-      else notify('保存成功')
+      let action=id
+      if(id==='source'&&f.dataset.id)Object.assign(b,{id:f.dataset.id,kind:f.elements.kind.value})
+      if(id==='plan'||id==='createCards')Object.assign(b,f.selection())
+      if(id==='rename'||id==='move'){
+        action='unit'
+        const [key,pos]=f.dataset.id.split('-')
+        Object.assign(b,{id:key,action:id})
+        if(id==='move'){
+          const x=getUnit(key).links[pos]
+          Object.assign(b,{pid:x.pid,local:x.local})
+        }
+      }
+      const res=await post(action,b)
+      if(drawer.contains(f))drawer.close()
+      if(id==='source'&&(!b.id||b.secret)){
+        notify('已保存，正在同步目录')
+        try{await post('directory',{id:res.id,force:true});notify('目录同步成功')}
+        catch{notify('已保存，目录同步失败，请检查供应商配置')}
+      }else if(res.codes){
+        $('#codes').value=res.codes.join('\n')
+        $('#export').showModal()
+        Object.assign(pager,{number:1,q:'',state:''})
+      }else notify('保存成功')
     }
     await refresh()
-  }).finally(()=>button.disabled=false)
+  }).finally(()=>{if(button)button.disabled=false})
 }
-$('#view').onclick=ev=>{
+document.addEventListener('click',ev=>{
   const button=ev.target.closest('[data-action]')
   if(!button)return
   const {action,id}=button.dataset
   button.disabled=true
   safe(async()=>{
-    if(action==='edit'||action==='reset'){editing=d.sources.find(p=>p.id===Number(id));draw();window.scrollTo(0,0);return}
-    if(action==='directory'){const r=await post('directory',{id,force:true});notify('已同步 '+r.services.length+' 个项目、'+r.countries.length+' 个国家');return refresh()}
-    if(action==='manual'){await post('manual',{id});return refresh()}
-    if(action==='week'){range={from:new Date(Date.parse(d.today)-(Number(id)-1)*86400000).toISOString().slice(0,10),to:d.today};return refresh()}
-    if(action==='csv')return saveText('核销日报-'+d.to+'.csv','\uFEFF日期,次数,收入,采购成本,支出,利润\r\n'+d.summary.map(x=>[x.day,x.count,...[x.sales,x.spend,x.expense,x.profit].map(v=>(v/100).toFixed(2))].join(',')).join('\r\n'))
-    if(action==='balance'){const r=await post('balance',{id});notify('连接成功，余额 $'+r.balance);return}
-    if(action==='sync'){const r=await post('sync',{id});notify('报价 '+usd(r.cost)+'，上游库存 '+r.stock)}
+    const show={edit:supplier,add:supplier,create:()=>planForm(true),newPlan:()=>planForm(false),unit:unitDetails,
+      move:moveLink,quotes,templates:issue,issue,product,card:cardDetail,order:orderDetail,syncAll}
+    if(Object.hasOwn(show,action))return show[action](id)
+    if(action==='history'||action==='lookup'){
+      jump=(action==='history'?d.cards:d.ledger).find(x=>x.id===+id).tail
+      location.hash=action==='history'?'orders':'cards'
+      return
+    }
+    if(action==='prev'||action==='next'){
+      pager.number+=action==='prev'?-1:1
+      window.scrollTo(0,0)
+      return refresh()
+    }
+    if(action==='strategy'){await post('strategy',{strategy:id});notify('已应用于后续订单');return refresh()}
+    if(action==='unitToggle')await post('unit',{action:'toggle',id})
+    else if(action==='directory'){const r=await post('directory',{id,force:true});notify('已同步 '+r.services.length+' 个项目、'+r.countries.length+' 个国家')}
+    else if(action==='manual')await post('manual',{id})
+    else if(action==='balance'){const r=await post('balance',{id});notify('当前余额 $'+r.balance)}
+    else if(action==='week'){range={from:new Date(Date.parse(d.today)-(Number(id)-1)*86400000).toISOString().slice(0,10),to:d.today};return refresh()}
+    else if(action==='csv')return saveText('核销日报-'+d.to+'.csv','\uFEFF日期,次数,收入,采购成本,支出,利润\r\n'+d.summary.map(x=>[x.day,x.count,...[x.sales,x.spend,x.expense,x.profit].map(v=>(v/100).toFixed(2))].join(',')).join('\r\n'))
+    else if(action==='sync'){const r=await post('sync',{id});notify('报价 '+usd(r.cost)+'，上游库存 '+r.stock)}
     else if(['goods','sources'].includes(action))await post('toggle',{type:action,id})
-    else if(confirm(action==='fresh'?'已核实上游未扣费且无活动订单？恢复后可再次采购。':'确定作废此兑换码？此操作不能撤销。'))await post('resolve',{id,state:action,revision:d.cards.find(x=>x.id===+id)?.revision})
+    else if(['fresh','void'].includes(action)&&confirm(action==='fresh'?'已核实上游未扣费且无活动订单？恢复后可再次采购。':'确定作废此兑换码？此操作不能撤销。'))await post('resolve',{id,state:action,revision:d.cards.find(x=>x.id===+id)?.revision})
     else return
+    drawer.close()
     await refresh()
   }).finally(()=>button.disabled=false)
-}
+})
 $('#download').onclick=()=>saveText('CDK-'+Date.now()+'.txt',$('#codes').value.replaceAll('\n','\r\n'))
 $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText($('#codes').value);$('#copy').textContent='已复制'}catch{$('#codes').select();$('#copy').textContent='请手动复制'}}
-$('#close').onclick=()=>$('dialog').close()
-$('dialog').onclose=()=>{$('#codes').value='';$('#copy').textContent='复制全部'}
+$('#close').onclick=()=>$('#export').close()
+$('#export').onclose=()=>{$('#codes').value='';$('#copy').textContent='复制全部'}
 $('#out').onclick=()=>safe(async()=>{await api('logout',{});location.replace(location.pathname)})
 window.onhashchange=$('#reload').onclick=()=>safe(refresh)
 safe(refresh)
@@ -309,91 +530,4 @@ async function watchUpdate(start){
     $('#dismiss').hidden=false
     renderVersion()
   }
-}
-function initPlan(f){
-  const {pid,uses,price,cap,currency,validity,days,manual,allServices,allCountries}=f.elements
-  let directory,preview,seq=0,priceSeq=0
-  const chosen={services:new Set(),countries:new Set()}
-  f.selection=()=>({
-    services:[...chosen.services],countries:[...chosen.countries],
-    manual:manual.checked,allServices:allServices.checked,allCountries:allCountries.checked
-  })
-  function estimate(){
-    days.disabled=validity.value==='forever'
-    const unit=Number(price.value)/Number(uses.value),cost=Number(cap.value)*(currency.value==='CNY'?1:d.fx)
-    $('#margin').textContent=unit&&cost?'每次核销约 '+money(unit*100)+'　折算成本上限 '+money(cost*100)+'　预计最低毛利 '+money((unit-cost)*100):'按 1 美元 = '+d.fx+' 元折算，发卡时可另填整卡售价。'
-  }
-  f.oninput=estimate
-  estimate()
-  async function showPrices(service,force=false){
-    if(!service)return
-    const n=++priceSeq
-    preview=service
-    $('#quoteTitle').textContent=service.name+' · 采购价与库存'
-    $('#quotes').textContent='正在查询上游…'
-    try{
-      const rows=await post('prices',{id:pid.value,service:service.code,force})
-      if(!f.isConnected||n!==priceSeq)return
-      const countries=new Map(directory.countries.map(x=>[x.code,x.name]))
-      const list=rows.filter(x=>allCountries.checked||chosen.countries.has(x.country)).sort((a,b)=>a.cost-b.cost)
-      $('#quotes').innerHTML=table('国家 / 地区|美元报价|折合人民币|余量',list.map(r=>[
-        e(countries.get(r.country)||r.country),usd(r.cost),money(r.cost*d.fx/10000),r.stock
-      ]))
-    }catch(err){if(f.isConnected&&n===priceSeq)$('#quotes').textContent=err.message}
-  }
-  function pickerList(kind,box){
-    const list=$('#'+box.name+'List'),query=$('#'+box.name+'Query'),tags=$('#'+box.name+'Tags')
-    function draw(){
-      const q=query.value.trim().toLowerCase(),set=chosen[kind]
-      const matches=directory[kind].filter(x=>(x.name+' '+x.alias+' '+x.code).toLowerCase().includes(q))
-      list.innerHTML=matches.map(x=>`<div class="row"><input type="checkbox" aria-label="选择${e(x.name)}" data-val="${e(x.code)}" ${set.has(x.code)?'checked':''}>
-        <button type="button" data-val="${e(x.code)}">${e(x.name)} <small>${e(x.code)}</small></button></div>`).join('')||'<p>没有匹配项</p>'
-      tags.innerHTML=box.checked?'<small>不限制范围</small>':directory[kind].filter(x=>set.has(x.code)).map(x=>`<button type="button" data-val="${e(x.code)}">${e(x.name)} ×</button>`).join('')||'<small>未选择</small>'
-    }
-    function update(code){
-      const set=chosen[kind]
-      box.checked=false
-      if(set.has(code))set.delete(code)
-      else set.add(code)
-      draw()
-      showPrices(kind==='services'?directory.services.find(x=>x.code===code):preview)
-    }
-    list.onclick=ev=>{
-      const item=ev.target.closest('[data-val]')
-      if(!item)return
-      const code=item.dataset.val
-      if(kind==='services'&&item.tagName==='BUTTON')showPrices(directory.services.find(x=>x.code===code))
-      else update(code)
-    }
-    tags.onclick=ev=>{if(ev.target.dataset.val)update(ev.target.dataset.val)}
-    box.onchange=()=>{if(box.checked)chosen[kind].clear();draw();showPrices(preview)}
-    query.oninput=draw
-    draw()
-  }
-  async function sync(force){
-    const n=++seq
-    priceSeq++;preview=null
-    $('#quotes').textContent='勾选项目加入套餐，点击名称可单独查看报价。'
-    $('#quoteTitle').textContent='项目报价与库存'
-    $('#syncNote').textContent='正在同步项目与国家…'
-    f.querySelector('.primary').disabled=true
-    for(const node of f.querySelectorAll('.pickList,.chips'))node.innerHTML=''
-    try{
-      const data=await post('directory',{id:pid.value,force})
-      if(!f.isConnected||n!==seq)return
-      directory=data
-      $('#syncNote').textContent=(data.stale?'同步失败，使用缓存 · ':'')+data.services.length+' 个项目 · '+data.countries.length+' 个国家 / 地区　'+time(data.synced)
-      pickerList('services',allServices);pickerList('countries',allCountries)
-      f.querySelector('.primary').disabled=false
-    }catch(err){if(f.isConnected&&n===seq)$('#syncNote').textContent=err.message}
-  }
-  pid.onchange=()=>{
-    chosen.services.clear();chosen.countries.clear()
-    allServices.checked=false;allCountries.checked=true
-    for(const x of f.querySelectorAll('input[type=search]'))x.value=''
-    sync(false)
-  }
-  $('#resync').onclick=()=>sync(true)
-  $('#reprice').onclick=()=>preview?showPrices(preview,true):notify('请先点击一个项目查看报价')
-  sync(false)
 }

@@ -2,6 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
 import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
 import {market,planDetails,limitUSD,chinaDay} from './market.js'
+import {openDirectory} from './directory.js'
 import {openOrders} from './orders.js'
 
 export const digest=s=>createHash('sha256').update(s).digest('hex')
@@ -73,29 +74,53 @@ export function openStore(path,key,make=adapter) {
     UPDATE orders SET state='review',note='取号时服务重启，请核对账单' WHERE state='buying';
     COMMIT;`)
   run("UPDATE cards SET state='review',note='下单期间服务重启，请核对上游账单' WHERE state='buying'")
+  add('sources','priority INTEGER DEFAULT 100')
+  add('sources','balance REAL')
+  add('sources','checked INTEGER')
+  add('orders','pid INTEGER REFERENCES sources(id)')
+  add('orders','provider TEXT')
+  db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
+    UPDATE orders SET provider=(SELECT name FROM sources WHERE id=orders.pid) WHERE provider IS NULL;`)
+  const registry=openDirectory({db,one,all,run})
   const source=id=>{
     const p=one('SELECT * FROM sources WHERE id=?',Number(id))
     check(p&&p.kind!=='demo','供应商不存在')
     return make({...p,secret:decrypt(p.secret)})
   }
-  const listings=market({source,all,run,one})
-  const orders=openOrders({db,one,all,run,source,settings,listings,encrypt,decrypt,check})
+  const listings=market({source,all,run,one,registry})
+  const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
   function catalog(){
-    const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND p.enabled=1 AND p.kind!='demo' ORDER BY g.id DESC")
+    const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
     const {brand,contact}=settings()
     return {brand,contact,products,defaultLogin:slug()==='admin'}
   }
-  const join=' FROM cards c JOIN goods g ON c.gid=g.id JOIN sources p ON p.id=g.pid '
-  function admin(action,b) {
+  const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
+  function admin(action,b,nested=false) {
     const id=Number(b.id)
     switch(action) {
-      case 'overview': return {
-        ...settings(),slug:slug(),
-        sources:all('SELECT id,name,kind,url,enabled,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind<>\'demo\''),
-        goods:all("SELECT * FROM goods WHERE pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
-        ...orders.report(b),
-        cards:all('SELECT c.id,c.tail,c.state,c.used,c.revision,c.created,c.firstAt,c.started,c.expires,c.ref,c.cost,c.note,g.name,g.region,g.fx,c.sale AS price,g.plan,p.name AS provider,p.kind'+join+
-          "WHERE p.kind!='demo' AND c.tail LIKE ? ORDER BY c.id DESC LIMIT 200",'%'+String(b.q||'').replace(/[^a-zA-Z0-9]/g,'').slice(-6))
+      case 'overview': {
+        const size=[20,50,100].includes(+b.size)?+b.size:20
+        const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
+        const offset=Number.isInteger(+b.page)&&b.page>0&&b.page<=1e7?(b.page-1)*size:0
+        const where=join+"WHERE (p.kind IS NULL OR p.kind!='demo') AND (c.tail LIKE ? OR g.name LIKE ?) AND (?='' OR c.state=?)"
+        const args=['%'+q.slice(-6),'%'+q+'%',String(b.state||''),String(b.state||'')]
+        return {...settings(),slug:slug(),strategy:registry.strategy(),
+          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
+          goods:all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
+          ...orders.report(b,{args,size,offset}),
+          cardCount:one('SELECT count(*) n'+where,...args).n,
+          cards:all('SELECT c.id,c.tail,c.state,c.used,c.revision,c.created,c.firstAt,c.started,c.expires,c.ref,c.cost,c.note,g.name,g.region,g.fx,c.sale AS price,g.plan,p.name AS provider,p.kind'+where+
+            ' ORDER BY c.id DESC LIMIT ? OFFSET ?',...args,size,offset)
+        }
+      }
+      case 'units':return registry.index().list
+      case 'unit':return registry.manage(b)
+      case 'quotes':return listings.quotes(field(b.service,24),!!b.force)
+      case 'strategy':{
+        check(['priority','cost'].includes(b.strategy),'请选择分配策略')
+        run('UPDATE routing SET strategy=?',b.strategy)
+        registry.invalidate()
+        break
       }
       case 'directory':return listings.directory(id,!!b.force)
       case 'prices':{
@@ -124,17 +149,22 @@ export function openStore(path,key,make=adapter) {
         const name=field(b.name),kind=b.kind
         check(['grizzly','compatible'].includes(kind),'请选择供应商类型')
         const url=kind==='grizzly'?grizzly:endpoint(b.url)
-        const secret=encrypt(field(b.secret,512))
-        if(id) {
+        const priority=Number(b.priority??100)
+        check(Number.isInteger(priority)&&priority>0&&priority<=9999,'优先级应为 1 至 9999 的整数')
+        check(!one('SELECT id FROM sources WHERE name=? AND id!=?',name,id||0),'供应商名称重复')
+        if(id){
           const old=one('SELECT * FROM sources WHERE id=?',id)
-          check(old && old.kind===kind && old.url===url,'更换平台或地址请新建供应商')
-          check(!one("SELECT c.id"+join+"WHERE g.pid=? AND c.state IN ('buying','waiting','review')",id),'请先处理该通道未结束的订单')
-          run('UPDATE sources SET name=?,secret=? WHERE id=?',name,secret,id)
-          listings.invalidate(id)
+          check(old&&old.kind===kind&&old.url===url,'更换平台或地址请新建供应商')
+          if(b.secret){
+            check(!one("SELECT id FROM orders WHERE pid=? AND state IN ('buying','waiting','review')",id),'请先处理该通道未结束的订单')
+            run('UPDATE sources SET secret=?,balance=NULL,checked=NULL WHERE id=?',encrypt(field(b.secret,512)),id)
+            listings.invalidate(id)
+          }
+          run('UPDATE sources SET name=?,priority=? WHERE id=?',name,priority,id)
         }else{
-          check(!one('SELECT id FROM sources WHERE name=?',name),'供应商名称重复')
-          run('INSERT INTO sources(name,kind,url,secret) VALUES(?,?,?,?)',name,kind,url,secret)
+          run('INSERT INTO sources(name,kind,url,secret,priority) VALUES(?,?,?,?,?)',name,kind,url,encrypt(field(b.secret,512)),priority)
         }
+        registry.invalidate()
         return one('SELECT id FROM sources WHERE name=?',name)
       }
       case 'manual':{
@@ -143,7 +173,10 @@ export function openStore(path,key,make=adapter) {
         run('UPDATE goods SET plan=? WHERE id=?',JSON.stringify({...plan,manual:!plan.manual}),id)
         break
       }
-      case 'balance':return source(id).balance().then(balance=>({balance}))
+      case 'balance':return source(id).balance().then(balance=>{
+        run('UPDATE sources SET balance=?,checked=? WHERE id=?',balance,Date.now(),id)
+        return {balance}
+      })
       case 'quote':return source(b.pid).quote(serviceOf(b))
       case 'sync':{
         const g=one('SELECT * FROM goods WHERE id=?',id)
@@ -154,12 +187,24 @@ export function openStore(path,key,make=adapter) {
         })
       }
       case 'plan':{
-        const pid=Number(b.pid),fx=settings().fx,plan=planDetails(b,fx)
-        check(one('SELECT id FROM sources WHERE id=? AND enabled=1',pid),'请选择已启用的供应商')
+        const pid=b.pid==null?null:Number(b.pid),fx=settings().fx,plan=planDetails(b,fx)
+        if(pid!==null)check(one("SELECT id FROM sources WHERE id=? AND enabled=1 AND kind!='demo'",pid),'请选择已启用的供应商')
+        else for(const kind of ['services','countries']){
+          const allowed=new Set(registry.index().list.filter(u=>u.kind===kind&&u.enabled).map(u=>u.code))
+          check(plan[kind].every(code=>allowed.has(code)),'项目或国家已变更，请重新选择')
+        }
         const cap=limitUSD(plan.amount,plan.currency,fx),price=Math.round(decimal(b.price,999999)*100)
         check(price>cap*fx/10000*plan.uses,'整卡售价须高于采购上限乘以次数的折算成本')
-        run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan) VALUES(?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan))
-        break
+        return {id:run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan) VALUES(?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan)).lastInsertRowid}
+      }
+      case 'createCards':{
+        db.exec('BEGIN IMMEDIATE')
+        try{
+          const plan=admin('plan',{...b,pid:null})
+          const result=admin('issue',{id:plan.id,count:b.count},true)
+          db.exec('COMMIT')
+          return result
+        }catch(e){db.exec('ROLLBACK');throw e}
       }
       case 'goods': {
         const pid=Number(b.pid),{service,country}=serviceOf(b),cap=dollars(b.cap),price=Math.round(decimal(b.price,999999)*100),fx=settings().fx
@@ -170,28 +215,29 @@ export function openStore(path,key,make=adapter) {
       }
       case 'toggle':{
         const table=b.type==='goods'?'goods':'sources'
-        check(table==='goods'?one("SELECT id FROM goods WHERE id=? AND pid IN (SELECT id FROM sources WHERE kind!='demo')",id):
+        check(table==='goods'?one("SELECT id FROM goods WHERE id=? AND (pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo'))",id):
           one("SELECT id FROM sources WHERE id=? AND kind!='demo'",id),'记录不存在')
         run('UPDATE '+table+' SET enabled=1-enabled WHERE id=?',id)
+        registry.invalidate()
         break
       }
       case 'issue':{
-        check(one('SELECT g.id FROM goods g JOIN sources p ON p.id=g.pid WHERE g.id=? AND g.enabled=1 AND p.enabled=1',id),'该商品或供应商已停用')
+        check(one("SELECT g.id FROM goods g LEFT JOIN sources p ON p.id=g.pid WHERE g.id=? AND g.enabled=1 AND (g.pid IS NULL OR g.plan IS NOT NULL OR p.enabled=1)",id),'该商品或供应商已停用')
         const count=Number(b.count)
         check(Number.isInteger(count)&&count>=1&&count<=100,'每次可生成 1 至 100 张')
         const codes=[]
         const g=one('SELECT * FROM goods WHERE id=?',id)
         const sale=b.sale!=null&&b.sale!==''?Math.round(decimal(b.sale,999999)*100):g.price
         check(sale>0,'整卡售价必须大于零')
-        db.exec('BEGIN IMMEDIATE')
+        if(!nested)db.exec('BEGIN IMMEDIATE')
         try{
           for(let i=0;i<count;i++){
             const code='MY-'+randomBytes(15).toString('hex').toUpperCase().match(/.{6}/g).join('-')
             run('INSERT INTO cards(hash,tail,gid,created,sale) VALUES(?,?,?,?,?)',codeHash(code),code.slice(-6),id,Date.now(),sale)
             codes.push(code)
           }
-          db.exec('COMMIT')
-        }catch(e){db.exec('ROLLBACK');throw e}
+          if(!nested)db.exec('COMMIT')
+        }catch(e){if(!nested)db.exec('ROLLBACK');throw e}
         return {codes}
       }
       case 'resolve':return orders.resolve(id,b)
