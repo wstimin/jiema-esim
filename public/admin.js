@@ -1,4 +1,5 @@
 import {$,api,esc as e,icon,icons,copy,notify,money,time,labels} from './common.js'
+import {pageBar,localPages} from './pager.js'
 import {workbench} from './projects.js'
 icons()
 const pages={
@@ -36,10 +37,7 @@ function toolbar(hint,actions='',states=filters){
 }
 const start=()=>(pager.number-1)*pager.size
 function pagination(total){
-  const last=Math.max(1,Math.ceil(total/pager.size))
-  return `<div class="row pager"><small>共 ${total} 条</small><select id="size" aria-label="每页条数">${[20,50,100].map(n=>option(n,n+' 条 / 页')).join('')}</select>
-  <div class="tools"><button class="outline" data-action="prev" ${pager.number<=1?'disabled':''}>上一页</button>
-  ${pager.number} / ${last}<button class="outline" data-action="next" ${pager.number>=last?'disabled':''}>下一页</button></div></div>`
+  return '<div class="row pager mainPager" data-total="'+total+'"></div>'
 }
 function directoryList(list,fields,headers,toRow,empty){
   const data=list.filter(r=>(!pager.state||!!r.enabled===(pager.state==='on'))&&fields(r).toLowerCase().includes(pager.q.toLowerCase()))
@@ -77,10 +75,31 @@ function saveText(filename,text){
   const a=document.createElement('a');a.href=url;a.download=filename;a.click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
+function passwordSheet(){
+  const passwordField=(key,title)=>`<div><label for="secret-${key}">${title}</label><div class="secretBox"><input id="secret-${key}" name="${key}" type="password" required ${key==='current'?'autocomplete="current-password"':'autocomplete="new-password" minlength="16" maxlength="128"'}>
+    <button type="button" class="square" aria-label="显示${title}" aria-pressed="false" data-reveal="${title}">${icon('Eye',17)}</button></div></div>`
+  openSheet('修改管理密码',`<form id="password">
+    ${passwordField('current','当前密码')}
+    ${passwordField('next','新密码')}
+    ${passwordField('confirm','确认新密码')}
+    <p class="note">使用 16 至 128 位新密码，首尾不能有空格。保存后所有设备都会退出，请用新密码重新登录。</p>
+    ${submit('保存并重新登录')}</form>`)
+  const form=$('#password')
+  form.oninput=()=>{$('#error').hidden=true}
+  for(const button of form.querySelectorAll('[data-reveal]'))button.onclick=()=>{
+    const input=button.previousElementSibling,visible=input.type==='password'
+    input.type=visible?'text':'password'
+    button.setAttribute('aria-pressed',String(visible))
+    button.setAttribute('aria-label',(visible?'隐藏':'显示')+button.dataset.reveal)
+    button.innerHTML=icon(visible?'EyeOff':'Eye',17)
+  }
+  form.elements.current.focus()
+}
 function settings(){
-  return panel('Settings2','站点信息',`<form id="settings"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
+  return `<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
+    <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
     <label class="full">公开的联系与购买说明<textarea rows="4" name="contact" maxlength="160" placeholder="填写购买方式、客服联系方式和售后规则">${e(d.contact)}</textarea></label></div>
-    <p>汇率用于次数卡后续新订单，不改变历史核销记录。管理密码通过服务器 .env 文件更改。</p>${submit('保存设置')}</form>`)
+    <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存设置')}</form>`)
 }
 
 
@@ -126,6 +145,7 @@ function openSheet(title,body){
   drawer.classList.remove('wideSheet')
   $('#sheetTitle').textContent=title
   $('#sheet').innerHTML=body
+  for(const box of $('#sheet').querySelectorAll('.tablebox'))localPages(box,'tbody tr',{small:true})
   $('#error').hidden=true
   if(!drawer.open)drawer.showModal()
   drawer.scrollTop=0
@@ -185,7 +205,10 @@ async function quotes(id,raw=false){
       .map(x=>({...x,country:names.get(x.country)||x.country,provider})).sort((a,b)=>a.cost-b.cost)
   }else rows=await post('quotes',{service:u.code,force:true})
   if(!target.isConnected)return
-  query.oninput=()=>{target.innerHTML=table('国家 / 地区|供应商|采购价|库存',rows.filter(x=>(x.country+x.provider).toLowerCase().includes(query.value.trim().toLowerCase())).map(x=>[e(x.country),e(x.provider),usd(x.cost)+'<small>'+money(x.cost*d.fx/10000)+'</small>',x.stock]))}
+  query.oninput=()=>{
+    target.innerHTML=table('国家 / 地区|供应商|采购价|库存',rows.filter(x=>(x.country+x.provider).toLowerCase().includes(query.value.trim().toLowerCase())).map(x=>[e(x.country),e(x.provider),usd(x.cost)+'<small>'+money(x.cost*d.fx/10000)+'</small>',x.stock]))
+    localPages(target,'tbody tr',{small:true,reset:true})
+  }
   query.oninput()
 }
 
@@ -200,11 +223,13 @@ function initPicker(node,initial=[]){
   const items=units.filter(x=>(x.enabled||initial.includes(x.code))&&x.kind===node.dataset.kind)
   const input=node.querySelector('input'),options=node.querySelector('.options'),chips=node.querySelector('.chips')
   const picked=new Set(initial)
-  function render(){
+  function render(reset=false){
     chips.innerHTML=items.filter(x=>picked.has(x.code)).map(x=>`<button type="button" data-remove="${e(x.code)}">${e(x.name)} ×</button>`).join('')
     options.innerHTML=items.filter(x=>matches(x,input.value)).map(x=>`<label><input type="checkbox" data-val="${e(x.code)}" ${picked.has(x.code)?'checked':''}>${e(x.name)} <small>${e(x.code)}</small></label>`).join('')||'<p>没有匹配条目，请先同步目录</p>'
+    localPages(options,':scope > label',{small:true,reset})
   }
-  input.onfocus=input.oninput=()=>{options.hidden=false;render()}
+  input.onfocus=()=>{options.hidden=false;render()}
+  input.oninput=()=>{options.hidden=false;render(true)}
   node.onfocusout=()=>{
     setTimeout(()=>{if(!node.contains(document.activeElement))options.hidden=true},200)
   }
@@ -343,7 +368,13 @@ async function refresh(){
   $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
   $('#view').dataset.page=page
   $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,settings,updates})[page]()
-  if($('#size'))$('#size').value=pager.size
+  const main=$('.mainPager')
+  if(main){
+    const total=Number(main.dataset.total),last=Math.max(1,Math.ceil(total/pager.size))
+    if(pager.number>last){pager.number=last;return refresh()}
+    pageBar(main,total,pager,()=>{window.scrollTo(0,0);safe(refresh)},{main:true})
+  }
+  if(page==='finance')for(const box of document.querySelectorAll('#view .panel .tablebox'))localPages(box,'tbody tr',{always:true})
   if($('#search'))$('#search select[name=state]').value=pager.state
   if($('#search [name=pid]'))$('#search [name=pid]').value=pager.pid
   if(page==='settings')drawEntrance()
@@ -369,7 +400,6 @@ async function syncAll(){
   await refresh()
 }
 document.onchange=ev=>{
-  if(ev.target.id==='size'){pager.size=Number(ev.target.value);pager.number=1;safe(refresh)}
   if(ev.target.matches('#search select'))ev.target.form.requestSubmit()
 }
 document.onsubmit=ev=>{
@@ -381,6 +411,16 @@ document.onsubmit=ev=>{
   $('#error').hidden=true
   safe(async()=>{
     if(id==='auth'){await api('login',{...b,slug:location.pathname.slice(1)});f.reset()}
+    else if(id==='password'){
+      if(b.next!==b.confirm)throw Error('两次输入的新密码不一致')
+      if(b.next===b.current)throw Error('新密码不能与当前密码相同')
+      await post('password',b)
+      f.reset()
+      drawer.close()
+      try{sessionStorage.setItem('passwordChanged','yes')}catch{}
+      location.reload()
+      return
+    }
     else if(id==='entrance'){
       const result=await post('entrance',b)
       if(result.slug===d.slug)return notify('入口地址未改变')
@@ -431,18 +471,13 @@ document.addEventListener('click',ev=>{
   safe(async()=>{
     if(action==='publish'){if(await workspace.publish(id))await refresh();return}
     const {newProject,editProject,attach}=workspace
-    const show={newProject,editProject,attach,edit:supplier,add:supplier,create:()=>planForm(true),newPlan:()=>planForm(false),unit:unitDetails,
+    const show={passwordSheet,newProject,editProject,attach,edit:supplier,add:supplier,create:()=>planForm(true),newPlan:()=>planForm(false),unit:unitDetails,
       move:moveLink,quotes,rawQuote:id=>quotes(id,true),templates:issue,issue,product,card:cardDetail,order:orderDetail,syncAll}
     if(Object.hasOwn(show,action))return show[action](id)
     if(action==='history'||action==='lookup'){
       jump=(action==='history'?d.cards:d.ledger).find(x=>x.id===+id).tail
       location.hash=action==='history'?'orders':'cards'
       return
-    }
-    if(action==='prev'||action==='next'){
-      pager.number+=action==='prev'?-1:1
-      window.scrollTo(0,0)
-      return refresh()
     }
     if(action==='strategy'){await post('strategy',{strategy:id});notify('已应用于后续订单');return refresh()}
     if(action==='unitToggle')await post('unit',{action:'toggle',id})
@@ -466,6 +501,12 @@ $('#export').onclose=()=>{$('#codes').value='';$('#copy').textContent='复制全
 $('#out').onclick=()=>safe(async()=>{await api('logout',{});location.replace(location.pathname)})
 window.onhashchange=$('#reload').onclick=()=>safe(refresh)
 safe(refresh)
+try{
+  if(sessionStorage.getItem('passwordChanged')){
+    sessionStorage.removeItem('passwordChanged')
+    $('#auth p').textContent='密码已修改，请用新密码重新登录'
+  }
+}catch{}
 function drawEntrance(){
   $('#view').insertAdjacentHTML('beforeend',panel('LockKeyhole','管理登录入口',`
     <form id="entrance">

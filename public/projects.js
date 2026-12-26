@@ -1,5 +1,6 @@
 import {$,esc as e,icon,notify} from './common.js'
 
+import {localPages} from './pager.js'
 const codeOf=x=>x.pid+':'+x.local
 const projectIcon=(name,src)=>src?`<img class="symbol" alt="" src="${e(src)}">`:`<i class="symbol">${e(Array.from(name.trim())[0]||'项')}</i>`
 const picture=x=>x?.hasIcon?'/project-icon/'+x.id:''
@@ -58,6 +59,7 @@ export function workbench({sources,units,library,pager,option,post,btn,mainButto
     const query=$('#target'),list=$('#targets')
     query.oninput=()=>{
       list.innerHTML=projects.filter(p=>(p.name+' '+p.category).toLowerCase().includes(query.value.toLowerCase().trim())).map(p=>`<button type="button" data-pick="${p.id}">${projectIcon(p.name,picture(p))}<span>${e(p.name)}</span>${icon('ChevronRight',16)}</button>`).join('')||'<p>未找到项目，可直接新建。</p>'
+      localPages(list,':scope > button',{small:true,reset:true})
     }
     query.oninput()
     list.onclick=ev=>{const b=ev.target.closest('[data-pick]');if(b)editor(b.dataset.pick,asLink(x))}
@@ -142,6 +144,7 @@ export function workbench({sources,units,library,pager,option,post,btn,mainButto
         <div><strong>${bySource(x)}</strong><small>${e(x.name)} · ${e(x.local)}${!x.listed?' · 上游已移除':!x.available?' · 供应商已停用':''}</small></div>
         <label class="tick"><input type="checkbox" data-enable="${i}" ${x.active?'checked':''}>启用</label>
         <button type="button" class="remove" data-drop="${i}" aria-label="移除 ${bySource(x)} 的 ${e(x.local)}">${icon('Trash2',16)}</button></div>`).join('')||'<p>从下方选择一家或多家供应商的对应服务。</p>'
+      localPages($('#bindings'),':scope > .binding',{small:true})
       $('#routeHint').textContent=count?count+' 家供应商可用':'暂无可用通道'
       apply.textContent=enabled.checked?(project?.enabled?'保存更改':'保存并上架'):(project?.enabled?'保存并下架':'保存草稿')
       renderResults()

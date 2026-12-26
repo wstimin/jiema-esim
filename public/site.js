@@ -1,4 +1,5 @@
 import {$,icon,icons,api,esc,copy,money,labels,notify,time} from './common.js'
+import {localPages} from './pager.js'
 icons()
 let bulk=false,items=[],busy=false,site,selected=0
 const pending=new Set()
@@ -86,14 +87,16 @@ function logo(name){
   const n=Array.from(name).reduce((a,c)=>a+c.codePointAt(0),0)
   return '<i class="monogram shade'+n%5+'">'+esc(Array.from(name)[0].toUpperCase())+'</i>'
 }
-function chooseProjects(r){
+function chooseProjects(r,reset=false){
   const box=$('#services')
   if(!box)return
   box.innerHTML=filter(r.services,$('#serviceSearch').value).map(s=>`<button type="button" data-project="${esc(s.code)}" aria-pressed="${s.code===r.service}">${s.icon?'<img class="monogram" alt="" src="'+esc(s.icon)+'">':logo(s.name)}<span>${esc(s.name)}<small>${s.category?esc(s.category)+' · ':''}库存 ${s.stock}</small></span>${s.code===r.service?icon('CircleCheck',16):''}</button>`).join('')||'<p>'+($('#serviceSearch').value?'暂无匹配项目':'当前没有符合此卡范围且有库存的上架项目')+'</p>'
+  localPages(box,'[data-project]',{small:true,reset,remember:r.projectPage??={size:10,number:1}})
 }
-function chooseCountries(r){
+function chooseCountries(r,reset=false){
   if(!$('#countryList'))return
   $('#countryList').innerHTML=`<button data-region="" aria-pressed="${!r.country}">${icon('Globe2',16)} 自动分配</button>`+filter(r.countries,$('#regionSearch').value).map(c=>`<button data-region="${esc(c.code)}" aria-pressed="${r.country===c.code}">${esc(c.name)} <small>库存 ${c.stock}</small></button>`).join('')
+  localPages($('#countryList'),'[data-region]:not([data-region=""])',{small:true,reset,remember:r.countryPage??={size:10,number:1}})
 }
 const eligible=r=>r.canUse&&!pending.has(r)&&(!r.custom||serviceOf(r))&&!r.error
 function wallet(){
@@ -120,10 +123,11 @@ function wallet(){
       '<p>'+(r.locked?'冻结期间无法重复领取，请查看短信接收区。':r.used===r.total?'此卡已用完。':r.until&&r.until<=r.serverTime?'此卡已过期。':'通道已暂停。')+'</p>')+batchButton
   if(!r.canUse||!r.custom)return
   $('#serviceSearch').value=r.filter||''
-  $('#serviceSearch').oninput=ev=>{r.filter=ev.target.value;chooseProjects(r)}
+  $('#serviceSearch').oninput=ev=>{r.filter=ev.target.value;chooseProjects(r,true)}
   chooseProjects(r)
   if($('#regionSearch')){
-    $('#regionSearch').oninput=()=>chooseCountries(r)
+    $('#regionSearch').value=r.regionFilter||''
+    $('#regionSearch').oninput=ev=>{r.regionFilter=ev.target.value;chooseCountries(r,true)}
     chooseCountries(r)
   }
 }
@@ -187,7 +191,7 @@ $('#wallet').onclick=ev=>{
   if(b.id==='take')return request(r,'claim')
   if(b.id==='retryOptions')return request(r,'inspect')
   if(b.dataset.project){
-    r.service=b.dataset.project;r.country='';r.countries=[]
+    r.service=b.dataset.project;r.country='';r.countries=[];r.countryPage=null;r.regionFilter=''
     wallet()
     if(r.manual)return request(r,'project')
   }
@@ -218,7 +222,12 @@ $('#refresh').onclick=()=>query(false)
 $('#auto').onchange=()=>$('.bottom span').innerHTML=icon('Clock3',15)+($('#auto').checked?'每 10 秒自动查询':'已暂停页面刷新')
 setInterval(()=>{if($('#auto').checked&&!$('#refresh').disabled)query(false)},10000)
 setInterval(clocks,1000)
-function modal(title,html){$('#title').textContent=title;$('#details').innerHTML=html;$('dialog').showModal()}
+function modal(title,html){
+  $('#title').textContent=title
+  $('#details').innerHTML='<div id="modalList">'+html+'</div>'
+  localPages($('#modalList'),':scope > article',{small:true})
+  $('dialog').showModal()
+}
 $('#close').onclick=()=>$('dialog').close()
 const contact=()=>'<p>'+esc(site?.contact||'请联系提供兑换码的商家，咨询购买或售后事宜。')+'</p>'
 $('#help').onclick=()=>modal('联系商家',contact())

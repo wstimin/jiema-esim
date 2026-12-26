@@ -1,5 +1,6 @@
 import {createServer} from 'node:http'
-import {randomBytes,timingSafeEqual} from 'node:crypto'
+import {randomBytes,timingSafeEqual,scrypt} from 'node:crypto'
+import {promisify} from 'node:util'
 import {readFileSync,mkdirSync,readdirSync} from 'node:fs'
 import {extname} from 'node:path'
 import {openStore,digest} from './store.js'
@@ -7,11 +8,27 @@ import {Problem} from './providers.js'
 import {pathToFileURL} from 'node:url'
 import {updater,version} from './updates.js'
 
+const derive=promisify(scrypt)
+const parameters={N:32768,r:8,p:3,maxmem:64*1024*1024}
+const same=(a,b)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)))
+
 export function createApp(store,adminKey,secure=true,options={}) {
   if(!adminKey || adminKey.length<16)throw new Error('管理密码必须至少 16 位')
   const {sessions}=store,limits=new Map()
   const updates=updater({...options,active:store.active})
   const sessionHash=token=>digest(adminKey+':'+store.slug()+':'+token)
+  let hashing=0
+  async function hash(password,salt){
+    if(hashing>=2)throw new Problem('正在验证登录，请稍后重试')
+    hashing++
+    try{return await derive(password,salt,32,parameters)}
+    finally{hashing--}
+  }
+  async function verify(password,record){
+    if(typeof password!=='string'||password.length>4096)return false
+    if(!record)return same(password,adminKey)
+    return timingSafeEqual(await hash(password,record.salt),record.hash)
+  }
   const assets=new Map(readdirSync(new URL('./public/',import.meta.url)).map(f=>['/'+f,readFileSync(new URL('./public/'+f,import.meta.url))]))
   const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.txt':'text/plain'}
   function limited(ip,mode,n){
@@ -72,7 +89,9 @@ export function createApp(store,adminKey,secure=true,options={}) {
         if(limited(ip,'login',6))return json({error:'登录频繁，请稍后再试'},429)
         if((b.slug??'admin')!==store.slug())return json({error:'管理入口已变更'},404)
         if(typeof b.password!=='string')return json({error:'请输入管理密码'},401)
-        if(!timingSafeEqual(Buffer.from(digest(String(b.password))),Buffer.from(digest(adminKey))))return json({error:'管理密码错误'},401)
+        const record=sessions.password()
+        if(!await verify(b.password,record)||sessions.password()?.salt!==record?.salt||
+          (b.slug??'admin')!==store.slug())return json({error:'管理密码错误或登录信息已变更'},401)
         grant()
         return json({ok:true})
       }
@@ -84,6 +103,25 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(action==='check')return json(await updates.inspect(b.force))
       if(action==='update')return json(updates.start(b))
       if(updates.running()&&action!=='overview')return json({error:'更新中，请稍后操作'},409)
+      if(action==='password'){
+        if(limited(ip,'password',6))return json({error:'尝试过于频繁，请稍后再试'},429)
+        const {current,next,confirm}=b
+        if(typeof next!=='string'||Array.from(next).length<16||next.length>128||next!==next.trim())
+          throw new Problem('新密码需为 16 至 128 位，首尾不能有空格')
+        if(next!==confirm)throw new Problem('两次输入的新密码不一致')
+        if(next===current)throw new Problem('新密码不能与当前密码相同')
+        const record=sessions.password()
+        if(!await verify(current,record))throw new Problem('当前密码不正确')
+        const salt=randomBytes(16).toString('hex')
+        const value=await hash(next,salt)
+        // A concurrent rotation, logout or slug change must invalidate this request.
+        if(!(sessions.get(sessionHash(session))>Date.now())||sessions.password()?.salt!==record?.salt)
+          return json({error:'登录已失效，请重新登录'},401)
+        if(updates.running())return json({error:'正在更新，请稍后修改密码'},409)
+        sessions.changePassword(salt,value)
+        res.setHeader('Set-Cookie','mayu=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0'+(secure?'; Secure':''))
+        return json({ok:true})
+      }
       if(action==='entrance'){
         const old=sessionHash(session)
         const result=store.admin(action,b)

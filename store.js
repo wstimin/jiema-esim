@@ -102,7 +102,7 @@ export function openStore(path,key,make=adapter) {
     const id=Number(b.id)
     switch(action) {
       case 'overview': {
-        const size=[20,50,100].includes(+b.size)?+b.size:20
+        const size=[10,20,50,100].includes(+b.size)?+b.size:20
         const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
         const offset=Number.isInteger(+b.page)&&b.page>0&&b.page<=1e7?(b.page-1)*size:0
         const where=join+"WHERE (p.kind IS NULL OR p.kind!='demo') AND (c.tail LIKE ? OR g.name LIKE ?) AND (?='' OR c.state=?)"
@@ -261,7 +261,16 @@ export function openStore(path,key,make=adapter) {
     listings.sync().catch(()=>{})
     await orders.tick()
   }
+  db.exec('CREATE TABLE IF NOT EXISTS admin_password(id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash BLOB NOT NULL)')
   const sessions={
+    password:()=>one('SELECT salt,hash FROM admin_password WHERE id=1'),
+    changePassword(salt,hash){
+      db.exec('BEGIN IMMEDIATE')
+      try{
+        run('INSERT OR REPLACE INTO admin_password VALUES(1,?,?)',salt,hash)
+        db.exec('DELETE FROM sessions; COMMIT;')
+      }catch(e){db.exec('ROLLBACK');throw e}
+    },
     set(hash,expires){
       run('DELETE FROM sessions WHERE expires<=?',Date.now())
       run('INSERT INTO sessions VALUES(?,?)',hash,expires)
