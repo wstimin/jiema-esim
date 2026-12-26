@@ -180,8 +180,7 @@ function supplier(id){
     ${field('priority','优先级（数字小的优先）','',p?.priority??100,'type="number" min="1" max="9999"')}
     ${select('kind','接口类型',option('grizzly','GrizzlySMS · 灰熊')+option('compatible','兼容接口 · USD'))}
     <label>API 密钥<input type="password" name="secret" maxlength="512" autocomplete="new-password" placeholder="${p?'留空保留原密钥':'加密保存'}" ${p?'':'required'}></label>
-    <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label>
-    ${field('proxy','代理地址（可选，如 http://user:pass@ip:port）','',p?.proxy||'')}</div>
+    <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label></div>
     <p>同优先级下优先选择低价。更换平台或账号请添加新通道，已有订单始终由原通道处理。</p>
     ${submit(p?'保存更改':'保存并同步')}</form>`+
     (p?details([['上次目录同步',time(p.synced)],['上次查询余额',time(p.checked)],['余额',p.balance==null?'未查询':'$'+p.balance]])+

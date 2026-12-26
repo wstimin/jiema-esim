@@ -95,7 +95,8 @@ export function openStore(path,key,make=adapter) {
   add('cards','cancelAt INTEGER')
   add('goods','mode TEXT DEFAULT "manual"')
   add('cards','mode TEXT DEFAULT "manual"')
-  if(!all('PRAGMA table_info(auto_jobs)').some(c=>c.name==='cdk_hash'))db.exec('ALTER TABLE auto_jobs ADD COLUMN cdk_hash TEXT')
+  add('settings','auto_proxy TEXT')
+add('settings','auto_proxy_type TEXT DEFAULT "dynamic"')
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS one_open ON orders(cid) WHERE state IN ('buying','waiting','review');
@@ -116,7 +117,6 @@ export function openStore(path,key,make=adapter) {
   add('sources','priority INTEGER DEFAULT 100')
   add('sources','balance REAL')
   add('sources','checked INTEGER')
-  add('sources','proxy TEXT')
   add('orders','pid INTEGER REFERENCES sources(id)')
   add('orders','provider TEXT')
   db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
@@ -147,7 +147,7 @@ export function openStore(path,key,make=adapter) {
         const where=join+"WHERE (p.kind IS NULL OR p.kind!='demo') AND (c.tail LIKE ? OR g.name LIKE ?) AND (?='' OR c.state=?)"
         const args=['%'+q.slice(-6),'%'+q+'%',String(b.state||''),String(b.state||'')]
         return {...settings(),slug:slug(),strategy:registry.strategy(),
-          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced,proxy FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
+          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
           goods:all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
           ...orders.report(b,{args,size,offset}),
           cardCount:one('SELECT count(*) n'+where,...args).n,
@@ -205,9 +205,9 @@ export function openStore(path,key,make=adapter) {
             run('UPDATE sources SET secret=?,balance=NULL,checked=NULL WHERE id=?',encrypt(field(b.secret,512)),id)
             listings.invalidate(id)
           }
-          run('UPDATE sources SET name=?,priority=?,proxy=? WHERE id=?',name,priority,b.proxy??'',id)
+          run('UPDATE sources SET name=?,priority=? WHERE id=?',name,priority,id)
         }else{
-          run('INSERT INTO sources(name,kind,url,secret,priority,proxy) VALUES(?,?,?,?,?,?)',name,kind,url,encrypt(field(b.secret,512)),priority,b.proxy??'')
+          run('INSERT INTO sources(name,kind,url,secret,priority) VALUES(?,?,?,?,?)',name,kind,url,encrypt(field(b.secret,512)),priority)
         }
         registry.invalidate()
         return one('SELECT id FROM sources WHERE name=?',name)
@@ -353,11 +353,7 @@ export function openStore(path,key,make=adapter) {
     const jobs=all("SELECT id FROM auto_jobs WHERE status IN ('pending','running')")
     for(const job of jobs){
       if(autoActive >= AUTO_CONCURRENCY)break
-      const pending=all(`SELECT a.id,a.account,a.sms_url,s.proxy FROM auto_accounts a
-        JOIN auto_jobs j ON j.id=a.job_id
-        JOIN cards c ON c.hash=j.cdk_hash
-        JOIN goods g ON g.id=c.gid
-        LEFT JOIN sources s ON s.id=g.pid
+      const pending=all(`SELECT a.id,a.account,a.sms_url FROM auto_accounts a
         WHERE a.job_id=? AND a.status='pending' LIMIT 5`,job.id)
       if(!pending.length){
         const remaining=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status IN ('pending','processing')",job.id).n
@@ -377,8 +373,10 @@ export function openStore(path,key,make=adapter) {
         if(!smsUrl){run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','failed','缺少接码地址',acc.id);autoActive--;continue}
         try{
           let text
-          if(acc.proxy){
-            text=await proxyFetch(smsUrl,acc.proxy)
+          const proxySetting=one("SELECT auto_proxy FROM settings WHERE id=1")?.auto_proxy
+          const proxyEnabled=proxySetting && proxySetting.trim()
+          if(proxyEnabled){
+            text=await proxyFetch(smsUrl,proxySetting.trim())
           }else{
             const res=await fetch(smsUrl,{signal:AbortSignal.timeout(15000)})
             text=await res.text()
