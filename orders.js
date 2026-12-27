@@ -145,8 +145,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
         if(now-r.stopAt>=10000){
           try{result=await vendor.cancel(r.ref)}catch{result={state:'waiting'}}
         }
-      }else if(result.state==='waiting'&&now>=r.started+SWITCH_AFTER&&now<r.expires&&(r.switches||0)<MAX_SWITCH&&r.plan){
-        // 取号 1 分钟仍没收到验证码：自动退号后换一个新号码继续（退号失败则下轮再试）
+      }else if(result.state==='waiting'&&now>=Math.max(r.started+SWITCH_AFTER,r.cancelAt||0)&&now<r.expires&&(r.switches||0)<MAX_SWITCH&&r.plan){
+        // 取号满 1 分钟且到达上游允许取消的时间后仍没收到验证码：自动退号并换新号码
+        // （灰熊在 activationCancel 之前申请取消会被拒，所以触发点取 1 分钟与最早可取消时间的较晚者）
         try{
           const c=await vendor.cancel(r.ref)
           if(c&&c.state==='refunded'){result=c;autoRefunded=true}

@@ -21,7 +21,7 @@ async function setup(t,opts={}){
   const vendor=fakeVendor()
   const s=openStore(':memory:',randomBytes(32),()=>({
     ...vendor,...opts.vendor,
-    buy:async params=>{buys.push(params);return vendor.buy(params)},
+    buy:async params=>{buys.push(params);return (opts.vendor?.buy||vendor.buy)(params)},
     cancel:async ref=>{cancels++;return opts.cancel?opts.cancel():vendor.cancel(ref)}
   }))
   t.after(()=>s.close())
@@ -203,4 +203,18 @@ test('review order auto-refunds as soon as upstream reports refund',async t=>{
   assert.equal(after.state,'refunded')
   assert.equal(after.used,0)
   assert.equal(after.locked,false)
+})
+test('auto switch waits for the provider cancel time when it is later than 1 minute',async t=>{
+  let claimAt=0
+  const a=await setup(t,{vendor:{poll:async()=>({state:'waiting'}),buy:async()=>({ref:String(Date.now()),phone:'+1 202 555 0148',cost:200000,ttl:1200000,cancelDelay:180000})},cancel:async()=>{if(Date.now()-claimAt<180000)throw Error('too early');return {state:'refunded'}}})
+  await a.claim()
+  claimAt=Date.now()
+  a.advance(61000)
+  let v=await a.view()
+  assert.equal(a.buys.length,1)
+  assert.equal(v.switches,0)
+  a.advance(120000)
+  v=await a.view()
+  assert.equal(a.buys.length,2)
+  assert.equal(v.switches,1)
 })
