@@ -122,14 +122,14 @@ export function adapter(p,send=request) {
     async cancel(id){
       const raw=await call('setStatus',{id,status:8})
       if(raw==='EARLY_CANCEL_DENIED'||raw==='CANCEL_TOO_EARLY')throw new Problem('上游暂不允许取消，请稍后再试')
-      if(raw==='ACCESS_CANCEL'||raw==='STATUS_CANCEL')return {state:p.kind==='grizzly'?'refunded':'review'}
+      if(raw==='ACCESS_CANCEL'||raw==='STATUS_CANCEL')return {state:'refunded'}
       throw new Problem('上游尚未确认取消，请刷新查询')
     },
     async poll(id) {
       const raw=await call('getStatus',{id})
       if(raw.startsWith('STATUS_OK:') && raw.slice(10).trim()) return {state:'done',sms:raw.slice(10).trim().slice(0,1000)}
       if(/^STATUS_WAIT/.test(raw)) return {state:'waiting'}
-      if(raw==='STATUS_CANCEL') return {state:p.kind==='grizzly'?'refunded':'review'}
+      if(raw==='STATUS_CANCEL') return {state:'refunded'}
       if(raw==='STATUS_REFUNDED')return {state:'refunded'}
       throw new Problem('上游状态待确认')
     }

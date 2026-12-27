@@ -199,10 +199,25 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     }
     return result
   }
+  async function checkReview(r){
+    if(r.state!=='review'||!r.ref)return
+    const now=Date.now()
+    run('UPDATE cards SET last=? WHERE id=?',now,r.id)
+    const {id:orderId,pid}=last(r.id)
+    if(!pid)return
+    try{
+      const result=await source(pid).poll(r.ref)
+      // 上游已确认退款/取消：自动确认退款，立即释放冻结次数
+      if(result.state==='refunded')settle({...r,orderId},result)
+    }catch{}
+  }
   async function tick(){
     run('UPDATE cards SET phone=NULL,sms=NULL WHERE expires<=? AND (phone IS NOT NULL OR sms IS NOT NULL)',Date.now())
-    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND (last<=? OR (stopAt IS NOT NULL AND last<=?)) ORDER BY last LIMIT 50",Date.now()-9500,Date.now()-2000)
+    const now=Date.now()
+    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND (last<=? OR (stopAt IS NOT NULL AND last<=?)) ORDER BY last LIMIT 50",now-9500,now-2000)
     await Promise.all(rows.map(r=>update(find(r.hash))))
+    const review=all("SELECT hash FROM cards WHERE state='review' AND ref IS NOT NULL AND last<=? ORDER BY last LIMIT 50",now-30000)
+    await Promise.all(review.map(r=>checkReview(find(r.hash))))
   }
   function report(b,{args,size,offset}){
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today

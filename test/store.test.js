@@ -44,6 +44,12 @@ test('untrusted endpoint formats and non-USD purchases fail closed',async()=>{
   const c=adapter({...p,url:grizzly},async()=>'{"currency":978,"activationCost":0.3,"activationId":"1","phoneNumber":"12345678"}')
   await assert.rejects(c.buy({...g,cap:350000}))
 })
+test('compatible provider cancel confirmation is treated as refunded',async()=>{
+  const c=adapter({...p,kind:'compatible',url:'https://example.org/api'},async()=> 'ACCESS_CANCEL')
+  assert.deepEqual(await c.cancel('1'),{state:'refunded'})
+  const d=adapter({...p,kind:'compatible',url:'https://example.org/api'},async()=> 'STATUS_REFUNDED')
+  assert.deepEqual(await d.poll('1'),{state:'refunded'})
+})
 test('repeated concurrent claims only create one purchase',async t=>{
   let calls=0
   const s=init(t,()=>({buy:async()=>{calls++;await new Promise(r=>setTimeout(r,20));return activation}}))

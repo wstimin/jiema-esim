@@ -190,3 +190,17 @@ test('manual stop: sms arriving inside the 10s buffer still completes successful
   assert.equal(done.used,1)
   assert.equal(a.cancels(),0)
 })
+test('review order auto-refunds as soon as upstream reports refund',async t=>{
+  let refunded=false
+  const a=await setup(t,{vendor:{poll:async()=>refunded?{state:'refunded'}:{state:'waiting'}},cancel:()=>{throw Error('network')}})
+  await a.claim()
+  a.advance(1500000)
+  assert.equal((await a.view()).state,'review')
+  refunded=true
+  a.advance(31000)
+  await a.s.tick()
+  const after=await a.view()
+  assert.equal(after.state,'refunded')
+  assert.equal(after.used,0)
+  assert.equal(after.locked,false)
+})
