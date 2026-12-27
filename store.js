@@ -94,6 +94,8 @@ export function openStore(path,key,make=adapter) {
   add('cards','revision INTEGER DEFAULT 0')
   add('cards','sale INTEGER')
   add('cards','cancelAt INTEGER')
+  add('cards','switches INTEGER DEFAULT 0')
+  add('cards','stopAt INTEGER')
   add('goods','mode TEXT DEFAULT "manual"')
   add('cards','mode TEXT DEFAULT "manual"')
   add('settings','auto_proxy TEXT')
@@ -125,6 +127,8 @@ export function openStore(path,key,make=adapter) {
   add('sources','checked INTEGER')
   add('orders','pid INTEGER REFERENCES sources(id)')
   add('orders','provider TEXT')
+  add('orders','svc TEXT')
+  add('orders','ctry TEXT')
   db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
     UPDATE orders SET provider=(SELECT name FROM sources WHERE id=orders.pid) WHERE provider IS NULL;`)
   const registry=openDirectory({db,one,all,run})
