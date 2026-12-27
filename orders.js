@@ -2,8 +2,6 @@ import {Problem,Declined} from './providers.js'
 import {chinaDay,limitUSD} from './market.js'
 
 const day=86400000
-const MAX_SWITCH=10
-const SWITCH_AFTER=60000
 const frozen=state=>['buying','waiting','review'].includes(state)
 const deadline=r=>{
   if(!r.plan||r.plan.validity==='forever')return null
@@ -62,7 +60,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     try{return await listings.choices(r,r.plan,fx)}
     catch{throw new Problem('暂时无法获取可用库存，请稍后刷新')}
   }
-  async function claim(r,b,auto=false){
+  async function claim(r,b){
     const fx=r.plan?settings().fx:r.fx
     let choice={pid:r.pid,provider:r.provider,localService:r.service,localCountry:r.country,project:{name:r.name},region:{name:r.region}}
     let cap=r.cap
@@ -75,8 +73,6 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       cap=limitUSD(r.plan.amount,r.plan.currency,fx)
     }
     const now=Date.now()
-    const svc=choice.service??r.service??''
-    const ctry=choice.country??r.country??''
     // Recheck after awaiting quotes, then reserve one slot before any paid operation.
     const orderId=transaction(()=>{
       const current=find(r.hash)
@@ -88,9 +84,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       check(!r.plan||settings().fx===fx,'汇率已变化，请重新验证')
       check(!r.plan||!b.country||current.plan.manual,'当前套餐仅支持自动分配')
       run(`UPDATE cards SET state='buying',revision=revision+1,started=?,note=NULL,ref=NULL,phone=NULL,sms=NULL,
-           expires=NULL,cost=NULL,last=0,stopAt=NULL,switches=${auto?'switches+1':'0'} WHERE id=?`,now,r.id)
-      return run(`INSERT INTO orders(cid,state,project,region,started,fx,pid,provider,svc,ctry) VALUES(?,'buying',?,?,?,?,?,?,?,?)`,
-        r.id,choice.project.name,choice.region.name,now,fx,choice.pid,choice.provider,svc,ctry).lastInsertRowid
+           expires=NULL,cost=NULL,last=0 WHERE id=?`,now,r.id)
+      return run(`INSERT INTO orders(cid,state,project,region,started,fx,pid,provider) VALUES(?,'buying',?,?,?,?,?,?)`,
+        r.id,choice.project.name,choice.region.name,now,fx,choice.pid,choice.provider).lastInsertRowid
     })
     if(!orderId)return
     try{
@@ -108,24 +104,11 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     }
   }
   const polling=new Set()
-  async function autoSwitch(r){
-    try{
-      const again=find(r.hash)
-      const o=last(r.id)
-      if(!again||again.state==='void'||frozen(again.state))return
-      if(!again.enabled||again.used>=again.total)return
-      if(again.until&&again.until<=Date.now())return
-      const country=again.plan?.manual?(o?.ctry||''):''
-      await claim(again,{service:o?.svc||'',country,revision:again.revision},true)
-    }catch{}
-  }
-  async function update(r,{force=false,cancel=false}={}){
+  async function update(r,cancel=false){
     const now=Date.now()
-    if(r.state!=='waiting')return
-    const gap=r.stopAt?2000:9500
-    if(!cancel&&!force&&now-r.last<gap)return
+    if(r.state!=='waiting'||!cancel&&now-r.last<9500)return
     if(polling.has(r.id)){
-      if(cancel||force)throw new Problem('正在查询短信，请稍后再试')
+      check(!cancel,'正在查询上游，请稍后再试')
       return
     }
     const {id:orderId,pid}=last(r.id)
@@ -136,31 +119,14 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       let result
       try{result=await vendor.poll(r.ref)}
       catch{if(cancel)throw new Problem('无法确认短信状态，请稍后重试');result={state:'waiting'}}
-      let autoRefunded=false
       if(cancel&&result.state==='waiting'){
         try{result=await vendor.cancel(r.ref)}
         catch{throw new Problem('上游尚未确认取消，请稍后再试。次数仍冻结。')}
-      }else if(result.state==='waiting'&&r.stopAt){
-        // 已点停止：10 秒缓冲期内仍等短信；缓冲结束仍无码才退号
-        if(now-r.stopAt>=10000){
-          try{result=await vendor.cancel(r.ref)}catch{result={state:'waiting'}}
-        }
-      }else if(result.state==='waiting'&&now>=Math.max(r.started+SWITCH_AFTER,r.cancelAt||0)&&now<r.expires&&(r.switches||0)<MAX_SWITCH&&r.plan){
-        // 取号满 1 分钟且到达上游允许取消的时间后仍没收到验证码：自动退号并换新号码
-        // （灰熊在 activationCancel 之前申请取消会被拒，所以触发点取 1 分钟与最早可取消时间的较晚者）
-        try{
-          const c=await vendor.cancel(r.ref)
-          if(c&&c.state==='refunded'){result=c;autoRefunded=true}
-          else if(c&&c.state==='review')result={state:'review',note:'请核对上游订单是否已退款'}
-        }catch{}
       }
       if(result.state==='done'&&!result.sms)result={state:'waiting'}
       if(result.state==='waiting'&&now>=r.expires+120000)result={state:'review'}
       if(['closed','review'].includes(result.state))result={state:'review',note:'请核对上游订单是否已退款'}
-      if(result.state!=='waiting'){
-        settle({...r,orderId},result)
-        if(autoRefunded)await autoSwitch(r)
-      }
+      if(result.state!=='waiting')settle({...r,orderId},result)
     }finally{polling.delete(r.id)}
   }
   async function redeem(hash,b){
@@ -168,11 +134,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     if(b.cancel){
       check(r.state==='waiting'&&b.revision===r.revision,'订单状态已变化，请重新查询')
       check(Date.now()>=(r.cancelAt||0)&&Date.now()<r.expires,'当前不在可取消时段')
-      await update(r,{cancel:true,force:true})
-    }else if(b.stop){
-      check(r.state==='waiting'&&b.revision===r.revision,'订单状态已变化，请重新查询')
-      if(!r.stopAt)run('UPDATE cards SET stopAt=? WHERE id=?',Date.now(),r.id)
-      await update(find(hash),{force:true})
+      await update(r,true)
     }else if(frozen(r.state))await update(r)
     else if(b.claim===true&&r.used<r.total){
       check(r.enabled,'供应商暂不可用，请联系商家')
@@ -185,8 +147,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     const visible=['waiting','done'].includes(state)&&expires>now
     const history=all('SELECT id,project,region,state,started FROM orders WHERE cid=? ORDER BY id DESC LIMIT 20',id)
     const canUse=!!card.enabled&&!locked&&used<total&&(!until||until>now)
-    const result={name,tail,id,expires,revision,used,total,until,history,canUse,cancelAt:card.cancelAt,stopAt:card.stopAt||null,
-      switches:card.switches||0,
+    const result={name,tail,id,expires,revision,used,total,until,history,canUse,cancelAt:card.cancelAt,
       region:history[0]?.region||card.region,project:history[0]?.project,
       firstDays:plan?.validity==='first'&&!until?plan.days:0,
       manual:!!plan?.manual,custom:!!plan,locked,
@@ -200,25 +161,10 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     }
     return result
   }
-  async function checkReview(r){
-    if(r.state!=='review'||!r.ref)return
-    const now=Date.now()
-    run('UPDATE cards SET last=? WHERE id=?',now,r.id)
-    const {id:orderId,pid}=last(r.id)
-    if(!pid)return
-    try{
-      const result=await source(pid).poll(r.ref)
-      // 上游已确认退款/取消：自动确认退款，立即释放冻结次数
-      if(result.state==='refunded')settle({...r,orderId},result)
-    }catch{}
-  }
   async function tick(){
     run('UPDATE cards SET phone=NULL,sms=NULL WHERE expires<=? AND (phone IS NOT NULL OR sms IS NOT NULL)',Date.now())
-    const now=Date.now()
-    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND (last<=? OR (stopAt IS NOT NULL AND last<=?)) ORDER BY last LIMIT 50",now-9500,now-2000)
+    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND last<=? ORDER BY last LIMIT 50",Date.now()-9500)
     await Promise.all(rows.map(r=>update(find(r.hash))))
-    const review=all("SELECT hash FROM cards WHERE state='review' AND ref IS NOT NULL AND last<=? ORDER BY last LIMIT 50",now-30000)
-    await Promise.all(review.map(r=>checkReview(find(r.hash))))
   }
   function report(b,{args,size,offset}){
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today

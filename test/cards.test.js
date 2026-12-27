@@ -21,7 +21,7 @@ async function setup(t,opts={}){
   const vendor=fakeVendor()
   const s=openStore(':memory:',randomBytes(32),()=>({
     ...vendor,...opts.vendor,
-    buy:async params=>{buys.push(params);return (opts.vendor?.buy||vendor.buy)(params)},
+    buy:async params=>{buys.push(params);return vendor.buy(params)},
     cancel:async ref=>{cancels++;return opts.cancel?opts.cancel():vendor.cancel(ref)}
   }))
   t.after(()=>s.close())
@@ -135,86 +135,4 @@ for(const mode of ['first','issue'])test('validity starts on '+mode,async t=>{
   }
   assert(!(await a.view()).canUse)
   await assert.rejects(a.claim(mode==='first'?1:0),/过期/)
-})
-test('no sms within 1 minute auto-refunds and switches number up to 10 times',async t=>{
-  const a=await setup(t,{vendor:{poll:async()=>({state:'waiting'})},cancel:async()=>({state:'refunded'})})
-  await a.claim()
-  assert.equal(a.buys.length,1)
-  a.advance(30000)
-  let v=await a.view()
-  assert.equal(a.buys.length,1)
-  assert.equal(v.switches,0)
-  for(let i=1;i<=10;i++){
-    a.advance(i===1?30000:60000)
-    v=await a.view()
-    assert.equal(a.buys.length,1+i)
-    assert.equal(v.switches,i)
-    assert.equal(v.state,'waiting')
-  }
-  a.advance(60000)
-  v=await a.view()
-  assert.equal(a.buys.length,11)
-  assert.equal(v.switches,10)
-  assert.equal(v.state,'waiting')
-})
-test('manual stop has a 10s buffer and refunds only after it expires',async t=>{
-  const a=await setup(t,{vendor:{poll:async()=>({state:'waiting'})},cancel:async()=>({state:'refunded'})})
-  await a.claim()
-  a.advance(1000)
-  const stopped=await a.s.redeem({code:a.code,stop:true,revision:1})
-  assert.equal(stopped.state,'waiting')
-  assert(stopped.stopAt)
-  assert.equal(a.cancels(),0)
-  a.advance(9000)
-  const still=await a.view()
-  assert.equal(still.state,'waiting')
-  assert.equal(a.cancels(),0)
-  a.advance(2000)
-  const after=await a.view()
-  assert.equal(a.cancels(),1)
-  assert.equal(after.state,'refunded')
-  assert.equal(after.locked,false)
-  assert.equal(after.used,0)
-})
-test('manual stop: sms arriving inside the 10s buffer still completes successfully',async t=>{
-  let sms=false
-  const a=await setup(t,{vendor:{poll:async()=>sms?{state:'done',sms:'111222'}:{state:'waiting'}},cancel:async()=>({state:'refunded'})})
-  await a.claim()
-  a.advance(1000)
-  const stopped=await a.s.redeem({code:a.code,stop:true,revision:1})
-  assert.equal(stopped.state,'waiting')
-  sms=true
-  a.advance(3000)
-  const done=await a.view()
-  assert.equal(done.state,'done')
-  assert.equal(done.used,1)
-  assert.equal(a.cancels(),0)
-})
-test('review order auto-refunds as soon as upstream reports refund',async t=>{
-  let refunded=false
-  const a=await setup(t,{vendor:{poll:async()=>refunded?{state:'refunded'}:{state:'waiting'}},cancel:()=>{throw Error('network')}})
-  await a.claim()
-  a.advance(1500000)
-  assert.equal((await a.view()).state,'review')
-  refunded=true
-  a.advance(31000)
-  await a.s.tick()
-  const after=await a.view()
-  assert.equal(after.state,'refunded')
-  assert.equal(after.used,0)
-  assert.equal(after.locked,false)
-})
-test('auto switch waits for the provider cancel time when it is later than 1 minute',async t=>{
-  let claimAt=0
-  const a=await setup(t,{vendor:{poll:async()=>({state:'waiting'}),buy:async()=>({ref:String(Date.now()),phone:'+1 202 555 0148',cost:200000,ttl:1200000,cancelDelay:180000})},cancel:async()=>{if(Date.now()-claimAt<180000)throw Error('too early');return {state:'refunded'}}})
-  await a.claim()
-  claimAt=Date.now()
-  a.advance(61000)
-  let v=await a.view()
-  assert.equal(a.buys.length,1)
-  assert.equal(v.switches,0)
-  a.advance(120000)
-  v=await a.view()
-  assert.equal(a.buys.length,2)
-  assert.equal(v.switches,1)
 })

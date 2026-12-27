@@ -77,23 +77,26 @@ let isPolling=false
 async function poll(){
   if(!jobId || isPolling) return
   isPolling=true
+  let st=''
   try{
     const r=await storeFetchJob(jobId)
     if(!r){notify('作业不存在');return}
     $('#cntTotal').textContent=r.total||0
     $('#cntSuccess').textContent=r.success||0
     $('#cntFail').textContent=r.fail||0
-    const st=r.status
+    st=r.status
     $('#jobStatus').textContent={pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}[st]||st
     $('#jobStatus').className='tag '+(st==='done'?'done':st==='running'||st==='pending'?'running':'closed')
     $('#accountList').innerHTML=(r.accounts||[]).map(a=>{
-      const stLabel={pending:'待处理',processing:'处理中',done:'已完成',failed:'失败',skipped:'跳过'}[a.status]||a.status
+      const stLabel={pending:'待处理',processing:'处理中',confirm:'待确认',done:'已完成',failed:'失败',skipped:'跳过'}[a.status]||a.status
       const typeLabel={microsoft:'邮箱验证码',twofa:'2FA 动态码',link:'接码链接',manual:'手动验证码',auto:'短信验证码'}[a.type]||a.type||'自动'
       return `<article class="${a.status==='done'?'success':''}">
         <div class="row"><strong>${esc(a.account)}</strong><span class="tag ${a.status==='done'?'done':a.status==='failed'?'closed':'running'}">${stLabel}</span><small>${typeLabel}</small></div>
+        ${a.phone_no?`<div class="row value"><span>手机号</span><b>${esc(a.phone_no)}</b><small>已换 ${a.phone_attempts||0} 个号</small></div>`:''}
         ${a.phone?`<div class="row value"><span>号码</span><b>${esc(a.phone)}</b></div>`:''}
         ${a.code?`<div class="row value"><span>验证码</span><b>${esc(a.code)}</b><button class="link" data-copy="${esc(a.code)}">${icon('Copy',14)}</button></div>`:''}
         ${a.result?`<div class="row value"><span>结果</span><small>${esc(a.result)}</small></div>`:''}
+        ${a.status==='confirm'?`<div class="row"><button class="primary" data-confirm="continue" data-acc="${a.id}">继续（扣 1 次并换号）</button><button class="outline" data-confirm="cancel" data-acc="${a.id}">取消（扣 1 次并结束）</button></div>`:''}
       </article>`
     }).join('')
     if(st==='done'||st==='failed'||st==='cancelled'){
@@ -119,7 +122,18 @@ $('#export').onclick=()=>{
   const url='/api/auto/export?job_id='+jobId
   const a=document.createElement('a');a.href=url;a.download='auto-job-'+jobId+'.csv';a.click()
 }
-$('#accountList').onclick=ev=>{
+$('#accountList').onclick=async ev=>{
   const b=ev.target.closest('[data-copy]')
-  if(b)copy(b.dataset.copy)
+  if(b)return copy(b.dataset.copy)
+  const c=ev.target.closest('[data-confirm]')
+  if(!c)return
+  c.disabled=true
+  try{
+    await api('auto/confirm',{job_id:jobId,account_id:Number(c.dataset.acc),action:c.dataset.confirm})
+    notify(c.dataset.confirm==='cancel'?'已取消并结束该账号':'已确认继续，将换号重试')
+    poll()
+  }catch(e){
+    notify(e.message||'操作失败')
+    c.disabled=false
+  }
 }

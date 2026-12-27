@@ -113,6 +113,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/auto/validate')return json(await store.autoValidate(b))
       if(url==='/api/auto/submit')return json(await store.autoSubmit(b))
       if(url==='/api/auto/cancel')return json(await store.autoCancel(b))
+      if(url==='/api/auto/confirm')return json(await store.autoConfirm(b))
       if(!session||!(sessions.get(sessionHash(session))>Date.now()))return json({error:'请登录管理后台'},401)
       if(url==='/api/logout'){sessions.delete(sessionHash(session));return json({ok:true})}
       if(!url.startsWith('/api/admin/'))return json({},404)

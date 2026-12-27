@@ -309,6 +309,16 @@ const isEmailOtpStep = d => ['email-verification', 'email_otp', 'email-otp', 'em
 const isMfaStep = (d, cont = '') => String(cont).toLowerCase().includes('/mfa-challenge/') || ['mfa-challenge', 'mfa_challenge', 'totp', '"type":"mfa"'].some(x => resText(d).includes(x))
 const isPhoneStep = d => ['add-phone', 'add_phone', 'phone-verification', 'phone_verification', 'phone_otp'].some(x => resText(d).includes(x))
 
+export class PhoneRejectedError extends Error {
+  constructor(order, status, body) {
+    super('手机验证码验证失败 HTTP ' + status)
+    this.name = 'PhoneRejectedError'
+    this.order = order
+    this.status = status
+    this.body = String(body || '').slice(0, 200)
+  }
+}
+
 function expectJson(r, label) {
   const data = tryParse(r.body)
   if (r.status < 200 || r.status >= 300 || !data || data.error || data.success === false) {
@@ -407,7 +417,42 @@ async function refreshFlow(proxy, refreshToken) {
 }
 
 // ---------- main login flow ----------
-async function loginFlow({ email, password, totpSecret, proxy, getCode, step }) {
+async function phoneVerify(s, data, phone, step) {
+  const start = Number(phone.start) || 0
+  for (let i = start; i < phone.max; i++) {
+    step('购买手机号 ' + (i + 1) + '/' + phone.max)
+    let num
+    try { num = await phone.buy(i) } catch (e) { throw new Error('购买手机号失败: ' + (e?.message || e)) }
+    const digits = String(num.phone || '').replace(/[^\d]/g, '')
+    if (!digits) { await phone.fail(num.id, '号码无效'); continue }
+    step('提交手机号')
+    const send = await req(s, AUTH + '/api/accounts/add-phone/send', {
+      method: 'POST', headers: authHeaders(AUTH + '/add-phone'),
+      body: JSON.stringify({ phone_number: '+' + digits, channel: 'sms' })
+    })
+    if (send.status !== 200 && send.status !== 204) {
+      await phone.fail(num.id, 'add-phone/send HTTP ' + send.status + ': ' + String(send.body || '').slice(0, 100))
+      continue
+    }
+    step('等待手机验证码')
+    const code = await phone.waitCode(num)
+    if (!code) { await phone.fail(num.id, '未收到手机验证码'); continue }
+    step('提交手机验证码')
+    const val = await req(s, AUTH + '/api/accounts/phone-otp/validate', {
+      method: 'POST', headers: authHeaders(AUTH + '/phone-verification'),
+      body: JSON.stringify({ code })
+    })
+    if (val.status !== 200) {
+      await phone.fail(num.id, '验证码验证失败 HTTP ' + val.status + ': ' + String(val.body || '').slice(0, 100))
+      throw new PhoneRejectedError(num, val.status, val.body)
+    }
+    await phone.done(num.id, code)
+    return tryParse(val.body) || {}
+  }
+  throw new Error('手机号验证失败：已购买 ' + phone.max + ' 个号码仍未成功')
+}
+
+async function loginFlow({ email, password, totpSecret, proxy, getCode, step, phone }) {
   const s = createSession(proxy)
   const verifier = b64url(randomBytes(64))
   const challenge = b64url(createHash('sha256').update(verifier).digest())
@@ -450,7 +495,11 @@ async function loginFlow({ email, password, totpSecret, proxy, getCode, step }) 
     }
     break
   }
-  if (isPhoneStep(data)) throw new Error('上游要求手机号验证，当前流程不支持')
+  if (isPhoneStep(data)) {
+    if (!phone) throw new Error('该账号需要手机号验证，但未配置手机号验证')
+    step('手机号验证')
+    data = await phoneVerify(s, data, phone, step)
+  }
 
   let callback = null
   const cont = continueUrl(data)
@@ -474,7 +523,7 @@ async function loginFlow({ email, password, totpSecret, proxy, getCode, step }) 
   return { tokens, code }
 }
 
-export async function gptLogin({ email, password, secret, proxy, getCode, onStep }) {
+export async function gptLogin({ email, password, secret, proxy, getCode, onStep, phone }) {
   const step = typeof onStep === 'function' ? onStep : () => {}
   const rawSecret = String(secret || '').trim()
   const clean = rawSecret.replace(/\s/g, '')
@@ -491,6 +540,6 @@ export async function gptLogin({ email, password, secret, proxy, getCode, onStep
   }
   if (!password) throw new Error('缺少登录密码')
   step('打开 GPT 登录')
-  const out = await loginFlow({ email, password, totpSecret: totpLike ? clean : '', proxy, getCode, step })
+  const out = await loginFlow({ email, password, totpSecret: totpLike ? clean : '', proxy, getCode, step, phone })
   return { tokens: out.tokens, code: out.code, mode: 'login' }
 }

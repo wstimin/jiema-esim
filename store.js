@@ -1,7 +1,7 @@
 import {DatabaseSync} from 'node:sqlite'
 import {request as httpRequest} from 'node:http'
 import {request as httpsRequest} from 'node:https'
-import {gptLogin} from './gpt.js'
+import {gptLogin,PhoneRejectedError} from './gpt.js'
 
 const proxyFetch=async(url,proxy)=>{
   const u=new URL(url)
@@ -78,7 +78,7 @@ export function openStore(path,key,make=adapter) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled FROM settings')
+  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -94,17 +94,23 @@ export function openStore(path,key,make=adapter) {
   add('cards','revision INTEGER DEFAULT 0')
   add('cards','sale INTEGER')
   add('cards','cancelAt INTEGER')
-  add('cards','switches INTEGER DEFAULT 0')
-  add('cards','stopAt INTEGER')
   add('goods','mode TEXT DEFAULT "manual"')
   add('cards','mode TEXT DEFAULT "manual"')
   add('settings','auto_proxy TEXT')
   add('settings','auto_proxy_type TEXT DEFAULT "dynamic"')
   add('settings','auto_proxy_enabled INTEGER DEFAULT 0')
+  add('settings','phone_verify INTEGER DEFAULT 0')
+  add('settings','phone_service TEXT')
+  add('settings','phone_cap TEXT')
+  add('settings','phone_wait INTEGER DEFAULT 60')
+  add('settings','phone_max INTEGER DEFAULT 10')
   add('auto_accounts','password TEXT')
   add('auto_accounts','secret TEXT')
   add('auto_accounts','tokens TEXT')
+  add('auto_accounts','phone_no TEXT')
+  add('auto_accounts','phone_attempts INTEGER DEFAULT 0')
   add('auto_jobs','cdk_hash TEXT')
+  db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS one_open ON orders(cid) WHERE state IN ('buying','waiting','review');
@@ -127,8 +133,6 @@ export function openStore(path,key,make=adapter) {
   add('sources','checked INTEGER')
   add('orders','pid INTEGER REFERENCES sources(id)')
   add('orders','provider TEXT')
-  add('orders','svc TEXT')
-  add('orders','ctry TEXT')
   db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
     UPDATE orders SET provider=(SELECT name FROM sources WHERE id=orders.pid) WHERE provider IS NULL;`)
   const registry=openDirectory({db,one,all,run})
@@ -206,8 +210,20 @@ export function openStore(path,key,make=adapter) {
         }
         const proxyType=['dynamic','static'].includes(b.auto_proxy_type)?b.auto_proxy_type:'dynamic'
         const proxyEnabled=b.auto_proxy_enabled?1:0
-        run('UPDATE settings SET brand=?,contact=?,fx=?,auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?',field(b.brand,16),b.contact.trim(),fx,proxy,proxyType,proxyEnabled)
+        const phoneVerify=b.phone_verify?1:0
+        const phoneService=typeof b.phone_service==='string'?b.phone_service.trim().slice(0,24):''
+        const phoneCap=typeof b.phone_cap==='string'||typeof b.phone_cap==='number'?String(b.phone_cap||'').trim().slice(0,20):''
+        const phoneWait=Math.max(10,Math.min(600,Math.round(Number(b.phone_wait)||60)))
+        const phoneMax=Math.max(1,Math.min(50,Math.round(Number(b.phone_max)||10)))
+        run('UPDATE settings SET brand=?,contact=?,fx=?,auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?,phone_verify=?,phone_service=?,phone_cap=?,phone_wait=?,phone_max=?',field(b.brand,16),b.contact.trim(),fx,proxy,proxyType,proxyEnabled,phoneVerify,phoneService,phoneCap,phoneWait,phoneMax)
         break
+      }
+      case 'phones':{
+        return all(`SELECT o.*,s.name provider FROM phone_orders o LEFT JOIN sources s ON s.id=o.pid ORDER BY o.id DESC LIMIT 500`)
+      }
+      case 'phoneRetry':{
+        phoneRefundProcess(true).catch(()=>{})
+        return {ok:true}
       }
       case 'source':{
         const name=field(b.name),kind=b.kind
@@ -355,7 +371,7 @@ export function openStore(path,key,make=adapter) {
   function autoJob(id){
     const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(id))
     if(!job)return null
-    const accounts=all('SELECT id,account,type,status,phone,code,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+    const accounts=all('SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
       .map(a=>{
         let tokens=null
         if(a.tokens){try{tokens=JSON.parse(decrypt(a.tokens))}catch{}}
@@ -387,15 +403,89 @@ export function openStore(path,key,make=adapter) {
       await new Promise(r=>setTimeout(r,3000))
     }
   }
+  // ---------- GPT 手机号验证 ----------
+  const phoneCfg=()=>{
+    const r=one('SELECT phone_verify,phone_service,phone_cap,phone_wait,phone_max FROM settings WHERE id=1')||{}
+    let cap=500000
+    try{cap=dollars(String(r.phone_cap==null?'0.5':r.phone_cap).trim()||'0.5')}catch{cap=500000}
+    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(50,Number(r.phone_max)||10))}
+  }
+  async function phoneBuy(jobId,accountId,cfg,attempt){
+    check(cfg.service,'未配置手机验证服务代码')
+    const sources=all("SELECT id FROM sources WHERE enabled=1 AND kind!='demo'")
+    const cands=[]
+    for(const s of sources){
+      let rows=[]
+      try{rows=await listings.prices(s.id,cfg.service)}catch{continue}
+      for(const r of rows||[]){
+        if(!r||r.service!==cfg.service)continue
+        if(!(r.stock>0))continue
+        if(!(r.cost>0&&r.cost<=cfg.cap))continue
+        cands.push({pid:s.id,localService:r.service,localCountry:String(r.country),cost:r.cost,stock:r.stock})
+      }
+    }
+    check(cands.length,'手机号库存不足或超过采购上限')
+    const countries=[...new Set(cands.map(c=>c.localCountry))].sort()
+    const want=countries[attempt%countries.length]
+    let pool=cands.filter(c=>c.localCountry===want)
+    if(!pool.length)pool=cands
+    pool.sort((a,b)=>a.cost-b.cost||b.stock-a.stock||a.pid-b.pid)
+    const pick=pool[0]
+    const r=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:cfg.cap})
+    const now=Date.now()
+    const res=run('INSERT INTO phone_orders(job_id,account_id,pid,ref,phone,country,service,cost,cancel_at,state,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      jobId,accountId,pick.pid,r.ref,r.phone,pick.localCountry,pick.localService,r.cost,now+(r.cancelDelay??0),'waiting',now)
+    run('UPDATE auto_accounts SET phone_no=?,phone_attempts=? WHERE id=?',r.phone,attempt+1,accountId)
+    return {id:Number(res.lastInsertRowid),phone:r.phone,pid:pick.pid,ref:r.ref}
+  }
+  async function phoneWaitCode(order,waitSec){
+    const deadline=Date.now()+waitSec*1000
+    for(;;){
+      try{
+        const st=await source(order.pid).poll(order.ref)
+        if(st&&st.state==='done'&&st.sms){const m=String(st.sms).match(/(\d{6})/);if(m)return m[1]}
+      }catch{}
+      if(Date.now()>=deadline)return ''
+      await new Promise(r=>setTimeout(r,3000))
+    }
+  }
+  let phoneRefundBusy=false
+  async function phoneRefundProcess(force=false){
+    if(phoneRefundBusy)return
+    phoneRefundBusy=true
+    try{
+      const now=Date.now()
+      const rows=all("SELECT * FROM phone_orders WHERE state IN ('to_refund','review') AND last<=? ORDER BY id LIMIT 20",now-10000)
+      for(const o of rows){
+        if(!force&&o.state==='to_refund'&&(o.cancel_at||0)>now)continue
+        run('UPDATE phone_orders SET last=? WHERE id=?',now,o.id)
+        try{
+          const vendor=source(o.pid)
+          if(o.state==='to_refund'){
+            const c=await vendor.cancel(o.ref)
+            if(c&&c.state==='refunded'){run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','refunded',Date.now(),o.id);continue}
+            if(c&&c.state==='review'){run('UPDATE phone_orders SET state=? WHERE id=?','review',o.id);continue}
+          }else{
+            const st=await vendor.poll(o.ref)
+            if(st&&st.state==='refunded')run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','refunded',Date.now(),o.id)
+          }
+        }catch(e){
+          const tries=Number(o.tries||0)+1
+          run('UPDATE phone_orders SET tries=?,note=? WHERE id=?',tries,String(e?.message||'退款请求失败').slice(0,120),o.id)
+          if(tries>=60)run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','no_refund',Date.now(),o.id)
+        }
+      }
+    }finally{phoneRefundBusy=false}
+  }
   async function autoProcess(){
     if(autoActive >= AUTO_CONCURRENCY)return
     const jobs=all("SELECT id FROM auto_jobs WHERE status IN ('pending','running')")
     for(const job of jobs){
       if(autoActive >= AUTO_CONCURRENCY)break
-      const pending=all(`SELECT a.id,a.account,a.sms_url,a.password,a.secret FROM auto_accounts a
+      const pending=all(`SELECT a.id,a.account,a.sms_url,a.password,a.secret,a.phone_attempts FROM auto_accounts a
         WHERE a.job_id=? AND a.status='pending' LIMIT 5`,job.id)
       if(!pending.length){
-        const remaining=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status IN ('pending','processing')",job.id).n
+        const remaining=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status IN ('pending','processing','confirm')",job.id).n
         if(!remaining){
           const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",job.id).n
           const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",job.id).n
@@ -403,6 +493,9 @@ export function openStore(path,key,make=adapter) {
         }
         continue
       }
+      const jobRow=one('SELECT cdk_hash FROM auto_jobs WHERE id=?',job.id)
+      const card=jobRow?.cdk_hash?one(`SELECT c.id,c.used,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,jobRow.cdk_hash):null
+      const planUses=card?.plan?(JSON.parse(card.plan)?.uses||1):1
       run('UPDATE auto_jobs SET status=? WHERE id=? AND status=?','running',job.id,'pending')
       for(const acc of pending){
         if(autoActive >= AUTO_CONCURRENCY)break
@@ -413,15 +506,24 @@ export function openStore(path,key,make=adapter) {
         const secret=acc.secret?decrypt(acc.secret):''
         try{
           if(password||secret){
-            // GPT 流程：协议登录 -> 触发/提交邮箱验证码 -> 换取令牌
+            // GPT 流程：协议登录 -> 触发/提交邮箱验证码 -> 手机号验证(如需要) -> 换取令牌
             if(!smsUrl)throw new Error('缺少接码地址')
             const proxyRow=one("SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1")
             const proxy=proxyRow?.auto_proxy_enabled&&proxyRow.auto_proxy?.trim()?proxyRow.auto_proxy.trim():null
+            const cfg=phoneCfg()
+            const phone=cfg.enabled?{
+              start:Number(acc.phone_attempts||0),max:cfg.max,
+              buy:attempt=>phoneBuy(job.id,acc.id,cfg,attempt),
+              waitCode:order=>phoneWaitCode(order,cfg.wait),
+              done:(id,code)=>run('UPDATE phone_orders SET state=?,code=?,finished=? WHERE id=?','done',code,Date.now(),id),
+              fail:(id,note)=>run('UPDATE phone_orders SET state=?,note=?,finished=? WHERE id=?','to_refund',String(note||'').slice(0,120),Date.now(),id)
+            }:null
             const out=await gptLogin({
-              email:acc.account,password,secret,proxy,
+              email:acc.account,password,secret,proxy,phone,
               getCode:async()=>{const c=await smsCode(smsUrl,{wait:true});if(!c)throw new Error('未读取到邮箱验证码');return c},
               onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
             })
+            if(card)run('UPDATE cards SET used=used+1 WHERE id=? AND used<?',card.id,planUses)
             run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
           }else{
             // 仅接码地址：直连读取一次验证码
@@ -431,18 +533,50 @@ export function openStore(path,key,make=adapter) {
             else run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','未读取到验证码',Date.now(),acc.id)
           }
         }catch(e){
-          run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed',String(e?.message||'处理失败').slice(0,200),Date.now(),acc.id)
+          if(e instanceof PhoneRejectedError&&card){
+            const cur=one('SELECT used FROM cards WHERE id=?',card.id)
+            const remain=planUses-Number(cur?.used||0)
+            if(remain>=2){
+              run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','confirm','已收到验证码但 GPT 验证失败，等待用户选择取消或继续',acc.id)
+            }else{
+              run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已收到验证码但gpt验证码验证失败，次数不足无法继续',Date.now(),acc.id)
+            }
+          }else{
+            run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed',String(e?.message||'处理失败').slice(0,200),Date.now(),acc.id)
+          }
         }finally{
           autoActive--
         }
       }
     }
   }
+  async function autoConfirm(b){
+    const jobId=Number(b.job_id),accountId=Number(b.account_id)
+    const acc=one('SELECT * FROM auto_accounts WHERE id=? AND job_id=?',accountId,jobId)
+    check(acc,'账号不存在')
+    check(acc.status==='confirm','该账号当前无需确认')
+    const action=String(b.action||'')
+    check(action==='cancel'||action==='continue','请选择取消或继续')
+    const job=one('SELECT * FROM auto_jobs WHERE id=?',jobId)
+    const card=one(`SELECT c.id,c.used,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,job.cdk_hash)
+    check(card,'卡密不存在')
+    const total=card.plan?(JSON.parse(card.plan)?.uses||1):1
+    if(action==='cancel'){
+      check(card.used<total,'次数已用完')
+      run('UPDATE cards SET used=used+1 WHERE id=?',card.id)
+      run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已接受到验证码但gpt验证失败，用户取消。',Date.now(),accountId)
+      return {ok:true}
+    }
+    check(total-card.used>=2,'次数不足无法继续')
+    run('UPDATE cards SET used=used+1 WHERE id=?',card.id)
+    run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','已确认继续，换号重试',accountId)
+    return {ok:true}
+  }
   async function autoCancel(b){
     const id=Number(b.job_id)
     const job=one('SELECT * FROM auto_jobs WHERE id=?',id)
     check(job,'作业不存在')
-    run('UPDATE auto_accounts SET status=? WHERE job_id=? AND status IN ("pending","processing")','failed',id)
+    run('UPDATE auto_accounts SET status=? WHERE job_id=? AND status IN ("pending","processing","confirm")','failed',id)
     const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",id).n
     const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",id).n
     run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,Date.now(),id)
@@ -464,6 +598,7 @@ export function openStore(path,key,make=adapter) {
     listings.sync().catch(()=>{})
     await orders.tick()
     autoProcess().catch(()=>{})
+    phoneRefundProcess().catch(()=>{})
   }
   db.exec('CREATE TABLE IF NOT EXISTS admin_password(id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash BLOB NOT NULL)')
   const sessions={
@@ -484,5 +619,5 @@ export function openStore(path,key,make=adapter) {
   }
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")
   return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),
-    autoValidate,autoSubmit,autoJob,autoList,autoAccount,autoCancel,autoExport}
+    autoValidate,autoSubmit,autoJob,autoList,autoAccount,autoCancel,autoConfirm,autoExport}
 }

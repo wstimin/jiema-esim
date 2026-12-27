@@ -6,8 +6,8 @@ icons()
 const pages={
  home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','前台项目'],library:['Layers3','上游项目库'],countries:['Globe2','国家管理'],
  cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],
- settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
-let d,page,range={},units=[],seq=0,workspace
+ phone:['Smartphone','手机验证记录'],settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
+let d,page,range={},units=[],seq=0,workspace,phoneRows=[]
 const pager={number:1,size:20,q:'',state:''}
 const editorModal=$('#editorModal')
 const post=(k,b={})=>api('admin/'+k,b)
@@ -96,6 +96,14 @@ function passwordSheet(){
   }
   form.elements.current.focus()
 }
+function phones(){
+  const label={waiting:'等待验证码',done:'验证成功',to_refund:'待退款',refunded:'已退款',review:'待核对',no_refund:'不可退'}
+  const rows=phoneRows||[]
+  return panel('Smartphone','手机号验证记录',(rows.length?table('号码|国家|供应商|状态|成本|可取消时间|原因|创建时间',rows.map(r=>[
+    '<strong>'+e(r.phone||'')+'</strong>',e(r.country||''),e(r.provider||''),'<span class="tag">'+e(label[r.state]||r.state||'')+'</span>',
+    r.cost==null?'—':usd(r.cost),r.cancel_at?time(r.cancel_at):'—',e(r.note||''),time(r.created)
+  ])):'<div class="empty">暂无手机号验证记录</div>')+'<div class="tools">'+btn('phoneRetry',0,'重试待退款')+'</div>')
+}
 function settings(){
   return `<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
     <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
@@ -107,6 +115,15 @@ function settings(){
     ${field('auto_proxy','代理地址','http://user:pass@ip:port',d.auto_proxy||'')}
     </div>
     <p>仅用于自助接码读取验证码时走代理，不影响供应商取号通道。支持 cliproxy 动态或静态 IP。</p>
+    <h3>GPT 手机号验证</h3>
+    <div class="fields">
+    <label class="tick"><input type="checkbox" name="phone_verify" ${d.phone_verify?'checked':''}>开启手机号验证自动接码</label>
+    ${field('phone_service','服务代码','例如 dr（灰熊 OpenAI 项目代码）',d.phone_service||'')}
+    ${field('phone_cap','采购上限（美元）','例如 0.5',d.phone_cap||'')}
+    ${field('phone_wait','单号等待秒数','60',d.phone_wait??60,'type="number" min="10" max="600"')}
+    ${field('phone_max','最多购买号码数','10',d.phone_max??10,'type="number" min="1" max="50"')}
+    </div>
+    <p>仅用于 GPT 自主接码的手机号验证，国家按卡种范围轮换；被换下的号码会进入待退款记录自动退款。</p>
     <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存设置')}</form>`)
 }
 
@@ -387,18 +404,19 @@ async function refresh(){
     window.scrollTo(0,0)
   }
   const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:{}
-  const [data,list,library]=await Promise.all([post('overview',filters),
+  const [data,list,library,phoneList]=await Promise.all([post('overview',filters),
     ['projects','library','countries','goods','cards'].includes(next)?post('units'):[],
-    next==='library'?post('library',{...pager,page:pager.number}):null])
+    next==='library'?post('library',{...pager,page:pager.number}):null,
+    next==='phone'?post('phones'):null])
   if(n!==seq)return
-  page=next;d=data;units=list
+  page=next;d=data;units=list;phoneRows=phoneList||[]
   workspace=workbench({sources:d.sources,units,library,pager,option,post,btn,mainButton,toolbar,block,table,directoryList,pagination,openSheet,picker,initPicker})
   $('#login').hidden=true;$('.shell').hidden=false
   $('#brand').textContent=d.brand
   $('#heading').textContent=pages[page][1]
   $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
   $('#view').dataset.page=page
-  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,settings,updates})[page]()
+  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,phone:phones,settings,updates})[page]()
   const main=$('.mainPager')
   if(main){
     const total=Number(main.dataset.total),last=Math.max(1,Math.ceil(total/pager.size))
@@ -518,6 +536,7 @@ document.addEventListener('click',ev=>{
     else if(action==='week'){range={from:new Date(Date.parse(d.today)-(Number(id)-1)*86400000).toISOString().slice(0,10),to:d.today};return refresh()}
     else if(action==='csv')return saveText('核销日报-'+d.to+'.csv','\uFEFF日期,次数,收入,采购成本,支出,利润\r\n'+d.summary.map(x=>[x.day,x.count,...[x.sales,x.spend,x.expense,x.profit].map(v=>(v/100).toFixed(2))].join(',')).join('\r\n'))
     else if(action==='sync'){const r=await post('sync',{id});notify('报价 '+usd(r.cost)+'，上游库存 '+r.stock)}
+    else if(action==='phoneRetry'){await post('phoneRetry',{});notify('已触发退款重试')}
     else if(['goods','sources'].includes(action))await post('toggle',{type:action,id})
     else if(['fresh','void'].includes(action)&&confirm(action==='fresh'?'已核实上游未扣费且无活动订单？恢复后可再次采购。':'确定作废此兑换码？此操作不能撤销。'))await post('resolve',{id,state:action,revision:d.cards.find(x=>x.id===+id)?.revision})
     else return

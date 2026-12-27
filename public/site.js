@@ -56,11 +56,11 @@ function clocks(){
       return
     }
     node.textContent='号码有效期 '+countdown(sec)
-    const button=$('[data-stop="'+i+'"]')
-    if(button&&r.stopAt){
-      const remain=Math.max(0,Math.ceil((r.stopAt+10000-now)/1000))
-      button.textContent=remain>0?'停止中 '+remain+'s':'正在停止…'
-      button.disabled=true
+    const button=$('[data-cancel="'+i+'"]')
+    if(button){
+      const wait=Math.ceil((r.cancelAt-now)/1000)
+      button.textContent=wait>0?countdown(wait)+' 后可取消':'取消并退号'
+      button.disabled=wait>0||pending.has(r)
     }
   }
 }
@@ -73,7 +73,7 @@ function renderMessages(){
     let info=r.error||({fresh:'请确认项目后领取号码。',review:'正在核对退款，冻结 1 次。请保留兑换码并联系商家。',expired:'号码有效期已结束。',buying:'正在分配号码…',refunded:'已确认退款，冻结次数已释放。',waiting:'正在核对最终状态，暂时冻结 1 次。',closed:'订单已取消。'})[r.state]||''
     if(!r.error&&!r.locked&&!r.canUse&&r.name)info=r.used>=r.total?'次数已用完。':r.until&&r.until<=r.serverTime?'卡片已过期。':'当前通道暂停服务。'
     const body=r.phone?`<p>${countryHtml(r.region)}</p>${line('phone','号码')}${r.sms?line('sms','短信'):'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
-      <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?`<button class="link cancel" data-stop="${i}" ${r.stopAt||pending.has(r)?'disabled':''}>${r.stopAt?'正在停止…':'停止接码'}</button>`:''}</div>`:'<p>'+esc(info)+'</p>'
+      <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<button class="link cancel" data-cancel="'+i+'">取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
     return `<article class="${r.sms?'success':''}">${head}${body}${items.length>1?'<button class="link" data-select="'+i+'">查看此卡</button>':''}</article>`
   }).join('')||empty
   clocks()
@@ -138,19 +138,18 @@ function select(i){
 async function request(r,action){
   if(pending.has(r))return
   pending.add(r)
-  const claim=action==='claim',cancel=action==='cancel',stop=action==='stop',inspect=['inspect','project'].includes(action)
+  const claim=action==='claim',cancel=action==='cancel',inspect=['inspect','project'].includes(action)
   const before=r.state
-  if(claim||cancel||stop){r.pendingText=claim?'正在取号':stop?'正在停止…':'确认退号中';renderMessages();wallet()}
+  if(claim||cancel){r.pendingText=cancel?'确认退号中':'正在取号';renderMessages();wallet()}
   try{
-    const data=await api('redeem',{code:r.code,inspect,claim,cancel,stop,service:r.service,country:r.country,revision:r.revision})
+    const data=await api('redeem',{code:r.code,inspect,claim,cancel,service:r.service,country:r.country,revision:r.revision})
     if(!items.includes(r))return
     if(inspect){r.services=[];r.countries=[];r.warning=''}
     Object.assign(r,data,{offset:data.serverTime-Date.now(),error:''})
     if(inspect&&!serviceOf(r)){r.service='';r.country=''}
     if(r.country&&!r.countries?.some(c=>c.code===r.country))r.country=''
     if(cancel)notify(r.state==='done'?'短信已经到达，已核销 1 次':r.state==='refunded'?'退号成功，已恢复次数':'已提交，请等待确认')
-    if(stop)notify(r.state==='done'?'短信已经到达，已核销 1 次':r.state==='refunded'?'已停止接码并恢复次数':r.state==='review'?'正在核对退款':'已请求停止，10 秒内收到验证码仍会正常完成')
-    if(r.canUse&&(!inspect&&before!==r.state||cancel||stop)){
+    if(r.canUse&&(!inspect&&before!==r.state||cancel)){
       r.service='';r.country='';r.filter=''
       const opts=await api('redeem',{code:r.code,inspect:true})
       Object.assign(r,opts,{offset:opts.serverTime-Date.now()})
@@ -159,7 +158,7 @@ async function request(r,action){
     if(!r.name)r.error=err.status?err.message:'网络异常，请用原码重新验证'
     else{
       notify(err.status?err.message:'连接中断，请用原码查询订单')
-      if(claim||cancel||stop){
+      if(claim||cancel){
         try{
           const latest=await api('redeem',{code:r.code,inspect:true,service:r.service})
           Object.assign(r,latest,{offset:latest.serverTime-Date.now()})
@@ -204,7 +203,7 @@ $('#messages').onclick=ev=>{
   if(!b)return
   if(b.dataset.copy!=null)return copy(items[+b.dataset.copy][b.dataset.k])
   if(b.dataset.select!=null)return select(b.dataset.select)
-  if(b.dataset.stop!=null&&confirm('确定停止接码？10 秒内若收到验证码仍会正常完成，否则会退掉当前号码并恢复次数。'))request(items[+b.dataset.stop],'stop')
+  if(b.dataset.cancel!=null&&confirm('确定退掉这个号码？未收到短信且确认退款后自动恢复次数。'))request(items[+b.dataset.cancel],'cancel')
 }
 async function query(validate){
   if(busy)return
@@ -237,4 +236,4 @@ $('#price').onclick=async()=>{
   try{await load()}catch{notify('价格更新失败')}
   modal('服务价格',(site?.products.map(g=>'<article><div class="row"><strong>'+esc(g.name)+' · '+countryHtml(g.region)+'</strong><b>'+money(g.price)+'</b></div><p>'+(g.synced?'参考库存 '+g.stock+' · '+time(g.synced):'库存以领取时为准')+'</p></article>').join('')||'<p>暂时没有上架的服务。</p>')+contact())
 }
-$('#faq').onclick=()=>modal('常见问题','<h3>兑换码可以重复使用吗？</h3><p>次数卡可在有效期内多次使用，同一张卡同时只能有一笔进行中的订单。验证后选择项目，批量模式可逐张选择后统一领取。</p><h3>号码能用多久？</h3><p>这是临时号码，请以接收区的倒计时为准。到期后不能继续查收。</p><h3>一直收不到怎么办？</h3><p>取号后 1 分钟仍未收到短信会自动更换新号码继续接收，最多连续更换 10 次。也可以点击「停止接码」：10 秒内若收到验证码仍会正常完成，否则停止并恢复次数。成功收码扣 1 次。</p>'+contact())
+$('#faq').onclick=()=>modal('常见问题','<h3>兑换码可以重复使用吗？</h3><p>次数卡可在有效期内多次使用，同一张卡同时只能有一笔进行中的订单。验证后选择项目，批量模式可逐张选择后统一领取。</p><h3>号码能用多久？</h3><p>这是临时号码，请以接收区的倒计时为准。到期后不能继续查收。</p><h3>一直收不到怎么办？</h3><p>取号时冻结 1 次。到达可取消时间后可手动退号。成功收码扣 1 次，确认退款后解冻，超时未确认请联系商家。</p>'+contact())
