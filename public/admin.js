@@ -304,7 +304,7 @@ function planForm(create){
     <div class="note" id="margin"></div>
     <p>${create?'本次配置会保存为卡种，后续可直接追加发卡。':''}只从有库存且未超限的通道取号。</p>
         ${submit(create?'生成 CDK':'保存并上架')}</form>`)
-  const f=$('#sheet form'),{scope,days,validity,manual,uses,price,cap,currency}=f.elements
+  const f=$('#sheet form'),{scope,days,validity,manual,uses,price,cap,currency,mode}=f.elements
   const [projects,regions]=Array.from(f.querySelectorAll('.pick'),node=>initPicker(node))
   f.selection=()=>({manual:manual.checked,mode:mode.value,services:[...projects],countries:[...regions],allServices:scope.value==='all',allCountries:!regions.size})
   f.oninput=()=>{

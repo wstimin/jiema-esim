@@ -255,7 +255,7 @@ export function openStore(path,key,make=adapter) {
         }
         const cap=limitUSD(plan.amount,plan.currency,fx),price=Math.round(decimal(b.price,999999)*100)
         check(price>cap*fx/10000*plan.uses,'整卡售价须高于采购上限乘以次数的折算成本')
-        return {id:run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan,mode) VALUES(?,?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan),b.mode||'manual').lastInsertRowid}
+        return {id:run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan,mode) VALUES(?,?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan),b.mode==='auto'?'auto':'manual').lastInsertRowid}
       }
       case 'createCards':{
         db.exec('BEGIN IMMEDIATE')
