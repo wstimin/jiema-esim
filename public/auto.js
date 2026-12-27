@@ -25,7 +25,53 @@ $('#paste').onclick=async()=>{
   $('#code').focus()
 }
 $('#code').oninput=reset
-$('#accounts').oninput=()=>{$('#submit').disabled=false}
+const BASE32=/^[A-Z2-7]{16,64}$/i
+const FMT_HINTS={
+ auto:'支持混合粘贴。分隔符可用 <code>----</code>（两个及以上横线）、<code>|</code> 或 Tab。<br><code>邮箱----登录密码----2FA密钥----接码地址</code><br><code>邮箱----登录密码----RefreshToken----接码地址</code><br><code>邮箱----登录密码----接码地址</code>（无 2FA）<br><code>邮箱----接码地址</code>（无密码，验证码登录）',
+ '2fa':'<code>邮箱----登录密码----2FA密钥----接码地址</code><br>2FA 密钥为 16～64 位字母数字（base32）；接码地址可省略',
+ link:'<code>邮箱----登录密码----接码地址</code><br><code>邮箱----接码地址</code>（无密码，验证码登录）<br>接码地址为系统自动读取验证码的 URL'
+}
+function showFmt(kind){
+  for(const b of document.querySelectorAll('#fmtTabs button'))b.setAttribute('aria-pressed',String(b.dataset.fmt===kind))
+  $('#fmtHint div').innerHTML=FMT_HINTS[kind]||FMT_HINTS.auto
+  const ph={auto:'每行一个账号，可混合粘贴', '2fa':'user@example.com----pass123----ABCDEFGHIJK234567----https://example.com/code', link:'user@example.com----pass123----https://example.com/code\nuser@example.com----https://example.com/code'}
+  $('#accounts').placeholder=ph[kind]||ph.auto
+}
+$('#fmtTabs').onclick=ev=>{
+  const b=ev.target.closest('button[data-fmt]')
+  if(b)showFmt(b.dataset.fmt)
+}
+showFmt('auto')
+function parseAccounts(raw){
+  const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean)
+  const invalid=[],seen=new Set(),dupes=new Set(),accounts=[]
+  lines.forEach((l,idx)=>{
+    const parts=l.split(/\s*(?:-{2,}|\||\t)\s*/).map(s=>s.trim()).filter(Boolean)
+    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
+    const account=parts[0]
+    let password='',secret='',sms_url='',type='auto'
+    for(const p of parts.slice(1)){
+      if(/^https?:\/\//i.test(p)){ if(!sms_url) sms_url=p }
+      else if(BASE32.test(p)&&!secret){ secret=p }
+      else if(p.length>=40&&p.includes('.')&&!secret){ secret=p }
+      else if(!password){ password=p }
+    }
+    if(!password&&!secret&&!sms_url){invalid.push(idx+1);return}
+    const key=account.toLowerCase()
+    if(seen.has(key)){dupes.add(key);return}
+    seen.add(key)
+    if(secret)type=BASE32.test(secret)?'2fa':'refresh'
+    else if(sms_url&&!password)type='link'
+    accounts.push({account,password,secret,type,sms_url})
+  })
+  return {count:lines.length,accounts,invalid,dupes:dupes.size}
+}
+function updateStats(){
+  const r=parseAccounts($('#accounts').value)
+  $('#accStats small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(r.invalid.length?' · 第 '+r.invalid.slice(0,5).join('、')+' 行格式无效':'')
+  $('#submit').disabled=false
+}
+$('#accounts').oninput=updateStats
 async function validate(){
   const code=$('#code').value.trim().replace(/[-\s]/g,'').toUpperCase()
   if(!code)return notify('请输入兑换码')
@@ -51,14 +97,11 @@ async function submit(){
   if(!cdk)return notify('请先验证兑换码')
   const raw=$('#accounts').value.trim()
   if(!raw)return notify('请输入账号列表')
-  const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean)
-  if(lines.length>500)return notify('最多提交 500 个账号')
-  const accounts=lines.map(l=>{
-    const parts=l.split('----').map(s=>s.trim())
-    if(parts.length<2)return null
-    return {account:parts[0],password:parts[1]||'',secret:parts[2]||'',type:parts.length>=3?(parts[2].includes('@')||parts[2].includes('http')?'link':'2fa'):'auto',sms_url:parts[parts.length-1]||''}
-  }).filter(Boolean)
-  if(!accounts.length)return notify('账号格式无效，至少需要：账号----密码')
+  const parsed=parseAccounts(raw)
+  if(parsed.invalid.length)return notify('第 '+parsed.invalid.slice(0,5).join('、')+' 行格式无效，请检查后重试')
+  const accounts=parsed.accounts
+  if(!accounts.length)return notify('账号格式无效：至少需要 邮箱 和 接码地址/密码')
+  if(accounts.length>500)return notify('最多提交 500 个账号')
   busy=true;$('#submit').disabled=true
   try{
     const r=await api('auto/submit',{code:cdk.code,accounts})
@@ -89,7 +132,7 @@ async function poll(){
     $('#jobStatus').className='tag '+(st==='done'?'done':st==='running'||st==='pending'?'running':'closed')
     $('#accountList').innerHTML=(r.accounts||[]).map(a=>{
       const stLabel={pending:'待处理',processing:'处理中',confirm:'待确认',done:'已完成',failed:'失败',skipped:'跳过'}[a.status]||a.status
-      const typeLabel={microsoft:'邮箱验证码',twofa:'2FA 动态码',link:'接码链接',manual:'手动验证码',auto:'短信验证码'}[a.type]||a.type||'自动'
+      const typeLabel={microsoft:'邮箱验证码',twofa:'2FA 动态码','2fa':'2FA 验证码',refresh:'RefreshToken',link:'接码链接',manual:'手动验证码',auto:'短信验证码'}[a.type]||a.type||'自动'
       return `<article class="${a.status==='done'?'success':''}">
         <div class="row"><strong>${esc(a.account)}</strong><span class="tag ${a.status==='done'?'done':a.status==='failed'?'closed':'running'}">${stLabel}</span><small>${typeLabel}</small></div>
         ${a.phone_no?`<div class="row value"><span>手机号</span><b>${esc(a.phone_no)}</b><small>已换 ${a.phone_attempts||0} 个号</small></div>`:''}

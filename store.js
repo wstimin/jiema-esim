@@ -103,7 +103,7 @@ export function openStore(path,key,make=adapter) {
   add('settings','phone_service TEXT')
   add('settings','phone_cap TEXT')
   add('settings','phone_wait INTEGER DEFAULT 60')
-  add('settings','phone_max INTEGER DEFAULT 10')
+  add('settings','phone_max INTEGER DEFAULT 5')
   add('auto_accounts','password TEXT')
   add('auto_accounts','secret TEXT')
   add('auto_accounts','tokens TEXT')
@@ -214,7 +214,7 @@ export function openStore(path,key,make=adapter) {
         const phoneService=typeof b.phone_service==='string'?b.phone_service.trim().slice(0,24):''
         const phoneCap=typeof b.phone_cap==='string'||typeof b.phone_cap==='number'?String(b.phone_cap||'').trim().slice(0,20):''
         const phoneWait=Math.max(10,Math.min(600,Math.round(Number(b.phone_wait)||60)))
-        const phoneMax=Math.max(1,Math.min(50,Math.round(Number(b.phone_max)||10)))
+        const phoneMax=Math.max(1,Math.min(5,Math.round(Number(b.phone_max)||5)))
         run('UPDATE settings SET brand=?,contact=?,fx=?,auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?,phone_verify=?,phone_service=?,phone_cap=?,phone_wait=?,phone_max=?',field(b.brand,16),b.contact.trim(),fx,proxy,proxyType,proxyEnabled,phoneVerify,phoneService,phoneCap,phoneWait,phoneMax)
         break
       }
@@ -362,9 +362,13 @@ export function openStore(path,key,make=adapter) {
     run('INSERT INTO auto_jobs(hash,cdk_hash,mode,status,total,created) VALUES(?,?,?,?,?,?)',jobHash,hash,'auto','running',accounts.length,now)
     const jobId=one('SELECT id FROM auto_jobs WHERE hash=?',jobHash).id
     for(const a of accounts){
+      const pw=String(a.password||'').trim(),secret=String(a.secret||'').trim(),sms=String(a.sms_url||'').trim()
+      let type='auto'
+      if(secret)type=/^[A-Z2-7]{16,64}$/i.test(secret)?'2fa':'refresh'
+      else if(sms&&!pw)type='link'
       run('INSERT INTO auto_accounts(job_id,account,type,status,sms_url,password,secret,created) VALUES(?,?,?,?,?,?,?,?)',
-        jobId,String(a.account).slice(0,200),String(a.type||'auto').slice(0,20), 'pending',String(a.sms_url||'').slice(0,2000),
-        a.password?encrypt(String(a.password).slice(0,512)):'',a.secret?encrypt(String(a.secret).slice(0,512)):'',now)
+        jobId,String(a.account).trim().slice(0,200),type,'pending',sms.slice(0,2000),
+        pw?encrypt(pw.slice(0,512)):'',secret?encrypt(secret.slice(0,512)):'',now)
     }
     return {job_id:jobId,hash:jobHash,total:accounts.length}
   }
@@ -408,7 +412,7 @@ export function openStore(path,key,make=adapter) {
     const r=one('SELECT phone_verify,phone_service,phone_cap,phone_wait,phone_max FROM settings WHERE id=1')||{}
     let cap=500000
     try{cap=dollars(String(r.phone_cap==null?'0.5':r.phone_cap).trim()||'0.5')}catch{cap=500000}
-    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(50,Number(r.phone_max)||10))}
+    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(5,Number(r.phone_max)||5))}
   }
   async function phoneBuy(jobId,accountId,cfg,attempt){
     check(cfg.service,'未配置手机验证服务代码')
@@ -505,9 +509,8 @@ export function openStore(path,key,make=adapter) {
         const password=acc.password?decrypt(acc.password):''
         const secret=acc.secret?decrypt(acc.secret):''
         try{
-          if(password||secret){
-            // GPT 流程：协议登录 -> 触发/提交邮箱验证码 -> 手机号验证(如需要) -> 换取令牌
-            if(!smsUrl)throw new Error('缺少接码地址')
+          if(password||secret||smsUrl){
+            // GPT 流程：协议登录 -> 邮箱验证码(接码地址) -> 手机号验证(如需要) -> 换取令牌
             const proxyRow=one("SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1")
             const proxy=proxyRow?.auto_proxy_enabled&&proxyRow.auto_proxy?.trim()?proxyRow.auto_proxy.trim():null
             const cfg=phoneCfg()
@@ -520,17 +523,13 @@ export function openStore(path,key,make=adapter) {
             }:null
             const out=await gptLogin({
               email:acc.account,password,secret,proxy,phone,
-              getCode:async()=>{const c=await smsCode(smsUrl,{wait:true});if(!c)throw new Error('未读取到邮箱验证码');return c},
+              getCode:async()=>{if(!smsUrl)throw new Error('缺少接码地址');const c=await smsCode(smsUrl,{wait:true});if(!c)throw new Error('未读取到邮箱验证码');return c},
               onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
             })
             if(card)run('UPDATE cards SET used=used+1 WHERE id=? AND used<?',card.id,planUses)
             run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
           }else{
-            // 仅接码地址：直连读取一次验证码
-            if(!smsUrl){run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','failed','缺少接码地址',acc.id);continue}
-            const code=await smsCode(smsUrl)
-            if(code)run('UPDATE auto_accounts SET status=?,phone=?,code=?,result=?,finished=? WHERE id=?','done',code,code,'验证成功',Date.now(),acc.id)
-            else run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','未读取到验证码',Date.now(),acc.id)
+            run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','缺少登录方式',Date.now(),acc.id)
           }
         }catch(e){
           if(e instanceof PhoneRejectedError&&card){

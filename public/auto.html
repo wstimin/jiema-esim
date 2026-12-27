@@ -25,14 +25,14 @@
 
 <section class="panel receive">
 <div class="row"><h2><i data-i="Users" data-size="21"></i>提交账号</h2></div>
-<div class="row"><label for="accounts">账号列表 <span>每行一个，可混合粘贴</span></label></div>
-<textarea id="accounts" rows="6" spellcheck="false" placeholder="邮箱----登录密码----2FA密钥----接码地址
-示例: user@example.com----pass123----ABCDEFGHIJK----https://sms.example.com/fetch?key=xxx"></textarea>
-<div class="row format"><i data-i="FileText" data-size="16"></i><div>
-格式：<code>邮箱----登录密码----2FA密钥----接码地址</code><br>
-<code>邮箱----登录密码----RefreshToken----接码地址</code><br>
-字段之间建议使用四个半角横线（----），接码地址为系统自动读取验证码的 URL。
-</div></div>
+<div class="tabs" id="fmtTabs">
+<button type="button" data-fmt="auto" aria-pressed="true">自动识别</button>
+<button type="button" data-fmt="2fa" aria-pressed="false">2FA</button>
+<button type="button" data-fmt="link" aria-pressed="false">接码链接</button>
+</div>
+<div class="row format" id="fmtHint"><i data-i="FileText" data-size="16"></i><div></div></div>
+<textarea id="accounts" rows="6" spellcheck="false" placeholder="每行一个账号，可混合粘贴"></textarea>
+<div class="row" id="accStats"><small>输入 0 条 · 重复 0 条 · 可提交 0 个账号</small></div>
 <button class="primary wide" id="submit"><i data-i="Send" data-size="16"></i><span>提交自动处理</span></button>
 </section>
 

@@ -449,7 +449,7 @@ async function phoneVerify(s, data, phone, step) {
     await phone.done(num.id, code)
     return tryParse(val.body) || {}
   }
-  throw new Error('手机号验证失败：已购买 ' + phone.max + ' 个号码仍未成功')
+  throw new Error('手机号未收到验证码已退还次数')
 }
 
 async function loginFlow({ email, password, totpSecret, proxy, getCode, step, phone }) {
@@ -535,10 +535,9 @@ export async function gptLogin({ email, password, secret, proxy, getCode, onStep
       const tokens = await refreshFlow(proxy, rawSecret)
       return { tokens, mode: 'refresh' }
     } catch (e) {
-      if (!password) throw e
+      // 刷新失败：继续按邮箱验证码登录尝试（需要密码时会另行报错）
     }
   }
-  if (!password) throw new Error('缺少登录密码')
   step('打开 GPT 登录')
   const out = await loginFlow({ email, password, totpSecret: totpLike ? clean : '', proxy, getCode, step, phone })
   return { tokens: out.tokens, code: out.code, mode: 'login' }
