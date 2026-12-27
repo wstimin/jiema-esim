@@ -2,7 +2,8 @@ import {Problem,Declined} from './providers.js'
 import {chinaDay,limitUSD} from './market.js'
 
 const day=86400000
-const MAX_SWITCH=6
+const MAX_SWITCH=10
+const SWITCH_AFTER=60000
 const frozen=state=>['buying','waiting','review'].includes(state)
 const deadline=r=>{
   if(!r.plan||r.plan.validity==='forever')return null
@@ -144,8 +145,8 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
         if(now-r.stopAt>=10000){
           try{result=await vendor.cancel(r.ref)}catch{result={state:'waiting'}}
         }
-      }else if(result.state==='waiting'&&now>=r.cancelAt&&now<r.expires&&(r.switches||0)<MAX_SWITCH&&r.plan){
-        // 到可取消时间还没收到验证码：自动退号后换一个新号码继续
+      }else if(result.state==='waiting'&&now>=r.started+SWITCH_AFTER&&now<r.expires&&(r.switches||0)<MAX_SWITCH&&r.plan){
+        // 取号 1 分钟仍没收到验证码：自动退号后换一个新号码继续（退号失败则下轮再试）
         try{
           const c=await vendor.cancel(r.ref)
           if(c&&c.state==='refunded'){result=c;autoRefunded=true}

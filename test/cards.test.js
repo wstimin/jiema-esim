@@ -136,21 +136,25 @@ for(const mode of ['first','issue'])test('validity starts on '+mode,async t=>{
   assert(!(await a.view()).canUse)
   await assert.rejects(a.claim(mode==='first'?1:0),/过期/)
 })
-test('no sms at cancel time auto-refunds and switches number up to 6 times',async t=>{
+test('no sms within 1 minute auto-refunds and switches number up to 10 times',async t=>{
   const a=await setup(t,{vendor:{poll:async()=>({state:'waiting'})},cancel:async()=>({state:'refunded'})})
   await a.claim()
   assert.equal(a.buys.length,1)
-  for(let i=1;i<=6;i++){
-    a.advance(10000)
-    const v=await a.view()
+  a.advance(30000)
+  let v=await a.view()
+  assert.equal(a.buys.length,1)
+  assert.equal(v.switches,0)
+  for(let i=1;i<=10;i++){
+    a.advance(i===1?30000:60000)
+    v=await a.view()
     assert.equal(a.buys.length,1+i)
     assert.equal(v.switches,i)
     assert.equal(v.state,'waiting')
   }
-  a.advance(10000)
-  const v=await a.view()
-  assert.equal(a.buys.length,7)
-  assert.equal(v.switches,6)
+  a.advance(60000)
+  v=await a.view()
+  assert.equal(a.buys.length,11)
+  assert.equal(v.switches,10)
   assert.equal(v.state,'waiting')
 })
 test('manual stop has a 10s buffer and refunds only after it expires',async t=>{
