@@ -429,12 +429,27 @@ export function openStore(path,key,make=adapter) {
       }
     }
     check(cands.length,'手机号库存不足或超过采购上限')
+    // 同一国家内按价格从低到高逐档升级（报价都 ≤ 采购上限）；到顶后再失败则换下一个国家，从该国家最便宜档重新开始
     const countries=[...new Set(cands.map(c=>c.localCountry))].sort()
-    const want=countries[attempt%countries.length]
-    let pool=cands.filter(c=>c.localCountry===want)
-    if(!pool.length)pool=cands
-    pool.sort((a,b)=>a.cost-b.cost||b.stock-a.stock||a.pid-b.pid)
-    const pick=pool[0]
+    const tiersByCountry=new Map()
+    for(const c of countries){
+      const pool=cands.filter(x=>x.localCountry===c).sort((a,b)=>a.cost-b.cost||b.stock-a.stock||a.pid-b.pid)
+      const tiers=[]
+      for(const item of pool){
+        const last=tiers[tiers.length-1]
+        if(!last||last.cost!==item.cost)tiers.push({cost:item.cost,items:[item]})
+        else last.items.push(item)
+      }
+      tiersByCountry.set(c,tiers)
+    }
+    let ci=0,ti=0
+    for(let s=0;s<attempt;s++){
+      const tiers=tiersByCountry.get(countries[ci])
+      if(ti+1<tiers.length)ti++
+      else{ci=(ci+1)%countries.length;ti=0}
+    }
+    const tier=tiersByCountry.get(countries[ci])[ti]
+    const pick=tier.items[0]
     const r=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:cfg.cap})
     const now=Date.now()
     const res=run('INSERT INTO phone_orders(job_id,account_id,pid,ref,phone,country,service,cost,cancel_at,state,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
