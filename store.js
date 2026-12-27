@@ -214,7 +214,7 @@ export function openStore(path,key,make=adapter) {
         const phoneService=typeof b.phone_service==='string'?b.phone_service.trim().slice(0,24):''
         const phoneCap=typeof b.phone_cap==='string'||typeof b.phone_cap==='number'?String(b.phone_cap||'').trim().slice(0,20):''
         const phoneWait=Math.max(10,Math.min(600,Math.round(Number(b.phone_wait)||60)))
-        const phoneMax=Math.max(1,Math.min(5,Math.round(Number(b.phone_max)||5)))
+        const phoneMax=Math.max(1,Math.min(200,Math.round(Number(b.phone_max)||5)))
         run('UPDATE settings SET brand=?,contact=?,fx=?,auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?,phone_verify=?,phone_service=?,phone_cap=?,phone_wait=?,phone_max=?',field(b.brand,16),b.contact.trim(),fx,proxy,proxyType,proxyEnabled,phoneVerify,phoneService,phoneCap,phoneWait,phoneMax)
         break
       }
@@ -412,7 +412,7 @@ export function openStore(path,key,make=adapter) {
     const r=one('SELECT phone_verify,phone_service,phone_cap,phone_wait,phone_max FROM settings WHERE id=1')||{}
     let cap=500000
     try{cap=dollars(String(r.phone_cap==null?'0.5':r.phone_cap).trim()||'0.5')}catch{cap=500000}
-    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(5,Number(r.phone_max)||5))}
+    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(200,Number(r.phone_max)||5))}
   }
   async function phoneBuy(jobId,accountId,cfg,attempt){
     check(cfg.service,'未配置手机验证服务代码')

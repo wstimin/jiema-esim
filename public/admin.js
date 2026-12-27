@@ -121,7 +121,7 @@ function settings(){
     ${field('phone_service','服务代码','例如 dr（灰熊 OpenAI 项目代码）',d.phone_service||'')}
     ${field('phone_cap','采购上限（美元）','例如 0.5',d.phone_cap||'')}
     ${field('phone_wait','单号等待秒数','60',d.phone_wait??60,'type="number" min="10" max="600"')}
-    ${field('phone_max','最多购买号码数（上限 5）','5',Math.min(d.phone_max||5,5),'type="number" min="1" max="5"')}
+    ${field('phone_max','最多购买号码数','5',d.phone_max||5,'type="number" min="1" max="200"')}
     </div>
     <p>仅用于 GPT 自主接码的手机号验证；同一国家内接不到码会按价格从低到高升档（不超过采购上限），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>
     <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存设置')}</form>`)
