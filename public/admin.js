@@ -1,6 +1,7 @@
 import {$,api,esc as e,icon,icons,copy,notify,money,time,labels} from './common.js'
 import {pageBar,localPages} from './pager.js'
 import {workbench} from './projects.js'
+import {countryHtml,countryName,countrySearch} from './countries.js'
 icons()
 const pages={
  home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','前台项目'],library:['Layers3','上游项目库'],countries:['Globe2','国家管理'],
@@ -66,7 +67,7 @@ function home(){
 function finance(){
   return `<form id="range" class="tools period"><input aria-label="开始日期" type="date" required name="from" value="${d.from}">至<input aria-label="结束日期" type="date" required name="to" value="${d.to}"><button class="primary">查询</button>${btn('week',7,'近 7 天')}${btn('week',30,'近 30 天')}${btn('csv',0,'导出日报 CSV')}</form>`+
     metrics(d.summary)+panel('ChartColumn','每日利润',daily(d.summary)+'<p>收码成功才记账。利润 = 按次数分摊的整卡售价 − 实际采购成本 − 已录入支出。旧版历史按取号日估算。</p>')+
-    panel('Layers3','项目与地区汇总',table('供应商|项目|地区|次数|收入|成本|毛利',d.breakdown.map(r=>[e(r.provider),e(r.project),e(r.region),r.count,money(r.sales),money(r.spend),money(r.sales-r.spend)])))+
+    panel('Layers3','项目与地区汇总',table('供应商|项目|地区|次数|收入|成本|毛利',d.breakdown.map(r=>[e(r.provider),e(r.project),countryHtml(r.region),r.count,money(r.sales),money(r.spend),money(r.sales-r.spend)])))+
     panel('Wallet','其他支出',`<form id="expense" class="tools period"><input type="date" required name="day" value="${d.today}" aria-label="日期"><input type="number" step=".01" min=".01" name="amount" required placeholder="支出金额（元）"><input required name="note" maxlength="80" placeholder="用途，如发卡手续费"><button class="outline">记录支出</button></form>`+
       table('日期|支出|用途',d.expenses.map(x=>[x.day,money(x.amount),e(x.note)])))
 }
@@ -124,10 +125,10 @@ function sources(){
 function directoryPage(){
   const kind=unitKind(),list=units.filter(u=>u.kind===kind)
   return block(toolbar('国家名称或代码',btn('syncAll',0,'同步全部目录'))+
-    directoryList(list,r=>[r.name,r.alias,r.code,...r.links.map(x=>sourceName(x.pid))].join(' '),
+    directoryList(list,r=>[r.name,countrySearch(r.name),r.alias,r.code,...r.links.map(x=>sourceName(x.pid))].join(' '),
       '国家 / 地区'+'|关联供应商|在用通道|状态|操作',r=>{
         const ids=[...new Set(r.links.map(x=>x.pid))]
-        return ['<strong>'+e(r.name)+'</strong><small>'+e(r.code)+'</small>',e(ids.slice(0,2).map(sourceName).join('、')||'未关联')+(ids.length>2?' 等 '+ids.length+' 家':''),
+        return ['<strong>'+countryHtml(r.name)+'</strong><small>'+e(r.code)+'</small>',e(ids.slice(0,2).map(sourceName).join('、')||'未关联')+(ids.length>2?' 等 '+ids.length+' 家':''),
           ids.filter(id=>d.sources.find(s=>s.id===id)?.enabled).length,status(r.enabled),
           btn('unit',r.id,'管理')]
       },'请先在供应商管理中添加通道并同步目录'))
@@ -146,7 +147,7 @@ function cards(){
 function orders(){
   return block(toolbar('尾号、上游单号、项目或供应商','',labels)+
     table('订单 / 尾号|项目 / 地区|实际供应商|状态|时间|操作',d.ledger.map(r=>[
-      '#'+r.id+'<small>…'+e(r.tail)+'</small>',e(r.project)+'<small>'+e(r.region)+'</small>',e(r.provider),tag(r.state),time(r.finished||r.started),btn('order',r.id,'详情')]))+pagination(d.orderCount))
+      '#'+r.id+'<small>…'+e(r.tail)+'</small>',e(r.project)+'<small>'+countryHtml(r.region)+'</small>',e(r.provider),tag(r.state),time(r.finished||r.started),btn('order',r.id,'详情')]))+pagination(d.orderCount))
 }
 function openSheet(title,body){
   $('#sheetTitle').textContent=title
@@ -179,7 +180,7 @@ function openSheet(title,body){
   sheet.scrollTop=0
   $('#x').focus()
 }
-const details=rows=>'<dl>'+rows.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+e(v??'—')+'</dd></div>').join('')+'</dl>'
+const details=rows=>'<dl>'+rows.map(([k,v,format=e])=>'<div><dt>'+k+'</dt><dd>'+format(v??'—')+'</dd></div>').join('')+'</dl>'
 function supplier(id){
   const p=d.sources.find(x=>x.id===+id)
   openSheet(p?'管理供应商':'添加供应商',`<form id="source" data-id="${p?.id||''}">
@@ -204,18 +205,18 @@ function supplier(id){
 }
 function unitDetails(id){
   const u=getUnit(id)
-  openSheet('国家或地区',`<form id="rename" data-id="${id}">${field('name','前台显示名称','',u.name,'maxlength="100"')}
+  openSheet('国家或地区',`<form id="rename" data-id="${id}">${field('name','前台显示名称','',countryName(u.name),'maxlength="100"')}
     <div class="tools">${submit('保存名称')}${btn('unitToggle',id,u.enabled?'停用':'启用')}</div></form>
     <h3>上游关联</h3><p>名称相同的条目自动合并。不同名称可手动改绑，修改会影响后续新订单。</p>
-    ${table('供应商|上游名称 / 代码|操作',u.links.map((x,i)=>[e(sourceName(x.pid)),e(x.name)+'<small>'+e(x.local)+'</small>',btn('move',id+'-'+i,'改绑')]))}`)
+    ${table('供应商|上游名称 / 代码|操作',u.links.map((x,i)=>[e(sourceName(x.pid)),countryHtml(x.name)+'<small>'+e(x.local)+'</small>',btn('move',id+'-'+i,'改绑')]))}`)
 }
 function moveLink(id){
   const [unit,pos]=id.split('-'),u=getUnit(unit),x=u.links[pos]
-  openSheet('改绑上游条目',details([['供应商',sourceName(x.pid)],['上游代码',x.local],['原关联',u.name]])+
+  openSheet('改绑上游条目',details([['供应商',sourceName(x.pid)],['上游代码',x.local],['原关联',u.name,countryHtml]])+
     `<form id="move" data-id="${id}"><label>搜索目标名称<input type="search" id="findTarget"></label>
     ${select('target','目标条目','')}<p>仅将该供应商的这个代码移至目标条目。请确认两个条目的含义一致，原条目的专用卡不会自动增加新项目。</p>${submit('确认改绑')}</form>`)
   const search=$('#findTarget')
-  search.oninput=()=>$('#move select').innerHTML='<option value="">请选择目标</option>'+units.filter(v=>v.kind===u.kind&&v.id!==u.id&&matches(v,search.value)).map(v=>option(v.id,v.name+' · '+v.code)).join('')
+  search.oninput=()=>$('#move select').innerHTML='<option value="">请选择目标</option>'+units.filter(v=>v.kind===u.kind&&v.id!==u.id&&matches(v,search.value)).map(v=>option(v.id,countryName(v.name)+' · '+v.code)).join('')
   search.oninput()
 }
 async function quotes(id,raw=false){
@@ -234,26 +235,27 @@ async function quotes(id,raw=false){
   }else rows=await post('quotes',{service:u.code,force:true})
   if(!target.isConnected)return
   query.oninput=()=>{
-    target.innerHTML=table('国家 / 地区|供应商|采购价|库存',rows.filter(x=>(x.country+x.provider).toLowerCase().includes(query.value.trim().toLowerCase())).map(x=>[e(x.country),e(x.provider),usd(x.cost)+'<small>'+money(x.cost*d.fx/10000)+'</small>',x.stock]))
+    target.innerHTML=table('国家 / 地区|供应商|采购价|库存',rows.filter(x=>(x.country+' '+countrySearch(x.country)+' '+x.provider).toLowerCase().includes(query.value.trim().toLowerCase())).map(x=>[countryHtml(x.country),e(x.provider),usd(x.cost)+'<small>'+money(x.cost*d.fx/10000)+'</small>',x.stock]))
     localPages(target,'tbody tr',{small:true,reset:true})
   }
   query.oninput()
 }
 
 
-const matches=(x,q)=>(x.name+' '+x.alias+' '+x.code).toLowerCase().includes(q.trim().toLowerCase())
+const matches=(x,q)=>(x.name+' '+x.alias+' '+x.code+(x.kind==='countries'?' '+countrySearch(x.name):'')).toLowerCase().includes(q.trim().toLowerCase())
 function picker(kind,label){
   return `<div class="pick" data-kind="${kind}">
     <label>${label}<input type="search" autocomplete="off" placeholder="搜索并勾选${label}" id="${kind}Query"></label>
     <div class="chips"></div><div class="options" hidden></div></div>`
 }
 function initPicker(node,initial=[]){
+  const label=node.dataset.kind==='countries'?countryHtml:e
   const items=units.filter(x=>(x.enabled||initial.includes(x.code))&&x.kind===node.dataset.kind)
   const input=node.querySelector('input'),options=node.querySelector('.options'),chips=node.querySelector('.chips')
   const picked=new Set(initial)
   function render(reset=false){
-    chips.innerHTML=items.filter(x=>picked.has(x.code)).map(x=>`<button type="button" data-remove="${e(x.code)}">${e(x.name)} ×</button>`).join('')
-    options.innerHTML=items.filter(x=>matches(x,input.value)).map(x=>`<label><input type="checkbox" data-val="${e(x.code)}" ${picked.has(x.code)?'checked':''}>${e(x.name)} <small>${e(x.code)}</small></label>`).join('')||'<p>没有匹配条目，请先同步目录</p>'
+    chips.innerHTML=items.filter(x=>picked.has(x.code)).map(x=>`<button type="button" data-remove="${e(x.code)}">${label(x.name)} ×</button>`).join('')
+    options.innerHTML=items.filter(x=>matches(x,input.value)).map(x=>`<label><input type="checkbox" data-val="${e(x.code)}" ${picked.has(x.code)?'checked':''}>${label(x.name)} <small>${e(x.code)}</small></label>`).join('')||'<p>没有匹配条目，请先同步目录</p>'
     localPages(options,':scope > label',{small:true,reset})
   }
   input.onfocus=()=>{options.hidden=false;render()}
@@ -318,7 +320,7 @@ function issue(id){
   const list=d.goods.filter(g=>g.enabled&&(g.plan||d.sources.some(p=>p.enabled&&p.id===g.pid)))
   if(!list.length)return openSheet('按卡种发卡','<p>暂无可发卡的卡种，请先生成 CDK。</p>'+mainButton('create','生成 CDK'))
   openSheet('按卡种发卡',`<form id="issue">
-    ${select('id','卡种',list.map(g=>option(g.id,g.name+' · '+g.region+' / '+money(g.price))).join(''))}
+    ${select('id','卡种',list.map(g=>option(g.id,g.name+' · '+countryName(g.region)+' / '+money(g.price))).join(''))}
     <div class="fields">${field('count','生成张数','',1,'type="number" min="1" max="100"')}
     ${field('sale','本批每张售价（元）','','','type="number" min=".01" step=".01"')}</div>
     <p id="unit"></p>${submit('生成 CDK')}</form>`)
@@ -333,7 +335,7 @@ function product(id){
   const g=d.goods.find(x=>x.id===+id),p=g.plan
   const names=k=>p[k].map(code=>units.find(u=>u.kind===k&&(g.pid?u.links.some(x=>x.pid===g.pid&&x.local===code):u.code===code))?.name||code).join('、')||'全部'
   openSheet(g.name,details([['类型',scopeLabel(g)],['每卡次数',p?.uses||1],['每张售价',money(g.price)],['单次上限',ceiling(g)],
-    ['有效期',validity(p)],['项目',p?names('services'):g.service],['国家',p?names('countries'):g.region],['手选国家',p?.manual?'允许':'关闭']])+
+    ['有效期',validity(p)],['项目',p?names('services'):g.service],['国家',p?names('countries'):g.region,v=>v.split('、').map(countryHtml).join('、')],['手选国家',p?.manual?'允许':'关闭']])+
     '<p>下架后不可继续发卡，已发的卡仍可使用。</p><div class="tools">'+btn('goods',id,g.enabled?'下架':'上架')+
     (p?btn('manual',id,p.manual?'关闭手选':'开启手选'):btn('sync',id,'同步库存'))+(g.enabled?btn('issue',id,'继续发卡'):'')+'</div>')
 }
@@ -346,7 +348,7 @@ function cardDetail(id){
 }
 function orderDetail(id){
   const r=d.ledger.find(x=>x.id===+id)
-  openSheet('订单 #'+id,details([['CDK 尾号',r.tail],['状态',labels[r.state]],['项目',r.project],['地区',r.region],['供应商',r.provider],
+  openSheet('订单 #'+id,details([['CDK 尾号',r.tail],['状态',labels[r.state]],['项目',r.project],['地区',r.region,countryHtml],['供应商',r.provider],
     ['上游单号',r.ref],['开始时间',time(r.started)],['结束时间',time(r.finished)],['上游报价',r.cost==null?null:usd(r.cost)],['汇率',r.fx],
     ['核销收入',r.revenue==null?null:money(r.revenue)],['采购成本',r.spend==null?null:money(r.spend)],['备注',r.note]])+
     btn('lookup',id,'查看关联卡片'))

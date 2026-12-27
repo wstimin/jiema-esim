@@ -1,5 +1,6 @@
 import {$,icon,icons,api,esc,copy,money,labels,notify,time} from './common.js'
 import {localPages} from './pager.js'
+import {countryHtml,countrySearch} from './countries.js'
 icons()
 let bulk=false,items=[],busy=false,site,selected=0
 const pending=new Set()
@@ -71,17 +72,17 @@ function renderMessages(){
     const line=(k,title)=>`<div class="row value"><span>${title}</span><b>${esc(r[k])}</b><button class="link" data-copy="${i}" data-k="${k}" aria-label="复制${title}">${icon('Copy')}</button></div>`
     let info=r.error||({fresh:'请确认项目后领取号码。',review:'正在核对上游退款，冻结 1 次。请保留兑换码并联系商家。',expired:'号码有效期已结束。',buying:'正在分配号码…',refunded:'上游已确认退款，冻结次数已释放。',waiting:'正在核对上游最终状态，暂时冻结 1 次。',closed:'订单已取消。'})[r.state]||''
     if(!r.error&&!r.locked&&!r.canUse&&r.name)info=r.used>=r.total?'次数已用完。':r.until&&r.until<=r.serverTime?'卡片已过期。':'当前通道暂停服务。'
-    const body=r.phone?`<p>${esc(r.region)}</p>${line('phone','号码')}${r.sms?line('sms','短信'):'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
+    const body=r.phone?`<p>${countryHtml(r.region)}</p>${line('phone','号码')}${r.sms?line('sms','短信'):'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
       <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<button class="link cancel" data-cancel="'+i+'">取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
     return `<article class="${r.sms?'success':''}">${head}${body}${items.length>1?'<button class="link" data-select="'+i+'">查看此卡</button>':''}</article>`
   }).join('')||empty
   clocks()
 }
 function history(r){
-  modal('使用记录 · '+r.tail,'<p>最近 20 笔订单，历史记录不展示短信内容。</p>'+r.history.map(h=>`<article><div class="row"><strong>${esc(h.project)} · ${esc(h.region)}</strong><small>${esc(labels[h.state])}</small></div><small>#${h.id} · ${time(h.started)}</small></article>`).join('')||'暂无记录')
+  modal('使用记录 · '+r.tail,'<p>最近 20 笔订单，历史记录不展示短信内容。</p>'+r.history.map(h=>`<article><div class="row"><strong>${esc(h.project)} · ${countryHtml(h.region)}</strong><small>${esc(labels[h.state])}</small></div><small>#${h.id} · ${time(h.started)}</small></article>`).join('')||'暂无记录')
 }
-function filter(list,term){
-  return (list||[]).filter(x=>(x.name+' '+x.alias+' '+x.code).toLowerCase().includes(term.toLowerCase().trim()))
+function filter(list,term,extra=()=>''){
+  return (list||[]).filter(x=>(x.name+' '+x.alias+' '+x.code+' '+extra(x.name)).toLowerCase().includes(term.toLowerCase().trim()))
 }
 function logo(name){
   const n=Array.from(name).reduce((a,c)=>a+c.codePointAt(0),0)
@@ -95,7 +96,7 @@ function chooseProjects(r,reset=false){
 }
 function chooseCountries(r,reset=false){
   if(!$('#countryList'))return
-  $('#countryList').innerHTML=`<button data-region="" aria-pressed="${!r.country}">${icon('Globe2',16)} 自动分配</button>`+filter(r.countries,$('#regionSearch').value).map(c=>`<button data-region="${esc(c.code)}" aria-pressed="${r.country===c.code}">${esc(c.name)} <small>库存 ${c.stock}</small></button>`).join('')
+  $('#countryList').innerHTML=`<button data-region="" aria-pressed="${!r.country}">${icon('Globe2',16)} 自动分配</button>`+filter(r.countries,$('#regionSearch').value,countrySearch).map(c=>`<button data-region="${esc(c.code)}" aria-pressed="${r.country===c.code}">${countryHtml(c.name)} <small>库存 ${c.stock}</small></button>`).join('')
   localPages($('#countryList'),'[data-region]:not([data-region=""])',{small:true,reset,remember:r.countryPage??={size:10,number:1}})
 }
 const eligible=r=>r.canUse&&!pending.has(r)&&(!r.custom||serviceOf(r))&&!r.error
@@ -117,8 +118,8 @@ function wallet(){
       <input id="serviceSearch" type="search" placeholder="搜索项目名称或分类" aria-label="搜索项目"><div id="services"></div>
       ${r.warning?'<p>'+esc(r.warning)+'</p>':''}
       ${r.manual&&r.service?' <strong>选择国家或地区</strong><input id="regionSearch" type="search" aria-label="搜索国家" placeholder="搜索国家或地区"><div id="countryList"></div>':''}
-      <div class="selection">${esc(serviceOf(r)?.name||'待选项目')} · ${esc(region)} · 成功后扣 1 次</div>`:
-      `<p>固定项目 · ${esc(r.region)}，成功后扣 1 次</p>`)+
+      <div class="selection">${esc(serviceOf(r)?.name||'待选项目')} · ${countryHtml(region)} · 成功后扣 1 次</div>`:
+      `<p>固定项目 · ${countryHtml(r.region)}，成功后扣 1 次</p>`)+
       `<button id="take" class="primary wide" ${eligible(r)?'':'disabled'}>${icon('Smartphone')}${pending.has(r)?'正在处理…':'获取手机号码'}</button>`:
       '<p>'+(r.locked?'冻结期间无法重复领取，请查看短信接收区。':r.used===r.total?'此卡已用完。':r.until&&r.until<=r.serverTime?'此卡已过期。':'通道已暂停。')+'</p>')+batchButton
   if(!r.canUse||!r.custom)return
@@ -233,6 +234,6 @@ const contact=()=>'<p>'+esc(site?.contact||'请联系提供兑换码的商家，
 $('#help').onclick=()=>modal('联系商家',contact())
 $('#price').onclick=async()=>{
   try{await load()}catch{notify('价格更新失败')}
-  modal('服务价格',(site?.products.map(g=>'<article><div class="row"><strong>'+esc(g.name)+' · '+esc(g.region)+'</strong><b>'+money(g.price)+'</b></div><p>'+(g.synced?'参考库存 '+g.stock+' · '+time(g.synced):'库存以领取时为准')+'</p></article>').join('')||'<p>暂时没有上架的服务。</p>')+contact())
+  modal('服务价格',(site?.products.map(g=>'<article><div class="row"><strong>'+esc(g.name)+' · '+countryHtml(g.region)+'</strong><b>'+money(g.price)+'</b></div><p>'+(g.synced?'参考库存 '+g.stock+' · '+time(g.synced):'库存以领取时为准')+'</p></article>').join('')||'<p>暂时没有上架的服务。</p>')+contact())
 }
 $('#faq').onclick=()=>modal('常见问题','<h3>兑换码可以重复使用吗？</h3><p>次数卡可在有效期内多次使用，同一张卡同时只能有一笔进行中的订单。验证后选择项目，批量模式可逐张选择后统一领取。</p><h3>号码能用多久？</h3><p>这是临时号码，请以接收区的倒计时为准。到期后不能继续查收。</p><h3>一直收不到怎么办？</h3><p>取号时冻结 1 次。达到供应商规定的时间后可手动退号。成功收码扣 1 次，确认退款后解冻，超时未确认请联系商家。</p>'+contact())
