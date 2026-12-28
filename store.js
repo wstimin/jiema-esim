@@ -78,7 +78,7 @@ export function openStore(path,key,make=adapter) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max FROM settings')
+  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -104,6 +104,7 @@ export function openStore(path,key,make=adapter) {
   add('settings','phone_cap TEXT')
   add('settings','phone_wait INTEGER DEFAULT 60')
   add('settings','phone_max INTEGER DEFAULT 5')
+  add('settings','buy_url TEXT')
   add('auto_accounts','password TEXT')
   add('auto_accounts','secret TEXT')
   add('auto_accounts','tokens TEXT')
@@ -147,8 +148,8 @@ export function openStore(path,key,make=adapter) {
   const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
-    const {brand,contact}=settings()
-    return {brand,contact,products,defaultLogin:slug()==='admin'}
+    const {brand,contact,buy_url}=settings()
+    return {brand,contact,buyUrl:buy_url||'',products,defaultLogin:slug()==='admin'}
   }
   const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
   function admin(action,b,nested=false) {
@@ -199,23 +200,40 @@ export function openStore(path,key,make=adapter) {
         return {slug:path}
       }
       case 'settings':{
-        const fx=decimal(b.fx,10000)
-        check(fx>0 && typeof b.contact==='string' && b.contact.length<=160,'请检查汇率或购买说明')
-        const proxy=typeof b.auto_proxy==='string'?b.auto_proxy.trim():''
-        check(proxy.length<=500,'代理地址过长')
-        if(proxy){
-          let u
-          try{u=new URL(proxy)}catch{throw new Problem('代理地址格式有误，示例 http://user:pass@ip:port 或 socks5://user:pass@ip:port')}
-          check(['http:','https:','socks5:','socks5h:','socks:'].includes(u.protocol),'代理地址仅支持 http 或 socks5')
+        const section=String(b.section||'all')
+        check(['all','basic','proxy','phone'].includes(section),'设置分类无效')
+        if(section==='all'||section==='basic'){
+          const fx=decimal(b.fx,10000)
+          check(fx>0 && typeof b.contact==='string' && b.contact.length<=160,'请检查汇率或购买说明')
+          const buyUrl=typeof b.buy_url==='string'?b.buy_url.trim():''
+          check(buyUrl.length<=500,'购买链接过长')
+          if(buyUrl){
+            let u
+            try{u=new URL(buyUrl)}catch{throw new Problem('购买链接格式有误，示例 https://example.com/buy')}
+            check(['http:','https:'].includes(u.protocol),'购买链接仅支持 http 或 https')
+          }
+          run('UPDATE settings SET brand=?,contact=?,fx=?,buy_url=?',field(b.brand,16),b.contact.trim(),fx,buyUrl)
         }
-        const proxyType=['dynamic','static'].includes(b.auto_proxy_type)?b.auto_proxy_type:'dynamic'
-        const proxyEnabled=b.auto_proxy_enabled?1:0
-        const phoneVerify=b.phone_verify?1:0
-        const phoneService=typeof b.phone_service==='string'?b.phone_service.trim().slice(0,24):''
-        const phoneCap=typeof b.phone_cap==='string'||typeof b.phone_cap==='number'?String(b.phone_cap||'').trim().slice(0,20):''
-        const phoneWait=Math.max(10,Math.min(600,Math.round(Number(b.phone_wait)||60)))
-        const phoneMax=Math.max(1,Math.min(200,Math.round(Number(b.phone_max)||5)))
-        run('UPDATE settings SET brand=?,contact=?,fx=?,auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?,phone_verify=?,phone_service=?,phone_cap=?,phone_wait=?,phone_max=?',field(b.brand,16),b.contact.trim(),fx,proxy,proxyType,proxyEnabled,phoneVerify,phoneService,phoneCap,phoneWait,phoneMax)
+        if(section==='all'||section==='proxy'){
+          const proxy=typeof b.auto_proxy==='string'?b.auto_proxy.trim():''
+          check(proxy.length<=500,'代理地址过长')
+          if(proxy){
+            let u
+            try{u=new URL(proxy)}catch{throw new Problem('代理地址格式有误，示例 http://user:pass@ip:port 或 socks5://user:pass@ip:port')}
+            check(['http:','https:','socks5:','socks5h:','socks:'].includes(u.protocol),'代理地址仅支持 http 或 socks5')
+          }
+          const proxyType=['dynamic','static'].includes(b.auto_proxy_type)?b.auto_proxy_type:'dynamic'
+          const proxyEnabled=b.auto_proxy_enabled?1:0
+          run('UPDATE settings SET auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?',proxy,proxyType,proxyEnabled)
+        }
+        if(section==='all'||section==='phone'){
+          const phoneVerify=b.phone_verify?1:0
+          const phoneService=typeof b.phone_service==='string'?b.phone_service.trim().slice(0,24):''
+          const phoneCap=typeof b.phone_cap==='string'||typeof b.phone_cap==='number'?String(b.phone_cap||'').trim().slice(0,20):''
+          const phoneWait=Math.max(10,Math.min(600,Math.round(Number(b.phone_wait)||60)))
+          const phoneMax=Math.max(1,Math.min(200,Math.round(Number(b.phone_max)||5)))
+          run('UPDATE settings SET phone_verify=?,phone_service=?,phone_cap=?,phone_wait=?,phone_max=?',phoneVerify,phoneService,phoneCap,phoneWait,phoneMax)
+        }
         break
       }
       case 'phones':{

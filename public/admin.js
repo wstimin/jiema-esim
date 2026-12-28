@@ -106,25 +106,24 @@ function phones(){
 }
 function settings(){
   return `<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
-    <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
+    <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings-basic"><input type="hidden" name="section" value="basic"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
+    <label>购买 CDK 链接（留空则前台不显示购买按钮）<input name="buy_url" maxlength="500" placeholder="https://example.com/buy" value="${e(d.buy_url||'')}"></label>
     <label class="full">公开的联系与购买说明<textarea rows="4" name="contact" maxlength="160" placeholder="填写购买方式、客服联系方式和售后规则">${e(d.contact)}</textarea></label></div>
-    <h3>自助接码代理 IP</h3>
-    <div class="fields">
+    <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存站点信息')}</form>`)
+    +panel('Globe','自助接码代理 IP',`<form id="settings-proxy"><input type="hidden" name="section" value="proxy"><div class="fields">
     <label class="tick"><input type="checkbox" name="auto_proxy_enabled" ${d.auto_proxy_enabled?'checked':''}>开启代理（关闭则直连）</label>
     ${select('auto_proxy_type','IP 类型',`<option value="dynamic"${d.auto_proxy_type!=='static'?' selected':''}>动态 IP</option><option value="static"${d.auto_proxy_type==='static'?' selected':''}>静态 IP</option>`)}
     ${field('auto_proxy','代理地址（支持 http:// 或 socks5://）','http://user:pass@ip:port 或 socks5://user:pass@ip:port',d.auto_proxy||'')}
     </div>
-    <p>仅用于自助接码读取验证码时走代理，不影响供应商取号通道。支持 cliproxy 动态或静态 IP。</p>
-    <h3>GPT 手机号验证</h3>
-    <div class="fields">
+    <p>仅用于自助接码读取验证码时走代理，不影响供应商取号通道。支持 cliproxy 动态或静态 IP。</p>${submit('保存代理设置')}</form>`)
+    +panel('Smartphone','GPT 手机号验证',`<form id="settings-phone"><input type="hidden" name="section" value="phone"><div class="fields">
     <label class="tick"><input type="checkbox" name="phone_verify" ${d.phone_verify?'checked':''}>开启手机号验证自动接码</label>
     ${field('phone_service','服务代码','例如 dr（灰熊 OpenAI 项目代码）',d.phone_service||'')}
     ${field('phone_cap','采购上限（美元）','例如 0.5',d.phone_cap||'')}
     ${field('phone_wait','单号等待秒数','60',d.phone_wait??60,'type="number" min="10" max="600"')}
     ${field('phone_max','最多购买号码数','5',d.phone_max||5,'type="number" min="1" max="200"')}
     </div>
-    <p>仅用于 GPT 自主接码的手机号验证；同一国家内接不到码会按价格从低到高升档（不超过采购上限），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>
-    <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存设置')}</form>`)
+    <p>仅用于 GPT 自主接码的手机号验证；同一国家内接不到码会按价格从低到高升档（不超过采购上限），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
 }
 
 
@@ -479,6 +478,7 @@ document.onsubmit=ev=>{
     else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1,pid:b.pid||''})
     else{
       let action=id
+      if(id.startsWith('settings-'))action='settings'
       if(id==='source'&&f.dataset.id)Object.assign(b,{id:f.dataset.id,kind:f.elements.kind.value})
       if(id==='plan'||id==='createCards')Object.assign(b,f.selection())
       if(id==='rename'||id==='move'){
