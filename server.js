@@ -65,7 +65,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/catalog')return json(store.catalog())
       if(!url.startsWith('/api/')){
         if(url==='/admin.html')return json({},404)
-        const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url
+        const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url==='/tools'?'/tools.html':url
         if(!assets.has(file))return json({},404)
         res.writeHead(200,{'Content-Type':types[extname(file)]+';charset=utf-8'})
         return res.end(assets.get(file))
@@ -79,6 +79,14 @@ export function createApp(store,adminKey,secure=true,options={}) {
       }
       const autoJobMatch=url.match(/^\/api\/auto\/job\/(\d+)$/)
       if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
+      if(url==='/api/tools/export'){
+        const q=new URL(req.url,'http://x').searchParams
+        const csv=await store.toolsExport(Number(q.get('job_id')),q.get('token'))
+        res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.csv"'})
+        return res.end(csv)
+      }
+      const toolsJobMatch=url.match(/^\/api\/tools\/job\/(\d+)$/)
+      if(toolsJobMatch)return json(store.toolsJob(Number(toolsJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
       if(url==='/api/auto/list'){
         const params=new URL(req.url,'http://x').searchParams
         return json(store.autoList(params.get('code')))
@@ -117,6 +125,8 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/auto/submit')return json(await store.autoSubmit(b))
       if(url==='/api/auto/cancel')return json(await store.autoCancel(b))
       if(url==='/api/auto/confirm')return json(await store.autoConfirm(b))
+      if(url==='/api/tools/validate')return json(await store.toolsValidate(b))
+      if(url==='/api/tools/submit')return json(await store.toolsSubmit(b))
       if(!session||!(sessions.get(sessionHash(session))>Date.now()))return json({error:'请登录管理后台'},401)
       if(url==='/api/logout'){sessions.delete(sessionHash(session));return json({ok:true})}
       if(!url.startsWith('/api/admin/'))return json({},404)

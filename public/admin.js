@@ -5,7 +5,7 @@ import {countryHtml,countryName,countrySearch} from './countries.js'
 icons()
 const pages={
  home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','前台项目'],library:['Layers3','上游项目库'],countries:['Globe2','国家管理'],
- cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],auto:['Zap','自动接码任务'],
+ cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],auto:['Zap','自动接码任务'],tools:['ShieldCheck','账号工具'],
  phone:['Smartphone','手机验证记录'],settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
 let d,page,range={},units=[],seq=0,workspace,phoneRows=[]
 const selectedCards=new Set()
@@ -191,6 +191,35 @@ function cards(){
     '<button type="button" class="outline danger" data-action="batchDelete">批量删除</button>'+
     '<button type="button" class="outline danger" data-action="batchVoid">批量作废</button>')+
     block(toolbar('尾号、卡种或备注',btn('templates',0,'按卡种发卡')+mainButton('create','生成 CDK'),CARD_STATES)+cardsTable(d.cards)+pagination(d.cardCount))
+}
+function toolsAdmin(){
+  const cards=d.toolsCards||[],jobs=d.toolsJobs||[]
+  const stateTag=c=>c.state==='active'?'<span class="tag done">有效</span>':'<span class="tag closed">已作废</span>'
+  const price=((d.tools_price||0)/100).toFixed(2)
+  return panel('ShieldCheck','账号工具板块',`<form id="toolsSettings"><div class="fields">
+    <label class="tick"><input type="checkbox" name="enabled" ${d.tools_enabled?'checked':''}>启用前台「账号工具」入口</label>
+    <label class="tick"><input type="checkbox" name="cdk" ${d.tools_cdk?'checked':''}>启用 CDK 收费（关闭后免费用）</label>
+    ${field('price','默认售价（元 / 张）','例如 9.9',price,'type="number" step="0.01" min="0"')}
+    </div>
+    <p>关闭入口后前台导航隐藏，直接访问 /tools 也会提示未开放。开启 CDK 收费后，用户必须输入本板块专用 CDK 才能提交，每成功处理 1 个账号扣 1 次，失败不扣次。</p>
+    ${submit('保存账号工具设置')}</form>`)
+    +panel('Ticket','生成账号工具 CDK',`<form id="toolsIssue"><div class="fields">
+    ${field('name','卡种名称','账号工具卡','账号工具卡','maxlength="40"')}
+    ${field('uses','每张次数','10',10,'type="number" min="1" max="10000"')}
+    ${field('price','整卡售价（元）','',price,'type="number" step="0.01" min="0"')}
+    ${field('count','生成数量','1',1,'type="number" min="1" max="100"')}
+    </div>
+    <p>生成的 CDK 以 TK- 开头，一行一张，仅显示一次，请及时导出并妥善保管。</p>
+    ${submit('生成 CDK')}</form>`)
+    +panel('ClipboardList','账号工具 CDK 记录',table('尾号|名称|已用 / 总次数|售价（元）|状态|创建时间|操作',cards.map(c=>[
+      '…'+e(c.tail),e(c.name||''),c.used+' / '+c.total,money(c.price||0),stateTag(c),time(c.created),
+      c.state==='active'?btn('toolsVoid',c.id,'作废'):'—'
+    ]),'暂无账号工具 CDK'))
+    +panel('ListOrdered','账号工具任务',table('任务|操作|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间',jobs.map(j=>[
+      '#'+j.id,j.kind==='email'?'换绑邮箱':'开启 2FA',e(j.cdk_tail||'—'),
+      tag(j.status==='done'?'done':j.status==='running'||j.status==='pending'?'waiting':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败'}[j.status]||j.status),
+      j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—'
+    ]),'暂无账号工具任务'))
 }
 function autoJobsPage(){
   const jobs=d.autoJobs||[]
@@ -475,7 +504,7 @@ async function refresh(){
   $('#heading').textContent=pages[page][1]
   $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
   $('#view').dataset.page=page
-  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,auto:autoJobsPage,phone:phones,settings,updates})[page]()
+  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,auto:autoJobsPage,tools:toolsAdmin,phone:phones,settings,updates})[page]()
   const main=$('.mainPager')
   if(main){
     const total=Number(main.dataset.total),last=Math.max(1,Math.ceil(total/pager.size))
@@ -684,6 +713,12 @@ document.addEventListener('click',ev=>{
     if(action==='batchExtend'){
       if(!selectedCards.size)return notify('请先勾选要延期的 CDK')
       return batchExtendSheet()
+    }
+    if(action==='toolsVoid'){
+      if(!confirm('确定作废这张账号工具 CDK？作废后不可再使用。'))return
+      const r=await post('toolsVoid',{ids:[+id]})
+      notify('已作废 '+r.done+' 张')
+      return refresh()
     }
     if(action==='strategy'){await post('strategy',{strategy:id});notify('已应用于后续订单');return refresh()}
     if(action==='unitToggle')await post('unit',{action:'toggle',id})

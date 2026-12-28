@@ -6,6 +6,7 @@ import {market,planDetails,limitUSD,chinaDay} from './market.js'
 import {openProjects} from './projects.js'
 import {openDirectory} from './directory.js'
 import {openOrders} from './orders.js'
+import {enable2FA,changeEmail} from './tools.js'
 
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 const codeHash=s=>digest(s.toUpperCase().replace(/[-\s]/g,''))
@@ -45,7 +46,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url FROM settings')
+  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -80,6 +81,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('auto_accounts','phone_attempts INTEGER DEFAULT 0')
   add('auto_jobs','cdk_hash TEXT')
   add('auto_jobs','token TEXT')
+  add('settings','tools_enabled INTEGER DEFAULT 0')
+  add('settings','tools_cdk INTEGER DEFAULT 0')
+  add('settings','tools_price INTEGER DEFAULT 0')
+  db.exec("CREATE TABLE IF NOT EXISTS tools_cards(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,tail TEXT,name TEXT,total INTEGER DEFAULT 1,used INTEGER DEFAULT 0,price INTEGER DEFAULT 0,state TEXT DEFAULT 'active',note TEXT,created INTEGER,last INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS tools_jobs(id INTEGER PRIMARY KEY,hash TEXT,token TEXT,cdk_hash TEXT,cdk_tail TEXT,kind TEXT,status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);CREATE TABLE IF NOT EXISTS tools_accounts(id INTEGER PRIMARY KEY,job_id INTEGER,kind TEXT,email TEXT,password TEXT,secret TEXT,sms_url TEXT,new_email TEXT,new_sms_url TEXT,status TEXT DEFAULT 'pending',step TEXT,result TEXT,created INTEGER,finished INTEGER)")
   db.exec("UPDATE auto_jobs SET token=hash WHERE token IS NULL")
   db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
   add('phone_orders','order_id INTEGER')
@@ -120,8 +125,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
-    const {brand,contact,buy_url}=settings()
-    return {brand,contact,buyUrl:buy_url||'',products}
+    const {brand,contact,buy_url,tools_enabled,tools_cdk}=settings()
+    return {brand,contact,buyUrl:buy_url||'',tools:{enabled:!!tools_enabled,cdk:!!tools_cdk},products}
   }
   const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
   const cardUntilOf=(c,plan)=>{if(!plan||plan.validity==='forever')return null;const start=plan.validity==='issue'?c.created:c.firstAt;return start==null?null:start+(plan.days+Number(c.extraDays||0))*86400000}
@@ -169,7 +174,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           goods:all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
           ...orders.report(b,{args:['%'+q.slice(-6),'%'+q+'%',state,state],size,offset}),
           cardCount:list.length,
-          cards:list.slice(offset,offset+size)
+          cards:list.slice(offset,offset+size),
+          toolsCards:all('SELECT id,tail,name,total,used,price,state,created,last FROM tools_cards ORDER BY id DESC LIMIT 500'),
+          toolsJobs:all('SELECT id,cdk_tail,kind,status,total,success,fail,created,finished FROM tools_jobs ORDER BY id DESC LIMIT 100')
         }
       }
       case 'units':return catalogUnits()
@@ -426,6 +433,39 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const header=['尾号','卡种','模式','已用次数','总次数','状态','售价（元）','生成时间','首次取号','到期时间','备注']
         const lines=rows.map(c=>[c.tail,c.name,c.mode==='auto'?'自动':'手动',c.used,c.total,CARD_VIEW[c.view]||c.view,(c.price/100).toFixed(2),beijing(c.created),c.firstAt?beijing(c.firstAt):'',c.until?beijing(c.until):'永久',c.note||''].map(csvCell).join(','))
         return {count:rows.length,csv:'\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'}
+      }
+      case 'toolsSettings':{
+        const enabled=b.enabled?1:0,cdk=b.cdk?1:0
+        const price=Math.round(decimal(b.price,999999)*100)
+        check(price>=0,'请检查价格')
+        run('UPDATE settings SET tools_enabled=?,tools_cdk=?,tools_price=? WHERE id=1',enabled,cdk,price)
+        return {ok:true,enabled:!!enabled,cdk:!!cdk,price}
+      }
+      case 'toolsIssue':{
+        const name=field(b.name||'账号工具卡',40)
+        const count=Number(b.count)
+        check(Number.isInteger(count)&&count>=1&&count<=100,'每次可生成 1 至 100 张')
+        const uses=Number(b.uses)
+        check(Number.isInteger(uses)&&uses>=1&&uses<=10000,'次数请填写 1 到 10000 的整数')
+        const price=Math.round(decimal(b.price,999999)*100)
+        const codes=[]
+        db.exec('BEGIN IMMEDIATE')
+        try{
+          for(let i=0;i<count;i++){
+            const code='TK-'+randomBytes(15).toString('hex').toUpperCase().match(/.{6}/g).join('-')
+            run('INSERT INTO tools_cards(hash,tail,name,total,used,price,state,created,last) VALUES(?,?,?,?,0,?,?,?,0)',codeHash(code),code.slice(-6),name,uses,price,'active',Date.now())
+            codes.push(code)
+          }
+          db.exec('COMMIT')
+        }catch(e){db.exec('ROLLBACK');throw e}
+        return {codes}
+      }
+      case 'toolsVoid':{
+        const ids=Array.isArray(b.ids)?[...new Set(b.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]:[]
+        check(ids.length>0&&ids.length<=500,'请选择要作废的 CDK')
+        let done=0
+        for(const cid of ids)done+=Number(run("UPDATE tools_cards SET state='void' WHERE id=? AND state='active'",cid).changes||0)
+        return {ok:true,done}
       }
       case 'resolve':return orders.resolve(id,b)
       default:throw new Problem('接口不存在')
@@ -806,11 +846,137 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       : all('SELECT j.id,j.cdk_tail,j.status,j.total,j.success,j.fail,j.created,j.finished,c.tail FROM auto_jobs j LEFT JOIN cards c ON c.hash=j.cdk_hash ORDER BY j.id DESC LIMIT ?',limit)
     return {jobs}
   }
-  async function tick(){
+  // ---------- 账号工具（开启 2FA / 邮箱换绑） ----------
+  const TOOLS_CONCURRENCY=3
+  let toolsActive=0
+  const toolsCfg=()=>{
+    const r=one('SELECT tools_enabled,tools_cdk,tools_price FROM settings WHERE id=1')||{}
+    return {enabled:!!r.tools_enabled,cdk:!!r.tools_cdk,price:Number(r.tools_price||0)}
+  }
+  const toolsCardOf=code=>one('SELECT * FROM tools_cards WHERE hash=?',codeHash(String(code||'')))
+  function toolsInflight(hash){
+    return one(`SELECT count(*) n FROM tools_accounts a JOIN tools_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing')`,hash).n
+  }
+  async function toolsValidate(b){
+    check(toolsCfg().enabled,'账号工具暂未开放')
+    const card=toolsCardOf(field(b.code,80))
+    check(card&&card.state==='active','兑换码无效或已停用')
+    check(card.used<card.total,'次数已用完')
+    return {name:card.name,tail:card.tail,used:card.used,total:card.total,inflight:toolsInflight(card.hash),price:card.price}
+  }
+  function toolsUrl(v,n=2000){
+    const s=String(v||'').trim()
+    check(/^https?:\/\/\S+$/i.test(s)&&s.length<=n,'接码地址须为 http 或 https 链接')
+    return s
+  }
+  function toolsEmail(v,n=200){
+    const s=String(v||'').trim()
+    check(/^[^\s@]+@[^\s@]+$/.test(s)&&s.length<=n,'请填写有效的邮箱地址')
+    return s
+  }
+  async function toolsSubmit(b){
+    const cfg=toolsCfg()
+    check(cfg.enabled,'账号工具暂未开放')
+    const kind=b.kind==='email'?'email':b.kind==='2fa'?'2fa':''
+    check(kind,'请选择操作类型')
+    const raw=Array.isArray(b.accounts)?b.accounts.filter(a=>a&&typeof a==='object'):[]
+    check(raw.length>0&&raw.length<=200,'账号数量须在 1 至 200 之间')
+    const accounts=raw.map(a=>{
+      const email=toolsEmail(a.email)
+      const password=String(a.password||'').trim()
+      check(password&&password.length<=512,'请填写登录密码：'+email)
+      const secret=String(a.secret||'').trim().slice(0,512)
+      const sms_url=toolsUrl(a.sms_url)
+      const row={email,password,secret,sms_url,new_email:'',new_sms_url:''}
+      if(kind==='email'){
+        row.new_email=toolsEmail(a.new_email)
+        check(row.new_email.toLowerCase()!==email.toLowerCase(),'新邮箱不能与原邮箱相同')
+        row.new_sms_url=toolsUrl(a.new_sms_url)
+      }
+      return row
+    })
+    let card=null
+    if(cfg.cdk){
+      const code=field(b.code,80)
+      card=toolsCardOf(code)
+      check(card&&card.state==='active','兑换码无效或已停用')
+      const left=card.total-card.used-toolsInflight(card.hash)
+      check(left>=accounts.length,'剩余次数不足，当前剩余 '+Math.max(0,left)+' 次')
+    }
+    const now=Date.now(),hash=digest(Math.random().toString()+now),token=randomBytes(24).toString('hex')
+    run('INSERT INTO tools_jobs(hash,token,cdk_hash,cdk_tail,kind,status,total,created) VALUES(?,?,?,?,?,?,?,?)',hash,token,card?.hash||'',card?.tail||'',kind,'running',accounts.length,now)
+    const jobId=Number(one('SELECT id FROM tools_jobs WHERE hash=?',hash).id)
+    for(const a of accounts){
+      run('INSERT INTO tools_accounts(job_id,kind,email,password,secret,sms_url,new_email,new_sms_url,status,created) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        jobId,kind,a.email,encrypt(a.password),a.secret?encrypt(a.secret):'',a.sms_url,a.new_email,a.new_sms_url,'pending',now)
+    }
+    return {job_id:jobId,token,total:accounts.length}
+  }
+  function toolsJob(id,token){
+    const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(id),String(token||''))
+    if(!job)return null
+    const accounts=all('SELECT id,kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
+    const {token:_,hash,cdk_hash,...safe}=job
+    return {...safe,accounts}
+  }
+  async function toolsExport(jobId,token){
+    const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
+    check(job,'任务不存在')
+    const rows=all('SELECT kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
+    const header=['操作','邮箱','新邮箱','状态','结果','创建时间','完成时间']
+    const lines=rows.map(r=>[r.kind==='email'?'换绑邮箱':'开启2FA',r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
+    return '\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'
+  }
+  async function toolsRunAccount(job,acc){
+    const proxyRow=one('SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1')
+    const proxy=proxyRow?.auto_proxy_enabled&&proxyRow.auto_proxy?.trim()?proxyRow.auto_proxy.trim():null
+    const password=acc.password?decrypt(acc.password):''
+    const secret=acc.secret?decrypt(acc.secret):''
+    const onStep=s=>{try{run('UPDATE tools_accounts SET step=? WHERE id=?',String(s).slice(0,80),acc.id)}catch{}}
+    try{
+      let result=''
+      if(job.kind==='email'){
+        await changeEmail({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,newEmail:acc.new_email,newSmsUrl:acc.new_sms_url,proxy,onStep})
+        result=[acc.new_email,password,secret,acc.new_sms_url].join('----')
+      }else{
+        const out=await enable2FA({email:acc.email,password,smsUrl:acc.sms_url,proxy,onStep})
+        result=[acc.email,password,out.secret,acc.sms_url].join('----')
+      }
+      run("UPDATE tools_accounts SET status='done',step='完成',result=?,finished=? WHERE id=?",result,Date.now(),acc.id)
+      if(job.cdk_hash)run('UPDATE tools_cards SET used=used+1,last=? WHERE hash=? AND used<total',Date.now(),job.cdk_hash)
+    }catch(e){
+      run("UPDATE tools_accounts SET status='failed',step='失败',result=?,finished=? WHERE id=?",String(e?.message||e).slice(0,300),Date.now(),acc.id)
+    }
+  }
+  async function toolsProcess(){
+    if(toolsActive>=TOOLS_CONCURRENCY)return
+    const jobs=all("SELECT id,kind,cdk_hash FROM tools_jobs WHERE status IN ('pending','running')")
+    for(const job of jobs){
+      if(toolsActive>=TOOLS_CONCURRENCY)break
+      const pending=all("SELECT * FROM tools_accounts WHERE job_id=? AND status='pending' ORDER BY id LIMIT 5",job.id)
+      if(!pending.length){
+        const remaining=one("SELECT count(*) n FROM tools_accounts WHERE job_id=? AND status IN ('pending','processing')",job.id).n
+        if(!remaining){
+          const succ=one("SELECT count(*) n FROM tools_accounts WHERE job_id=? AND status='done'",job.id).n
+          const fail=one("SELECT count(*) n FROM tools_accounts WHERE job_id=? AND status='failed'",job.id).n
+          run("UPDATE tools_jobs SET status='done',success=?,fail=?,finished=? WHERE id=?",succ,fail,Date.now(),job.id)
+        }
+        continue
+      }
+      run("UPDATE tools_jobs SET status='running' WHERE id=?",job.id)
+      for(const acc of pending){
+        if(toolsActive>=TOOLS_CONCURRENCY)break
+        toolsActive++
+        run("UPDATE tools_accounts SET status='processing' WHERE id=?",acc.id)
+        toolsRunAccount(job,acc).catch(()=>{}).finally(()=>{toolsActive--})
+      }
+    }
+  }  async function tick(){
     listings.sync().catch(()=>{})
     await orders.tick()
     autoProcess().catch(()=>{})
     phoneRefundProcess().catch(()=>{})
+    toolsProcess().catch(()=>{})
   }
   db.exec('CREATE TABLE IF NOT EXISTS admin_password(id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash BLOB NOT NULL)')
   const sessions={
@@ -829,7 +995,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     get:hash=>one('SELECT expires FROM sessions WHERE hash=?',hash)?.expires,
     delete:hash=>run('DELETE FROM sessions WHERE hash=?',hash)
   }
-  const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")
+  const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")||!!one("SELECT 1 FROM tools_jobs WHERE status IN ('pending','running') LIMIT 1")
   return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),
-    autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs}
+    autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs,
+    toolsValidate,toolsSubmit,toolsJob,toolsExport}
 }

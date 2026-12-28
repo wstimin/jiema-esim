@@ -613,3 +613,10 @@ export async function gptLogin({ email, password, secret, proxy, getCode, onStep
   const out = await loginFlow({ email, password, totpSecret: totpLike ? clean : '', proxy, getCode, step, phone })
   return { tokens: out.tokens, code: out.code, mode: 'login' }
 }
+
+// 供账号工具（tools.js）复用的底层会话与认证步骤
+export {
+  createSession, req, follow, commonHeaders, authHeaders, navHeaders, sentinelHeaders,
+  pageType, continueUrl, factorId, isPasswordStep, isEmailOtpStep, isMfaStep, isPhoneStep,
+  submitEmail, passwordVerify, mfaIssue, mfaVerify, emailOtpValidate, tryParse
+}

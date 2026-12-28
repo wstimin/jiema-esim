@@ -9,6 +9,8 @@ async function load(){
   $('#brand').textContent=site.brand
   const buy=$('#buy')
   if(buy){buy.hidden=!site.buyUrl;if(site.buyUrl)buy.href=site.buyUrl}
+const toolsEntry=$('#toolsEntry')
+if(toolsEntry&&site.tools?.enabled)toolsEntry.hidden=false
   document.title=site.brand+' · 自助接码'
 }
 load().catch(()=>notify('暂时无法连接服务器'))
