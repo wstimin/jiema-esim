@@ -216,7 +216,7 @@ function toolsAdmin(){
       c.state==='active'?btn('toolsVoid',c.id,'作废'):'—'
     ]),'暂无账号工具 CDK'))
     +panel('ListOrdered','账号工具任务',table('任务|操作|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间',jobs.map(j=>[
-      '#'+j.id,j.kind==='email'?'换绑邮箱':'开启 2FA',e(j.cdk_tail||'—'),
+      '#'+j.id,j.kind==='email'?'换绑邮箱':j.kind==='change2fa'?'更换 2FA':'开启 2FA',e(j.cdk_tail||'—'),
       tag(j.status==='done'?'done':j.status==='running'||j.status==='pending'?'waiting':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败'}[j.status]||j.status),
       j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—'
     ]),'暂无账号工具任务'))

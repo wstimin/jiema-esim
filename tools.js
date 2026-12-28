@@ -1,5 +1,6 @@
 // 账号工具协议（chatgpt.com 网页会话）：开启 2FA(TOTP) 与 邮箱换绑。
 // 流程参考 E:\gpt注册 的 core/account_export.py(setup_2fa) 与 core/email_change_service.py。
+import {pathToFileURL} from 'node:url'
 import {
   createSession, req, follow, commonHeaders, authHeaders, navHeaders, totp,
   pageType, continueUrl, factorId, isMfaStep, isEmailOtpStep,
@@ -132,16 +133,18 @@ async function loginSession(s, { email, password, totpSecret = '', getCode, step
   let data = await passwordVerify(s, password)
   for (let i = 0; i < 6; i++) {
     const cont = continueUrl(data)
-    if (isMfaStep(data, cont)) {
+    const pt = pageType(data)
+    const toChat = /^https:\/\/chatgpt\.com\//i.test(cont)
+    // 通过 MFA 后的响应里仍可能带 mfa 字样但没有 factor_id，只有拿到 factor_id 才当作 MFA 步骤
+    const fid = !toChat && isMfaStep(data, cont) ? factorId(data, cont) : ''
+    if (fid) {
       if (!totpSecret) throw new Error('该账号已开启 2FA，请填写 2FA 密钥')
-      const fid = factorId(data, cont)
-      if (!fid) throw new Error('未获取到 MFA factor_id')
       step('提交 2FA 动态码')
       await mfaIssue(s, fid)
       data = await mfaVerify(s, fid, totp(totpSecret))
       continue
     }
-    if (isEmailOtpStep(data) || /email[-_]?verification|email_otp/i.test(pageType(data) + ' ' + cont)) {
+    if (!toChat && (pt === 'email_verification' || pt === 'email_otp_send' || /email[-_]verification/i.test(cont))) {
       data = await submitEmailOtpWithRetry(s, getCode, step)
       continue
     }
@@ -288,4 +291,54 @@ export async function changeEmail({ email, password, totpSecret = '', smsUrl, ne
   step('新邮箱重新登录')
   await loginSession(s, { email: newEmail, password, totpSecret, getCode: getNew, step })
   return { email: newEmail }
+}
+// ---------- 更换 2FA：禁用旧因子 → 重新 enroll ----------
+async function disableFactor(s, token, factorId) {
+  const r = await req(s, CHAT + '/backend-api/accounts/mfa/user/disable_in_house', { method: 'POST', headers: apiHeaders(s, token), body: JSON.stringify({ factor_id: factorId }) })
+  const d = parseBody(r)
+  if (r.status !== 200 || d.error) throw httpError('移除 2FA 因子', r)
+  return d
+}
+
+// 更换 2FA：登录(旧 TOTP) → enroll 新因子并激活 → 禁用所有旧因子。返回新 secret。
+// extraFactorIds 用于清理 mfa_info 未列出但 MFA challenge 仍承认的旧因子。
+export async function change2FA({ email, password, totpSecret, smsUrl = '', proxy = null, onStep = () => {}, timeoutMs = 180000, extraFactorIds = [] }) {
+  const step = onStep
+  const getCode = smsUrl ? otpReader(smsUrl, { timeoutMs }) : async () => { throw new Error('未提供接码地址') }
+  const s = createSession(proxy)
+  step('登录账号')
+  const token = await loginSession(s, { email, password, totpSecret, getCode, step })
+  const info = await mfaInfo(s, token)
+  if (!totpEnabled(info)) throw new Error('该账号尚未开启 2FA，请使用「开启 2FA」')
+  const oldIds = new Set()
+  for (const f of (info.factors && info.factors.totp) || []) if (f && f.id) oldIds.add(f.id)
+  for (const id of extraFactorIds || []) if (id) oldIds.add(id)
+  step('注册新的 2FA')
+  const en = await enrollTotp(s, token)
+  step('激活新的 2FA')
+  await activateTotp(s, token, en.secret, en.session_id)
+  const newId = String((en.factor && en.factor.id) || '')
+  step('移除旧的 2FA 因子')
+  const disabled = []
+  for (const id of oldIds) {
+    if (id === newId) continue
+    await disableFactor(s, token, id)
+    disabled.push(id)
+  }
+  let verified = null
+  try { verified = await mfaInfo(s, token) } catch {}
+  return { secret: en.secret, factorId: newId, disabled, mfaEnabled: verified ? totpEnabled(verified) : null }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const argv = process.argv.slice(2), args = {}
+  for (let i = 0; i < argv.length; i++) if (argv[i].startsWith('--')) args[argv[i].slice(2)] = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'on'
+  const mode = args.mode || 'change2fa', onStep = s => console.log('[step]', s)
+  const common = { email: args.email, password: args.password, proxy: args.proxy || null, onStep }
+  const run = mode === 'change2fa'
+    ? change2FA({ ...common, totpSecret: args.totp, smsUrl: args.sms || '', extraFactorIds: (args.extra || '').split(',').filter(Boolean) })
+    : mode === 'enable2fa'
+      ? enable2FA({ ...common, smsUrl: args.sms })
+      : changeEmail({ ...common, totpSecret: args.totp || '', smsUrl: args.sms || '', newEmail: args.newemail || '', newSmsUrl: args.newsms || '' })
+  run.then(r => console.log(JSON.stringify(r, null, 2))).catch(e => { console.error('[error]', e.message); process.exit(1) })
 }

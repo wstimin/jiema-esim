@@ -6,7 +6,7 @@ import {market,planDetails,limitUSD,chinaDay} from './market.js'
 import {openProjects} from './projects.js'
 import {openDirectory} from './directory.js'
 import {openOrders} from './orders.js'
-import {enable2FA,changeEmail} from './tools.js'
+import {enable2FA,changeEmail,change2FA} from './tools.js'
 
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 const codeHash=s=>digest(s.toUpperCase().replace(/[-\s]/g,''))
@@ -877,7 +877,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   async function toolsSubmit(b){
     const cfg=toolsCfg()
     check(cfg.enabled,'账号工具暂未开放')
-    const kind=b.kind==='email'?'email':b.kind==='2fa'?'2fa':''
+    const kind=['email','2fa','change2fa'].includes(b.kind)?b.kind:''
     check(kind,'请选择操作类型')
     const raw=Array.isArray(b.accounts)?b.accounts.filter(a=>a&&typeof a==='object'):[]
     check(raw.length>0&&raw.length<=200,'账号数量须在 1 至 200 之间')
@@ -886,6 +886,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       const password=String(a.password||'').trim()
       check(password&&password.length<=512,'请填写登录密码：'+email)
       const secret=String(a.secret||'').trim().slice(0,512)
+      if(kind==='change2fa')check(secret,'请填写旧 2FA 密钥：'+email)
       const sms_url=toolsUrl(a.sms_url)
       const row={email,password,secret,sms_url,new_email:'',new_sms_url:''}
       if(kind==='email'){
@@ -924,7 +925,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     check(job,'任务不存在')
     const rows=all('SELECT kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
     const header=['操作','邮箱','新邮箱','状态','结果','创建时间','完成时间']
-    const lines=rows.map(r=>[r.kind==='email'?'换绑邮箱':'开启2FA',r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
+    const lines=rows.map(r=>[r.kind==='email'?'换绑邮箱':r.kind==='change2fa'?'更换2FA':'开启2FA',r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
     return '\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'
   }
   async function toolsRunAccount(job,acc){
@@ -938,6 +939,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       if(job.kind==='email'){
         await changeEmail({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,newEmail:acc.new_email,newSmsUrl:acc.new_sms_url,proxy,onStep})
         result=[acc.new_email,password,secret,acc.new_sms_url].join('----')
+      }else if(job.kind==='change2fa'){
+        const out=await change2FA({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,proxy,onStep})
+        result=[acc.email,password,out.secret,acc.sms_url].join('----')
       }else{
         const out=await enable2FA({email:acc.email,password,smsUrl:acc.sms_url,proxy,onStep})
         result=[acc.email,password,out.secret,acc.sms_url].join('----')

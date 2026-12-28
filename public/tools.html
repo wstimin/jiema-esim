@@ -42,6 +42,7 @@
 <div class="row"><h2><i data-i="KeyRound" data-size="21"></i>提交账号</h2></div>
 <div class="tabs" id="kindTabs">
 <button type="button" data-kind="2fa" aria-pressed="true">开启 2FA</button>
+<button type="button" data-kind="change2fa" aria-pressed="false">更换 2FA</button>
 <button type="button" data-kind="email" aria-pressed="false">换绑邮箱</button>
 </div>
 <div class="tools-hint" id="kindHint"></div>
@@ -49,6 +50,11 @@
 <div id="pane2fa">
 <textarea id="accounts2fa" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----https://example.com/code"></textarea>
 <div class="row" id="stats2fa"><small>输入 0 条 · 可提交 0 个账号</small></div>
+</div>
+
+<div id="paneChange" hidden>
+<textarea id="accountsChange" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----旧2FA密钥----https://example.com/code"></textarea>
+<div class="row" id="statsChange"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
 <div id="paneEmail" hidden>

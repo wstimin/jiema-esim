@@ -99,3 +99,15 @@ test('tools pages and job endpoints follow the auto job token rules',async t=>{
   const bad=await fetch(base+'/api/tools/submit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:'2fa',accounts:[]})})
   assert.equal(bad.status,400)
 })
+
+test('tools change2fa requires the old TOTP secret and stores the job kind',async t=>{
+  const s=fresh(t)
+  s.admin('toolsSettings',{enabled:'on',price:'0'})
+  await assert.rejects(s.toolsSubmit({kind:'change2fa',accounts:[{email:'a@b.com',password:'pw',sms_url:'http://example.com/code'}]}),/旧 2FA 密钥/)
+  const out=await s.toolsSubmit({kind:'change2fa',accounts:[{email:'a@b.com',password:'pw',secret:'ABCDEFGHIJK234567',sms_url:'http://example.com/code'}]})
+  assert.equal(out.total,1)
+  const job=s.toolsJob(out.job_id,out.token)
+  assert.equal(job.kind,'change2fa')
+  assert.equal(job.accounts[0].email,'a@b.com')
+  assert.match(await s.toolsExport(out.job_id,out.token),/更换2FA/)
+})
