@@ -112,7 +112,7 @@ function settings(){
     <div class="fields">
     <label class="tick"><input type="checkbox" name="auto_proxy_enabled" ${d.auto_proxy_enabled?'checked':''}>开启代理（关闭则直连）</label>
     ${select('auto_proxy_type','IP 类型',`<option value="dynamic"${d.auto_proxy_type!=='static'?' selected':''}>动态 IP</option><option value="static"${d.auto_proxy_type==='static'?' selected':''}>静态 IP</option>`)}
-    ${field('auto_proxy','代理地址','http://user:pass@ip:port',d.auto_proxy||'')}
+    ${field('auto_proxy','代理地址（支持 http:// 或 socks5://）','http://user:pass@ip:port 或 socks5://user:pass@ip:port',d.auto_proxy||'')}
     </div>
     <p>仅用于自助接码读取验证码时走代理，不影响供应商取号通道。支持 cliproxy 动态或静态 IP。</p>
     <h3>GPT 手机号验证</h3>
