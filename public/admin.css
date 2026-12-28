@@ -61,6 +61,10 @@ aside .brand{color:var(--ink);padding:0 10px;white-space:normal;font-size:21px}
 .choice button[aria-pressed=true]{background:white;box-shadow:0 1px 5px #22326b20;color:var(--violet)}
 .list{padding:0}
 .barline,.pager{padding:20px 24px}
+.barline.batch{padding-bottom:0;gap:14px}
+.barline.batch .tools{margin-left:auto}
+.barline.batch #pickCount{color:var(--sub);font-size:13px}
+.barline.batch .outline.danger{color:#b42318;border-color:#f1c4c0}
 .pager{justify-content:flex-start;font-size:13px;gap:12px}
 .pager .tools{margin-left:auto}
 .pager .outline{padding:0 11px}

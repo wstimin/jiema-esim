@@ -1,38 +1,5 @@
 import {DatabaseSync} from 'node:sqlite'
-import {request as httpRequest} from 'node:http'
-import {request as httpsRequest} from 'node:https'
 import {gptLogin,PhoneRejectedError} from './gpt.js'
-
-const proxyFetch=async(url,proxy)=>{
-  const u=new URL(url)
-  const p=new URL(proxy)
-  // HTTP CONNECT tunnel to the proxy, then TLS to target
-  return new Promise((resolve,reject)=>{
-    const tunnel=httpRequest({
-      host:p.hostname,port:Number(p.port||80),method:'CONNECT',
-      path:u.hostname+':'+(u.port||443),
-      headers:{'Proxy-Authorization':'Basic '+Buffer.from((p.username||'')+':'+(p.password||'')).toString('base64')}
-    })
-    tunnel.on('connect',(res,socket)=>{
-      if(res.statusCode!==200){socket.destroy();reject(new Error('proxy connect failed'));return}
-      const req=httpsRequest({
-        hostname:u.hostname,port:u.port||443,path:u.pathname+u.search,
-        socket,agent:false,timeout:15000
-      },res2=>{
-        let body=''
-        res2.setEncoding('utf8')
-        res2.on('data',s=>{body+=s;if(body.length>1024*1024)req.destroy(new Error('size'))})
-        res2.on('end',()=>res2.statusCode===200?resolve(body):reject(new Error('status')))
-        res2.on('error',reject)
-      })
-      req.on('error',reject)
-      req.on('timeout',()=>req.destroy(new Error('timeout')))
-      req.end()
-    })
-    tunnel.on('error',reject)
-    tunnel.end()
-  })
-}
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
 import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
 import {market,planDetails,limitUSD,chinaDay} from './market.js'
@@ -94,6 +61,7 @@ export function openStore(path,key,make=adapter) {
   add('cards','revision INTEGER DEFAULT 0')
   add('cards','sale INTEGER')
   add('cards','cancelAt INTEGER')
+  add('cards','extraDays INTEGER DEFAULT 0')
   add('goods','mode TEXT DEFAULT "manual"')
   add('cards','mode TEXT DEFAULT "manual"')
   add('settings','auto_proxy TEXT')
@@ -111,6 +79,8 @@ export function openStore(path,key,make=adapter) {
   add('auto_accounts','phone_no TEXT')
   add('auto_accounts','phone_attempts INTEGER DEFAULT 0')
   add('auto_jobs','cdk_hash TEXT')
+  add('auto_jobs','token TEXT')
+  db.exec("UPDATE auto_jobs SET token=hash WHERE token IS NULL")
   db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
@@ -149,25 +119,55 @@ export function openStore(path,key,make=adapter) {
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
     const {brand,contact,buy_url}=settings()
-    return {brand,contact,buyUrl:buy_url||'',products,defaultLogin:slug()==='admin'}
+    return {brand,contact,buyUrl:buy_url||'',products}
   }
   const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
+  const cardUntilOf=(c,plan)=>{if(!plan||plan.validity==='forever')return null;const start=plan.validity==='issue'?c.created:c.firstAt;return start==null?null:start+(plan.days+Number(c.extraDays||0))*86400000}
+  const CARD_VIEW={fresh:'待领取',buying:'分配中',waiting:'等待短信',done:'已接收',usedup:'已用完',expired:'已过期',review:'待核对',void:'已作废',refunded:'已退回次数'}
+  function cardView(c,now){
+    const plan=c.plan?JSON.parse(c.plan):null
+    const total=plan?.uses||1,used=Number(c.used||0)
+    const until=cardUntilOf(c,plan)
+    let view=c.state
+    if(!['void','refunded','review','buying','waiting'].includes(c.state)){
+      if(until&&now>=until)view='expired'
+      else if(used>=total)view='usedup'
+      else view=c.state==='done'?'done':'fresh'
+    }
+    return {...c,mode:c.mode||'manual',total,used,until,view}
+  }
+  function cardQuery(b){
+    const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
+    let where=join+"WHERE (p.kind IS NULL OR p.kind!='demo')"
+    const args=[]
+    if(q){where+=' AND (c.tail LIKE ? OR c.tail LIKE ? OR g.name LIKE ? OR c.note LIKE ?)';const like='%'+q+'%';args.push(like,'%'+q.slice(-6)+'%',like,like)}
+    if(Number(b.goods)){where+=' AND c.gid=?';args.push(Number(b.goods))}
+    if(['auto','manual'].includes(b.mode)){where+=' AND coalesce(c.mode,g.mode)=?';args.push(b.mode)}
+    const now=Date.now()
+    return all('SELECT c.id,c.tail,c.state,c.used,c.revision,c.created,c.firstAt,c.started,c.expires,c.ref,c.cost,c.note,c.extraDays,c.mode,c.gid,g.name,g.region,g.fx,c.sale AS price,g.plan,p.name AS provider,p.kind'+where+' ORDER BY c.id DESC',...args).map(c=>cardView(c,now))
+  }
+  function csvCell(v){
+    let t=String(v??'')
+    if(/^[=+\-@\t\r]/.test(t))t="'"+t
+    return '"'+t.replace(/"/g,'""')+'"'
+  }
+  const beijing=t=>new Date(t+8*3600000).toISOString().slice(0,19).replace('T',' ')
   function admin(action,b,nested=false) {
     const id=Number(b.id)
     switch(action) {
       case 'overview': {
         const size=[10,20,50,100].includes(+b.size)?+b.size:20
-        const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
         const offset=Number.isInteger(+b.page)&&b.page>0&&b.page<=1e7?(b.page-1)*size:0
-        const where=join+"WHERE (p.kind IS NULL OR p.kind!='demo') AND (c.tail LIKE ? OR g.name LIKE ?) AND (?='' OR c.state=?)"
-        const args=['%'+q.slice(-6),'%'+q+'%',String(b.state||''),String(b.state||'')]
+        const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
+        const state=String(b.state||'')
+        const rows=cardQuery(b)
+        const list=state?rows.filter(c=>c.view===state):rows
         return {...settings(),slug:slug(),strategy:registry.strategy(),
           sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
           goods:all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
-          ...orders.report(b,{args,size,offset}),
-          cardCount:one('SELECT count(*) n'+where,...args).n,
-          cards:all('SELECT c.id,c.tail,c.state,c.used,c.revision,c.created,c.firstAt,c.started,c.expires,c.ref,c.cost,c.note,g.name,g.region,g.fx,c.sale AS price,g.plan,p.name AS provider,p.kind'+where+
-            ' ORDER BY c.id DESC LIMIT ? OFFSET ?',...args,size,offset)
+          ...orders.report(b,{args:['%'+q.slice(-6),'%'+q+'%',state,state],size,offset}),
+          cardCount:list.length,
+          cards:list.slice(offset,offset+size)
         }
       }
       case 'units':return catalogUnits()
@@ -338,6 +338,93 @@ export function openStore(path,key,make=adapter) {
         }catch(e){if(!nested)db.exec('ROLLBACK');throw e}
         return {codes}
       }
+      case 'extend':{
+        const g=one('SELECT c.id,c.state,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=?',id)
+        check(g,'找不到此卡')
+        const plan=g.plan?JSON.parse(g.plan):null
+        check(plan&&plan.validity!=='forever','永久有效的卡片无需延期')
+        check(g.state!=='void','已作废的卡片不能延期')
+        const days=Number(b.days)
+        check(Number.isInteger(days)&&days>=1&&days<=3650,'延期天数应为 1 至 3650')
+        run('UPDATE cards SET extraDays=coalesce(extraDays,0)+? WHERE id=?',days,id)
+        return {ok:true,days}
+      }
+      case 'voidCards':{
+        const ids=Array.isArray(b.ids)?[...new Set(b.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]:[]
+        check(ids.length>0&&ids.length<=500,'请选择要作废的 CDK')
+        let done=0,skipped=0
+        db.exec('BEGIN IMMEDIATE')
+        try{
+          for(const cid of ids){
+            const c=one('SELECT id,state FROM cards WHERE id=?',cid)
+            if(!c||c.state==='void'||['buying','waiting','review'].includes(c.state)){skipped++;continue}
+            run("UPDATE cards SET state='void',phone=NULL,sms=NULL,note='商家批量作废' WHERE id=?",cid)
+            done++
+          }
+          db.exec('COMMIT')
+        }catch(e){db.exec('ROLLBACK');throw e}
+        return {ok:true,done,skipped}
+      }
+      case 'deleteCards':{
+        const ids=Array.isArray(b.ids)?[...new Set(b.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]:[]
+        check(ids.length>0&&ids.length<=500,'请选择要删除的 CDK')
+        let deleted=0;const blocked=[]
+        db.exec('BEGIN IMMEDIATE')
+        try{
+          for(const cid of ids){
+            const c=one('SELECT c.id,c.tail,c.state,c.hash,c.used FROM cards c WHERE c.id=?',cid)
+            if(!c){blocked.push({id:cid,reason:'记录不存在'});continue}
+            if(c.used>0||one('SELECT 1 FROM orders WHERE cid=? LIMIT 1',cid))
+              {blocked.push({id:cid,tail:c.tail,reason:'已有核销记录，只能作废'});continue}
+            if(['buying','waiting','review'].includes(c.state))
+              {blocked.push({id:cid,tail:c.tail,reason:'订单进行中，不能删除'});continue}
+            if(one("SELECT 1 FROM auto_jobs WHERE cdk_hash=? AND status IN ('pending','running') LIMIT 1",c.hash))
+              {blocked.push({id:cid,tail:c.tail,reason:'有自动接码任务进行中，不能删除'});continue}
+            run('DELETE FROM cards WHERE id=?',cid)
+            deleted++
+          }
+          db.exec('COMMIT')
+        }catch(e){db.exec('ROLLBACK');throw e}
+        return {ok:true,deleted,blocked}
+      }
+      case 'toggleMany':{
+        const table=b.type==='sources'?'sources':'goods'
+        const ids=Array.isArray(b.ids)?[...new Set(b.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]:[]
+        check(ids.length>0&&ids.length<=500,'请选择要操作的条目')
+        const enabled=b.enabled===true?1:0
+        let done=0
+        db.exec('BEGIN IMMEDIATE')
+        try{
+          for(const id of ids){
+            const ok=table==='goods'
+              ?one("SELECT id FROM goods WHERE id=? AND (pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo'))",id)
+              :one("SELECT id FROM sources WHERE id=? AND kind!='demo'",id)
+            if(!ok)continue
+            run('UPDATE '+table+' SET enabled=? WHERE id=?',enabled,id)
+            done++
+          }
+          db.exec('COMMIT')
+        }catch(e){db.exec('ROLLBACK');throw e}
+        registry.invalidate()
+        return {ok:true,done}
+      }
+      case 'exportOrders':{
+        const rows=orders.exportRows(b)
+        const header=['订单号','CDK 尾号','卡种','状态','项目','地区','供应商','上游单号','开始时间','结束时间','上游报价（美元）','汇率','核销收入（元）','采购成本（元）','备注']
+        const lines=rows.map(r=>[
+          r.id,r.tail||'',r.name||'',r.state||'',r.project||'',r.region||'',r.provider||'',r.ref||'',
+          r.started?beijing(r.started):'',r.finished?beijing(r.finished):'',
+          r.cost==null?'':(r.cost/1e6).toFixed(4),r.fx??'',r.revenue==null?'':(r.revenue/100).toFixed(2),
+          r.spend==null?'':(r.spend/100).toFixed(2),r.note||''
+        ].map(csvCell).join(','))
+        return {count:rows.length,csv:'\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'}
+      }
+      case 'exportCards':{
+        const rows=cardQuery(b).filter(c=>!b.state||c.view===b.state)
+        const header=['尾号','卡种','模式','已用次数','总次数','状态','售价（元）','生成时间','首次取号','到期时间','备注']
+        const lines=rows.map(c=>[c.tail,c.name,c.mode==='auto'?'自动':'手动',c.used,c.total,CARD_VIEW[c.view]||c.view,(c.price/100).toFixed(2),beijing(c.created),c.firstAt?beijing(c.firstAt):'',c.until?beijing(c.until):'永久',c.note||''].map(csvCell).join(','))
+        return {count:rows.length,csv:'\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'}
+      }
       case 'resolve':return orders.resolve(id,b)
       default:throw new Problem('接口不存在')
     }
@@ -357,27 +444,32 @@ export function openStore(path,key,make=adapter) {
     const now=Date.now()
     const plan=card.plan?JSON.parse(card.plan):null
     const total=plan?.uses||1
-    check(card.mode==='auto','此 CDK 为手动模式，无法用于自主接码')
-    check(!card.expires||card.expires>now,'卡片已过期')
+    check(card.mode==='auto','此 CDK 为手动模式，无法用于自动接码')
+    const until=cardUntilOf(card,plan)
+    check(until==null||until>now,'卡片已过期')
     check(card.used<total,'次数已用完')
-    return {name:card.name,tail:card.tail,mode:card.mode,used:card.used,total,expires:card.expires,price:card.price}
+    const busy=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm')`,hash).n
+    return {name:card.name,tail:card.tail,mode:card.mode,used:card.used,total,inflight:busy,expires:until,price:card.price}
   }
   async function autoSubmit(b){
     const code=field(b.code,80)
     const hash=codeHash(code)
-    const card=one(`SELECT c.id,c.hash,c.used,c.expires,g.mode,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,hash)
-    check(card&&card.state!=='void','兑换码无效或已停用')
+    const card=one(`SELECT c.id,c.hash,c.used,c.created,c.firstAt,c.expires,c.extraDays,g.mode,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,hash)
+    check(card&&!['void','buying','waiting','review'].includes(card.state),'兑换码无效或已停用')
     check(card.mode==='auto','此 CDK 为手动模式')
     const plan=card.plan?JSON.parse(card.plan):null
     const total=plan?.uses||1
     const now=Date.now()
-    check(!card.expires||card.expires>now,'卡片已过期')
+    const until=cardUntilOf(card,plan)
+    check(until==null||until>now,'卡片已过期')
     const accounts=Array.isArray(b.accounts)?b.accounts.filter(a=>typeof a==='object'&&a.account):[]
     check(accounts.length>0&&accounts.length<=500,'账号数量须在 1 至 500 之间')
     const need=accounts.length
-    check(card.used+need<=total,'剩余次数不足，当前剩余 '+(total-card.used)+' 次')
+    const inflight=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm')`,hash).n
+    check(card.used+inflight+need<=total,'剩余次数不足，当前剩余 '+(total-card.used-inflight)+' 次')
     const jobHash=digest(Math.random().toString()+Date.now())
-    run('INSERT INTO auto_jobs(hash,cdk_hash,mode,status,total,created) VALUES(?,?,?,?,?,?)',jobHash,hash,'auto','running',accounts.length,now)
+    const token=randomBytes(24).toString('hex')
+    run('INSERT INTO auto_jobs(hash,cdk_hash,mode,status,total,created,token) VALUES(?,?,?,?,?,?,?)',jobHash,hash,'auto','running',accounts.length,now,token)
     const jobId=one('SELECT id FROM auto_jobs WHERE hash=?',jobHash).id
     for(const a of accounts){
       const pw=String(a.password||'').trim(),secret=String(a.secret||'').trim(),sms=String(a.sms_url||'').trim()
@@ -388,26 +480,19 @@ export function openStore(path,key,make=adapter) {
         jobId,String(a.account).trim().slice(0,200),type,'pending',sms.slice(0,2000),
         pw?encrypt(pw.slice(0,512)):'',secret?encrypt(secret.slice(0,512)):'',now)
     }
-    return {job_id:jobId,hash:jobHash,total:accounts.length}
+    return {job_id:jobId,token,total:accounts.length}
   }
-  function autoJob(id){
-    const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(id))
+  function autoJob(id,token){
+    const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(id),String(token||''))
     if(!job)return null
-    const accounts=all('SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
-      .map(a=>{
-        let tokens=null
-        if(a.tokens){try{tokens=JSON.parse(decrypt(a.tokens))}catch{}}
-        return {...a,tokens}
-      })
-    return {...job,accounts}
+    const accounts=all('SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+    const {token:_,hash,cdk_hash,...safe}=job
+    return {...safe,accounts}
   }
   function autoList(code){
     const hash=codeHash(field(code,80))
-    const jobs=all('SELECT id,hash,status,total,success,fail,created,finished FROM auto_jobs WHERE cdk_hash=? ORDER BY id DESC LIMIT 50',hash)
+    const jobs=all('SELECT id,token,status,total,success,fail,created,finished FROM auto_jobs WHERE cdk_hash=? ORDER BY id DESC LIMIT 50',hash)
     return jobs
-  }
-  function autoAccount(id){
-    return one('SELECT * FROM auto_accounts WHERE id=?',Number(id))
   }
   const AUTO_CONCURRENCY = 3
   let autoActive = 0
@@ -577,9 +662,9 @@ export function openStore(path,key,make=adapter) {
                 const fx=settings().fx
                 const phoneCost=one("SELECT coalesce(sum(cost),0) n FROM phone_orders WHERE account_id=? AND state='done'",acc.id).n
                 const spend=Math.round(phoneCost*fx/10000)
-                run('UPDATE cards SET used=used+1 WHERE id=? AND used=?',card.id,used)
-                run('INSERT INTO orders(cid,state,project,region,started,finished,fx,revenue,spend,day,provider,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                  card.id,'done','自主接码','',nowDone,nowDone,fx,revenue,spend,chinaDay(nowDone),'自主接码',acc.account)
+                const bumped=run('UPDATE cards SET used=used+1,firstAt=coalesce(firstAt,?) WHERE id=? AND used=? AND used<?',nowDone,card.id,used,planUses)
+                if(bumped.changes)run('INSERT INTO orders(cid,state,project,region,started,finished,fx,revenue,spend,day,provider,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                  card.id,'done','自动接码','',nowDone,nowDone,fx,revenue,spend,chinaDay(nowDone),'自动接码',acc.account)
               }
             }
             run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
@@ -606,47 +691,61 @@ export function openStore(path,key,make=adapter) {
   }
   async function autoConfirm(b){
     const jobId=Number(b.job_id),accountId=Number(b.account_id)
+    const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',jobId,String(b.token||''))
+    check(job,'作业不存在')
     const acc=one('SELECT * FROM auto_accounts WHERE id=? AND job_id=?',accountId,jobId)
     check(acc,'账号不存在')
     check(acc.status==='confirm','该账号当前无需确认')
     const action=String(b.action||'')
     check(action==='cancel'||action==='continue','请选择取消或继续')
-    const job=one('SELECT * FROM auto_jobs WHERE id=?',jobId)
     const card=one(`SELECT c.id,c.used,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,job.cdk_hash)
     check(card,'卡密不存在')
     const total=card.plan?(JSON.parse(card.plan)?.uses||1):1
+    const cur=one('SELECT used FROM cards WHERE id=?',card.id)
     if(action==='cancel'){
-      check(card.used<total,'次数已用完')
-      run('UPDATE cards SET used=used+1 WHERE id=?',card.id)
+      const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used<?',card.id,total)
+      check(r.changes,'次数已用完')
       run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已接受到验证码但gpt验证失败，用户取消。',Date.now(),accountId)
       return {ok:true}
     }
-    check(total-card.used>=2,'次数不足无法继续')
-    run('UPDATE cards SET used=used+1 WHERE id=?',card.id)
+    check(total-Number(cur.used)>=2,'次数不足无法继续')
+    const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used<?',card.id,total)
+    check(r.changes,'次数不足无法继续')
     run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','已确认继续，换号重试',accountId)
     return {ok:true}
   }
   async function autoCancel(b){
     const id=Number(b.job_id)
-    const job=one('SELECT * FROM auto_jobs WHERE id=?',id)
+    const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',id,String(b.token||''))
     check(job,'作业不存在')
-    run('UPDATE auto_accounts SET status=? WHERE job_id=? AND status IN ("pending","processing","confirm")','failed',id)
+    run("UPDATE auto_accounts SET status='failed',result='用户已取消作业' WHERE job_id=? AND status IN ('pending','processing','confirm')",id)
     const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",id).n
     const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",id).n
     run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,Date.now(),id)
     return {ok:true}
   }
-  async function autoExport(jobId){
-    const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(jobId))
+  async function autoExport(jobId,token){
+    const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
     check(job,'作业不存在')
     const rows=all('SELECT account,type,phone,code,status,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
     const header='账号,类型,手机号,验证码,状态,结果,创建时间,完成时间,访问令牌,刷新令牌\n'
     const body=rows.map(r=>{
       let at='',rt=''
       if(r.tokens){try{const t=JSON.parse(decrypt(r.tokens));at=t.access_token||'';rt=t.refresh_token||''}catch{}}
-      return [r.account,r.type||'auto',r.phone||'',r.code||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():'',at,rt].map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')
+      return [r.account,r.type||'auto',r.phone||'',r.code||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).concat([at,rt].map(v=>'"'+String(v).replace(/"/g,'""')+'"')).join(',')
     }).join('\n')
     return header+body
+  }
+  function adminAutoJobs(b){
+    const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
+    const limit=Math.min(100,Math.max(1,Number(b.limit)||50))
+    const tail='%'+q.slice(-6)+'%'
+    const jobs=q
+      ? all(`SELECT j.id,j.cdk_tail,j.status,j.total,j.success,j.fail,j.created,j.finished,c.tail FROM auto_jobs j LEFT JOIN cards c ON c.hash=j.cdk_hash
+          WHERE EXISTS(SELECT 1 FROM auto_accounts a WHERE a.job_id=j.id AND a.account LIKE ?) OR j.cdk_tail LIKE ? OR c.tail LIKE ?
+          ORDER BY j.id DESC LIMIT ?`,'%'+q+'%',tail,tail,limit)
+      : all('SELECT j.id,j.cdk_tail,j.status,j.total,j.success,j.fail,j.created,j.finished,c.tail FROM auto_jobs j LEFT JOIN cards c ON c.hash=j.cdk_hash ORDER BY j.id DESC LIMIT ?',limit)
+    return {jobs}
   }
   async function tick(){
     listings.sync().catch(()=>{})
@@ -671,7 +770,7 @@ export function openStore(path,key,make=adapter) {
     get:hash=>one('SELECT expires FROM sessions WHERE hash=?',hash)?.expires,
     delete:hash=>run('DELETE FROM sessions WHERE hash=?',hash)
   }
-  const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")
+  const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")
   return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),
-    autoValidate,autoSubmit,autoJob,autoList,autoAccount,autoCancel,autoConfirm,autoExport}
+    autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs}
 }

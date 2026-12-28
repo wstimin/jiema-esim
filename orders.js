@@ -189,5 +189,17 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     const ledger=all('SELECT o.*,c.tail,g.name'+where+' ORDER BY o.id DESC LIMIT ? OFFSET ?',...params,size,offset)
     return {orderCount,totals,summary,expenses,breakdown,ledger,today,from,to}
   }
-  return {resolve,redeem,tick,report}
+  function exportRows(b){
+    const ids=Array.isArray(b.ids)?[...new Set(b.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]:[]
+    const base=" FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid WHERE (p.kind IS NULL OR p.kind!='demo')"
+    if(ids.length){
+      if(ids.length>500)throw new Problem('一次最多导出 500 条订单')
+      return all('SELECT o.*,c.tail,g.name'+base+' AND o.id IN ('+ids.map(()=>'?').join(',')+') ORDER BY o.id DESC',...ids)
+    }
+    const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
+    const state=String(b.state||'')
+    const args=['%'+q.slice(-6),'%'+q+'%','%'+q+'%','%'+q+'%',state,state]
+    return all('SELECT o.*,c.tail,g.name'+base+" AND (c.tail LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?) ORDER BY o.id DESC LIMIT 5000",...args)
+  }
+  return {resolve,redeem,tick,report,exportRows}
 }

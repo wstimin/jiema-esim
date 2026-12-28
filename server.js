@@ -39,7 +39,9 @@ export function createApp(store,adminKey,secure=true,options={}) {
   }
   return createServer(async(req,res)=>{
     const url=req.url.split('?')[0]
-    const ip=secure?req.headers['x-real-ip']||req.socket.remoteAddress:req.socket.remoteAddress
+    const remote=req.socket.remoteAddress||''
+    const loopback=remote==='127.0.0.1'||remote==='::1'||remote==='::ffff:127.0.0.1'
+    const ip=secure&&loopback?req.headers['x-real-ip']||remote:remote
     res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
@@ -49,6 +51,9 @@ export function createApp(store,adminKey,secure=true,options={}) {
       res.end(JSON.stringify(data))
     }
     try{
+      if(url.startsWith('/api/')){
+        if(limited(ip,'getapi',3000))return json({error:'请求过于频繁，请稍后再试'},429)
+      }
       if(options.ready&&!options.ready())return json({error:'启动中'},503)
       if(url==='/health')return json({ok:true,version})
       if(/^\/project-icon\/\d+$/.test(url)){
@@ -65,17 +70,15 @@ export function createApp(store,adminKey,secure=true,options={}) {
         res.writeHead(200,{'Content-Type':types[extname(file)]+';charset=utf-8'})
         return res.end(assets.get(file))
       }
-      // 自主接码 API（允许 GET）
+      // 自动接码 API（允许 GET，但查询作业必须携带作业凭证 token）
       if(url==='/api/auto/export'){
-        const job_id=Number(new URL(req.url,'http://x').searchParams.get('job_id'))
-        const csv=await store.autoExport(job_id)
-        res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="auto-job-'+job_id+'.csv"'})
+        const q=new URL(req.url,'http://x').searchParams
+        const csv=await store.autoExport(Number(q.get('job_id')),q.get('token'))
+        res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="auto-job-'+q.get('job_id')+'.csv"'})
         return res.end(csv)
       }
       const autoJobMatch=url.match(/^\/api\/auto\/job\/(\d+)$/)
-      if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1])))
-      const autoAccountMatch=url.match(/^\/api\/auto\/account\/(\d+)$/)
-      if(autoAccountMatch)return json(store.autoAccount(Number(autoAccountMatch[1])))
+      if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
       if(url==='/api/auto/list'){
         const params=new URL(req.url,'http://x').searchParams
         return json(store.autoList(params.get('code')))
@@ -118,6 +121,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/logout'){sessions.delete(sessionHash(session));return json({ok:true})}
       if(!url.startsWith('/api/admin/'))return json({},404)
       const action=url.slice(11)
+      if(action==='autoJobs')return json(store.adminAutoJobs(b))
       if(action==='version')return json(updates.status())
       if(action==='check')return json(await updates.inspect(b.force))
       if(action==='update')return json(updates.start(b))

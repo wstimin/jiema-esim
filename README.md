@@ -89,6 +89,6 @@ docker compose exec app node -e "const db=new (require('node:sqlite').DatabaseSy
 
 ## 8. GitHub 自动构建
 
-- 向 [main](https://github.com/wstimin/jiema-esim) 推送后，[Actions](https://github.com/wstimin/jiema-esim/actions/workflows/release.yml) 会按运行序号构建 1.1.N。版本写入构建产物，不自动回写源码，避免重复触发。失败构建可能造成版本号跳号。
+- 向 [main](https://github.com/wstimin/jiema-esim) 推送后，[Actions](https://github.com/wstimin/jiema-esim/actions/workflows/release.yml) 会按 `package.json` 的主.次版本加运行序号构建（当前为 1.2.N）。构建前会校验生成的版本高于 `package.json` 的版本，否则直接失败，所以发版前请先把 `package.json` 的版本号递增。版本只写入构建产物，不回写源码，避免重复触发。失败构建可能造成版本号跳号。
 - 测试和 Docker 启动检查通过后发布 [GitHub Release](https://github.com/wstimin/jiema-esim/releases/latest)。下载 [mayu-server.zip](https://github.com/wstimin/jiema-esim/releases/latest/download/mayu-server.zip) 安装。mayu-update.json 由在线更新器使用，SHA256SUMS 供下载后核验。请勿将 GitHub 自动生成的 Source code 压缩包作为安装包。
 - 自动发布不会自动升级你的服务器。服务器须能访问 api.github.com、github.com 及其 Release 下载域名。仓库必须可公开读取，仓库写权限和发布权限应仅授予受信任的维护者。

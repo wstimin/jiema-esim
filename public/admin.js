@@ -5,9 +5,20 @@ import {countryHtml,countryName,countrySearch} from './countries.js'
 icons()
 const pages={
  home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','前台项目'],library:['Layers3','上游项目库'],countries:['Globe2','国家管理'],
- cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],
+ cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],auto:['Zap','自动接码任务'],
  phone:['Smartphone','手机验证记录'],settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
 let d,page,range={},units=[],seq=0,workspace,phoneRows=[]
+const selectedCards=new Set()
+const selectedGoods=new Set()
+const selectedOrders=new Set()
+const selectedSources=new Set()
+const pickSet=()=>page==='goods'?selectedGoods:page==='orders'?selectedOrders:page==='sources'?selectedSources:selectedCards
+function syncPick(){
+  const set=pickSet(),all=[...document.querySelectorAll('#view [data-pick]:not(:disabled)')]
+  const n=document.querySelector('#pickCount');if(n)n.textContent='已选 '+set.size+' 项'
+  const allBox=document.querySelector('#pickAll');if(allBox&&all.length)allBox.checked=all.length>0&&all.every(b=>b.checked);if(allBox)allBox.disabled=!all.length
+}
+const batchBar=(count,actions)=>'<div class="barline batch" id="batch"><label class="tick"><input type="checkbox" id="pickAll">全选本页</label><span id="pickCount">已选 '+count+' 项</span><div class="tools">'+actions+'</div></div>'
 const pager={number:1,size:20,q:'',state:''}
 const editorModal=$('#editorModal')
 const post=(k,b={})=>api('admin/'+k,b)
@@ -31,6 +42,10 @@ function table(titles,rows,empty='暂无记录'){
 }
 const mainButton=(action,s)=>`<button class="primary" type="button" data-action="${action}">${icon('Plus',17)}${s}</button>`
 const filters={on:'已启用',off:'已停用'}
+const CARD_STATES={fresh:'待领取',buying:'分配中',waiting:'等待短信',done:'已接收',usedup:'已用完',expired:'已过期',review:'待核对',void:'已作废',refunded:'已退回次数'}
+const cardTag=c=>{const k=c.view===undefined?c.state:c.view;return '<span class="tag '+k+'">'+(CARD_STATES[k]||labels[k]||k)+'</span>'}
+const cardTotal=c=>c.total||JSON.parse(c.plan||'null')?.uses||1
+const pct=used=>Math.round(used*100)/100
 function toolbar(hint,actions='',states=filters){
   return `<div class="barline"><form id="search"><label class="searchbox">${icon('Search',17)}<input type="search" name="q" aria-label="搜索" value="${e(pager.q)}" placeholder="${hint}" maxlength="80"></label>
     <select aria-label="筛选状态" name="state">${option('','全部状态')}${Object.entries(states).map(x=>option(...x)).join('')}</select><button class="outline">搜索</button></form>
@@ -47,9 +62,13 @@ function directoryList(list,fields,headers,toRow,empty){
 }
 function block(body){return '<section class="panel list">'+body+'</section>'}
 function cardsTable(list){
-  return table('CDK 尾号|卡种|已用 / 总次|售价|最近状态|操作',list.map(r=>[
-    '<strong>…'+e(r.tail)+'</strong>',e(r.name),r.used+' / '+(JSON.parse(r.plan)?.uses||1),
-    money(r.price),tag(r.state),btn('card',r.id,'详情')]),'暂无卡密，可直接生成通用卡或指定项目卡')
+  const pick=page==='cards'
+  return table((pick?'|':'')+'尾号|卡种|模式|已用 / 总次|售价|状态|操作',list.map(r=>{
+    const cells=['<strong>…'+e(r.tail)+'</strong>',e(r.name)+(r.note?'<small>'+e(r.note)+'</small>':''),r.mode==='auto'?'自动':'手动',
+      r.used+' / '+cardTotal(r),money(r.price),cardTag(r),btn('card',r.id,'详情')]
+    if(pick)cells.unshift('<input type="checkbox" data-pick="'+r.id+'" aria-label="选择 CDK …'+e(r.tail)+'"'+((r.view==='void'||['buying','waiting','review'].includes(r.view))?' disabled':'')+'>')
+    return cells
+  }),'暂无卡密，可直接生成通用卡或指定项目卡')
 }
 function metrics(rows){
   const sum=k=>rows.reduce((s,r)=>s+r[k],0)
@@ -123,7 +142,7 @@ function settings(){
     ${field('phone_wait','单号等待秒数','60',d.phone_wait??60,'type="number" min="10" max="600"')}
     ${field('phone_max','最多购买号码数','5',d.phone_max||5,'type="number" min="1" max="200"')}
     </div>
-    <p>仅用于 GPT 自主接码的手机号验证；同一国家内接不到码会按价格从低到高升档（不超过采购上限），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
+    <p>仅用于 GPT 自动接码的手机号验证；同一国家内接不到码会按价格从低到高升档（不超过采购上限），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
 }
 
 
@@ -133,8 +152,12 @@ function sources(){
   const active=d.sources.filter(x=>x.enabled).length
   return `<div class="route row"><i>${icon('Radio',21)}</i><div><strong>新订单分配</strong><p>${active} 个通道已启用 · 库存与采购上限始终生效</p></div>
   <div class="choice">${[['cost','最低价优先'],['priority','按优先级']].map(([k,v])=>`<button data-action="strategy" data-id="${k}" aria-pressed="${d.strategy===k}">${v}</button>`).join('')}</div></div>`+
+  batchBar(selectedSources.size,
+    '<button type="button" class="outline" data-action="batchSourcesUp">批量启用</button>'+
+    '<button type="button" class="outline danger" data-action="batchSourcesDown">批量停用</button>')+
   block(toolbar('名称或域名',btn('syncAll',0,'同步全部目录')+mainButton('add','添加供应商'))+
-    directoryList(d.sources,r=>r.name+' '+r.url,'供应商|余额（美元）|优先级|目录同步|状态|操作',r=>[
+    directoryList(d.sources,r=>r.name+' '+r.url,'|供应商|余额（美元）|优先级|目录同步|状态|操作',r=>[
+      '<input type="checkbox" data-pick="'+r.id+'" aria-label="选择供应商 '+e(r.name)+'">',
       '<strong>'+e(r.name)+'</strong><small>'+(r.kind==='grizzly'?'GrizzlySMS':'兼容接口')+'</small>',
       (r.balance==null?'—':'$'+r.balance)+btn('balance',r.id,'查询'),r.priority,r.synced?time(r.synced):'尚未同步',status(r.enabled),btn('edit',r.id,'管理')],'添加供应商后，系统将自动同步项目和国家'))
 }
@@ -152,17 +175,36 @@ function directoryPage(){
 const scopeLabel=g=>!g.plan?'旧版单次':g.plan.services.length?'指定项目':'通用'
 const ceiling=g=>(g.plan?.currency==='CNY'?'¥':'$')+(g.plan?.amount||g.cap)/1e6
 function goods(){
-  return block(toolbar('搜索卡种名称',mainButton('newPlan','新增卡种'))+
-    directoryList(d.goods,r=>r.name,'卡种|次数|售价|单次上限|上架状态|操作',g=>[
+  return batchBar(selectedGoods.size,
+    '<button type="button" class="outline" data-action="batchGoodsUp">批量上架</button>'+
+    '<button type="button" class="outline danger" data-action="batchGoodsDown">批量下架</button>')+
+    block(toolbar('搜索卡种名称',mainButton('newPlan','新增卡种'))+
+    directoryList(d.goods,r=>r.name,'|卡种|次数|售价|单次上限|上架状态|操作',g=>[
+    '<input type="checkbox" data-pick="'+g.id+'" aria-label="选择卡种 '+e(g.name)+'">',
     '<strong>'+e(g.name)+'</strong><small>'+scopeLabel(g)+'</small>',g.plan?.uses||1,money(g.price),ceiling(g),
     g.enabled?tag('done','已上架'):tag('closed','已下架'),btn('product',g.id,'详情')+(g.enabled?btn('issue',g.id,'发卡'):'')],'生成 CDK 时可直接创建卡种，之后可在这里重复发卡'))
 }
 function cards(){
-  return block(toolbar('卡密尾号或卡种',btn('templates',0,'按卡种发卡')+mainButton('create','生成 CDK'),labels)+cardsTable(d.cards)+pagination(d.cardCount))
+  return batchBar(selectedCards.size,
+    '<button type="button" class="outline" data-action="exportCards">导出当前筛选 CSV</button>'+
+    '<button type="button" class="outline" data-action="batchExtend">批量延期</button>'+
+    '<button type="button" class="outline danger" data-action="batchDelete">批量删除</button>'+
+    '<button type="button" class="outline danger" data-action="batchVoid">批量作废</button>')+
+    block(toolbar('尾号、卡种或备注',btn('templates',0,'按卡种发卡')+mainButton('create','生成 CDK'),CARD_STATES)+cardsTable(d.cards)+pagination(d.cardCount))
+}
+function autoJobsPage(){
+  const jobs=d.autoJobs||[]
+  return block(toolbar('账号、CDK 尾号','',{})+table('任务|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间',jobs.map(j=>[
+    '#'+j.id,e(j.cdk_tail||j.tail||'—'),tag(j.status==='done'?'done':j.status==='running'?'waiting':j.status==='cancelled'?'closed':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}[j.status]||j.status),
+    j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—']),'暂无自动接码任务'))
 }
 function orders(){
-  return block(toolbar('尾号、上游单号、项目或供应商','',labels)+
-    table('订单 / 尾号|项目 / 地区|实际供应商|状态|时间|操作',d.ledger.map(r=>[
+  return batchBar(selectedOrders.size,
+    '<button type="button" class="outline" data-action="exportOrdersSel">导出选中 CSV</button>'+
+    '<button type="button" class="outline" data-action="exportOrdersAll">导出当前筛选 CSV</button>')+
+    block(toolbar('尾号、上游单号、项目或供应商','',labels)+
+    table('|订单 / 尾号|项目 / 地区|实际供应商|状态|时间|操作',d.ledger.map(r=>[
+      '<input type="checkbox" data-pick="'+r.id+'" aria-label="选择订单 #'+r.id+'">',
       '#'+r.id+'<small>…'+e(r.tail)+'</small>',e(r.project)+'<small>'+countryHtml(r.region)+'</small>',e(r.provider),tag(r.state),time(r.finished||r.started),btn('order',r.id,'详情')]))+pagination(d.orderCount))
 }
 function openSheet(title,body){
@@ -307,7 +349,7 @@ function planForm(create){
       ${select('currency','采购上限币种',option('USD','USD · 美元')+option('CNY','CNY · 人民币'))}
       ${field('cap','单次采购上限','例如 0.25','','type="number" min=".000001" step=".000001"')}
       ${select('scope','适用范围',option('all','通用卡 · 全部上架项目')+option('some','专用卡 · 指定项目'))}
-      ${select('mode','CDK 模式',option('manual','手动模式 · 用户自己取号查短信')+option('auto','自动模式 · 自主接码自动读码'))}
+      ${select('mode','CDK 模式',option('manual','手动模式 · 用户自己取号查短信')+option('auto','自动模式 · 自动接码自动读码'))}
       ${create?field('count','生成张数','',1,'type="number" min="1" max="100"'):''}
     </div>
     <div id="specific" hidden>${picker('services','项目')}</div>
@@ -356,11 +398,28 @@ function product(id){
     (p?btn('manual',id,p.manual?'关闭手选':'开启手选'):btn('sync',id,'同步库存'))+(g.enabled?btn('issue',id,'继续发卡'):'')+'</div>')
 }
 function cardDetail(id){
-  const r=d.cards.find(x=>x.id===+id),p=JSON.parse(r.plan),total=p?.uses||1
-  openSheet('CDK · …'+r.tail,details([['卡种',r.name],['状态',labels[r.state]],['核销次数',r.used+' / '+total],['整卡售价',money(r.price)],
-    ['生成时间',time(r.created)],['有效期',validity(p)],['首次取号',time(r.firstAt)],['上游单号',r.ref],['备注',r.note]])+
-    '<div class="tools">'+btn('history',r.id,'查看订单')+(r.state==='review'?btn('fresh',r.id,'已确认退款'):
-    r.used<total&&!['waiting','buying','void'].includes(r.state)?btn('void',r.id,'作废此卡'):'')+'</div>')
+  const r=d.cards.find(x=>x.id===+id),p=JSON.parse(r.plan),total=cardTotal(r)
+  const extendable=p&&p.validity!=='forever'&&!['void','buying','waiting','review'].includes(r.view)
+  openSheet('CDK · …'+r.tail,details([['卡种',r.name],['模式',r.mode==='auto'?'自动接码':'手动接码'],['状态',cardTag(r)],['核销次数',r.used+' / '+total],
+    ['整卡售价',money(r.price)],['生成时间',time(r.created)],['有效期',validity(p)+(r.extraDays?'（已延期 '+r.extraDays+' 天）':'')],
+    ['到期时间',r.until?time(r.until):'永久'],['首次取号',time(r.firstAt)],['上游单号',r.ref],['记录状态',labels[r.state]||r.state],['备注',r.note]])+
+    '<div class="tools">'+btn('history',r.id,'查看订单')+(extendable?btn('extendCard',r.id,'延期'):'')+(r.state==='review'?btn('fresh',r.id,'已确认退款')+
+    btn('void',r.id,'作废此卡'):r.used<total&&!['waiting','buying','void'].includes(r.state)?btn('void',r.id,'作废此卡'):'')+
+    (r.used===0&&r.state!=='buying'&&r.state!=='waiting'&&r.state!=='review'?btn('deleteCard',r.id,'删除此卡'):'')+'</div>')
+}
+function extendCard(id){
+  const r=d.cards.find(x=>x.id===+id)
+  openSheet('延期 · …'+r.tail,`<form id="extend"><input type="hidden" name="id" value="${r.id}">
+    <p>当前到期时间：${r.until?time(r.until):'永久有效'}</p>
+    <div class="fields">${field('days','延长天数','',7,'type="number" min="1" max="3650"')}</div>
+    <p>延期只增加该卡的到期时间，不改变已用次数与售价。</p>${submit('确认延期')}</form>`)
+}
+function batchExtendSheet(){
+  const ids=[...selectedCards]
+  openSheet('批量延期（'+ids.length+' 张）',`<form id="extend"><input type="hidden" name="ids" value="${ids.join(',')}">
+    <p>仅对设置了有效期的卡生效，永久有效或已作废的卡会被跳过。</p>
+    <div class="fields">${field('days','每张延长天数','',7,'type="number" min="1" max="3650"')}</div>
+    <p>延期只增加到期时间，不改变已用次数与售价。</p>${submit('确认延期')}</form>`)
 }
 function orderDetail(id){
   const r=d.ledger.find(x=>x.id===+id)
@@ -402,20 +461,21 @@ async function refresh(){
     editorModal.close()
     window.scrollTo(0,0)
   }
-  const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:{}
-  const [data,list,library,phoneList]=await Promise.all([post('overview',filters),
+  const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:next==='auto'?{q:pager.q}:{}
+  const [data,list,library,phoneList,autoJobs]=await Promise.all([post('overview',filters),
     ['projects','library','countries','goods','cards'].includes(next)?post('units'):[],
     next==='library'?post('library',{...pager,page:pager.number}):null,
-    next==='phone'?post('phones'):null])
+    next==='phone'?post('phones'):null,
+    next==='auto'?post('autoJobs',{q:pager.q}):null])
   if(n!==seq)return
-  page=next;d=data;units=list;phoneRows=phoneList||[]
+  page=next;d=data;units=list;phoneRows=phoneList||[];d.autoJobs=autoJobs?.jobs||[]
   workspace=workbench({sources:d.sources,units,library,pager,option,post,btn,mainButton,toolbar,block,table,directoryList,pagination,openSheet,picker,initPicker})
   $('#login').hidden=true;$('.shell').hidden=false
   $('#brand').textContent=d.brand
   $('#heading').textContent=pages[page][1]
   $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
   $('#view').dataset.page=page
-  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,phone:phones,settings,updates})[page]()
+  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,auto:autoJobsPage,phone:phones,settings,updates})[page]()
   const main=$('.mainPager')
   if(main){
     const total=Number(main.dataset.total),last=Math.max(1,Math.ceil(total/pager.size))
@@ -423,6 +483,7 @@ async function refresh(){
     pageBar(main,total,pager,()=>{window.scrollTo(0,0);safe(refresh)},{main:true})
   }
   if(page==='finance')for(const box of document.querySelectorAll('#view .panel .tablebox'))localPages(box,'tbody tr',{always:true})
+  if(['cards','goods','orders','sources'].includes(page)){const set=pickSet();for(const b of document.querySelectorAll('#view [data-pick]:not(:disabled)'))b.checked=set.has(Number(b.dataset.pick));syncPick()}
   if($('#search'))$('#search select[name=state]').value=pager.state
   if($('#search [name=pid]'))$('#search [name=pid]').value=pager.pid
   if(page==='settings')drawEntrance()
@@ -449,6 +510,19 @@ async function syncAll(){
 }
 document.onchange=ev=>{
   if(ev.target.matches('#search select'))ev.target.form.requestSubmit()
+  if(ev.target.matches('[data-pick]')){
+    const set=pickSet(),cid=Number(ev.target.dataset.pick)
+    if(ev.target.checked)set.add(cid);else set.delete(cid)
+    syncPick()
+  }
+  if(ev.target.id==='pickAll'){
+    const set=pickSet()
+    for(const b of document.querySelectorAll('#view [data-pick]:not(:disabled)')){
+      b.checked=ev.target.checked
+      if(b.checked)set.add(Number(b.dataset.pick));else set.delete(Number(b.dataset.pick))
+    }
+    syncPick()
+  }
 }
 document.onsubmit=ev=>{
   ev.preventDefault()
@@ -457,6 +531,16 @@ document.onsubmit=ev=>{
   if(button?.disabled)return
   if(button)button.disabled=true
   $('#error').hidden=true
+  if(id==='extend')return safe(async()=>{
+    const days=Number(b.days)
+    const ids=b.ids?String(b.ids).split(',').map(Number).filter(Boolean):[Number(b.id)]
+    let done=0
+    for(const cid of ids){try{await post('extend',{id:cid,days});done++}catch(e){}}
+    notify('已为 '+done+' / '+ids.length+' 张 CDK 延期 '+days+' 天')
+    if(b.ids)selectedCards.clear()
+    editorModal.close()
+    await refresh()
+  }).finally(()=>{if(button)button.disabled=false})
   safe(async()=>{
     if(id==='auth'){await api('login',{...b,slug:location.pathname.slice(1)});f.reset()}
     else if(id==='password'){
@@ -476,6 +560,17 @@ document.onsubmit=ev=>{
       return
     }else if(id==='range')range=b
     else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1,pid:b.pid||''})
+    else if(id==='extend'){
+      const days=Number(b.days)
+      const ids=b.ids?String(b.ids).split(',').map(Number).filter(Boolean):[Number(b.id)]
+      let done=0
+      for(const cid of ids){try{await post('extend',{id:cid,days});done++}catch(e){}}
+      notify('已为 '+done+' / '+ids.length+' 张 CDK 延期 '+days+' 天')
+      if(b.ids)selectedCards.clear()
+      editorModal.close()
+      await refresh()
+      return
+    }
     else{
       let action=id
       if(id.startsWith('settings-'))action='settings'
@@ -520,13 +615,75 @@ document.addEventListener('click',ev=>{
   safe(async()=>{
     if(action==='publish'){if(await workspace.publish(id))await refresh();return}
     const {newProject,editProject,attach}=workspace
-    const show={passwordSheet,newProject,editProject,attach,edit:supplier,add:supplier,create:()=>planForm(true),newPlan:()=>planForm(false),unit:unitDetails,
+    const show={passwordSheet,newProject,editProject,attach,edit:supplier,add:supplier,create:()=>planForm(true),newPlan:()=>planForm(false),unit:unitDetails,extendCard,
       move:moveLink,quotes,rawQuote:id=>quotes(id,true),templates:issue,issue,product,card:cardDetail,order:orderDetail,syncAll}
     if(Object.hasOwn(show,action))return show[action](id)
     if(action==='history'||action==='lookup'){
       jump=(action==='history'?d.cards:d.ledger).find(x=>x.id===+id).tail
       location.hash=action==='history'?'orders':'cards'
       return
+    }
+    if(action==='exportCards'){
+      const r=await post('exportCards',{...pager,q:pager.q,state:pager.state})
+      saveText('CDK-'+new Date().toISOString().slice(0,10)+'.csv',r.csv)
+      return notify('已导出 '+r.count+' 张 CDK')
+    }
+    if(action==='batchSourcesUp'||action==='batchSourcesDown'){
+      if(!selectedSources.size)return notify('请先勾选供应商')
+      const on=action==='batchSourcesUp'
+      if(!on&&!confirm('确定停用选中的 '+selectedSources.size+' 个供应商？停用后不再分配新订单，已有订单仍可查询。'))return
+      const r=await post('toggleMany',{type:'sources',ids:[...selectedSources],enabled:on})
+      notify((on?'已启用 ':'已停用 ')+r.done+' 个供应商')
+      selectedSources.clear()
+      return refresh()
+    }
+    if(action==='batchGoodsUp'||action==='batchGoodsDown'){
+      if(!selectedGoods.size)return notify('请先勾选卡种')
+      const on=action==='batchGoodsUp'
+      if(!on&&!confirm('确定下架选中的 '+selectedGoods.size+' 个卡种？已发出的 CDK 仍可使用，但不能再发新卡。'))return
+      const r=await post('toggleMany',{type:'goods',ids:[...selectedGoods],enabled:on})
+      notify((on?'已上架 ':'已下架 ')+r.done+' 个卡种')
+      selectedGoods.clear()
+      return refresh()
+    }
+    if(action==='exportOrdersSel'||action==='exportOrdersAll'){
+      const ids=action==='exportOrdersSel'?[...selectedOrders]:[]
+      if(action==='exportOrdersSel'&&!ids.length)return notify('请先勾选订单')
+      const r=await post('exportOrders',ids.length?{ids}:{q:pager.q,state:pager.state})
+      saveText('订单-'+new Date().toISOString().slice(0,10)+'.csv',r.csv)
+      return notify('已导出 '+r.count+' 条订单')
+    }
+    if(action==='batchDelete'){
+      if(!selectedCards.size)return notify('请先勾选要删除的 CDK')
+      if(confirm('确定永久删除选中的 '+selectedCards.size+' 张 CDK？仅未核销过的卡会被删除，已核销的只能作废。删除后不可恢复。')){
+        const r=await post('deleteCards',{ids:[...selectedCards]})
+        notify('已删除 '+r.deleted+' 张'+(r.blocked.length?'，'+r.blocked.length+' 张未删除：'+r.blocked[0].reason:''))
+        selectedCards.clear()
+        return refresh()
+      }
+      return
+    }
+    if(action==='deleteCard'){
+      if(!confirm('确定永久删除这张 CDK？仅未核销过的卡可删除，删除后不可恢复。'))return
+      const r=await post('deleteCards',{ids:[+id]})
+      if(r.blocked.length)return notify('未删除：'+r.blocked[0].reason)
+      notify('已删除 1 张 CDK');selectedCards.delete(+id)
+      editorModal.close()
+      return refresh()
+    }
+    if(action==='batchVoid'){
+      if(!selectedCards.size)return notify('请先勾选要作废的 CDK')
+      if(confirm('确定作废选中的 '+selectedCards.size+' 张 CDK？正在使用中的卡片会被跳过，此操作不能撤销。')){
+        const r=await post('voidCards',{ids:[...selectedCards]})
+        notify('已作废 '+r.done+' 张'+(r.skipped?'，跳过 '+r.skipped+' 张（使用中或已作废）':''))
+        selectedCards.clear()
+        return refresh()
+      }
+      return
+    }
+    if(action==='batchExtend'){
+      if(!selectedCards.size)return notify('请先勾选要延期的 CDK')
+      return batchExtendSheet()
     }
     if(action==='strategy'){await post('strategy',{strategy:id});notify('已应用于后续订单');return refresh()}
     if(action==='unitToggle')await post('unit',{action:'toggle',id})

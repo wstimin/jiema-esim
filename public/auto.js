@@ -1,18 +1,25 @@
 import {$,icon,icons,api,esc,copy,notify,money,time,labels} from './common.js'
 icons()
 icons()
-let site,cdk,jobId=null,busy=false
+let site,cdk,jobId=null,busy=false,jobToken=''
+const STORE_KEY='mayu.auto.job'
+function saveJob(){try{sessionStorage.setItem(STORE_KEY,JSON.stringify({jobId,token:jobToken}))}catch{}}
+function clearJob(){try{sessionStorage.removeItem(STORE_KEY)}catch{}}
 async function load(){
   site=await api('catalog')
   $('#brand').textContent=site.brand
   const buy=$('#buy')
   if(buy){buy.hidden=!site.buyUrl;if(site.buyUrl)buy.href=site.buyUrl}
-  document.title=site.brand+' · 自主接码'
+  document.title=site.brand+' · 自动接码'
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(STORE_KEY)||'null')
+    if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;$('#progress').hidden=false;poll()}
+  }catch{}
 }
 load().catch(()=>notify('暂时无法连接服务器'))
 function toast(msg,tp='info'){notify(msg)}
 function reset(){
-  cdk=null;jobId=null
+  cdk=null;jobId=null;jobToken='';clearJob()
   $('#wallet').innerHTML=''
   $('#progress').hidden=true
   $('#exportRow').hidden=true
@@ -85,7 +92,7 @@ async function validate(){
     cdk={code,r}
     $('#wallet').innerHTML=`<div class="pass">
       <div class="row"><strong>…${esc(r.tail)}</strong><span>模式：${r.mode==='auto'?'自动接码':'手动接码'}</span></div>
-      <div class="counters"><span>剩余次数<b>${r.total-r.used}</b></span><span>已使用<b>${r.used}</b></span><span>总次数<b>${r.total}</b></span></div>
+      <div class="counters"><span>剩余次数<b>${r.total-r.used-(r.inflight||0)}</b></span><span>已使用<b>${r.used}</b></span>${r.inflight?'<span>处理中<b>'+r.inflight+'</b></span>':''}<span>总次数<b>${r.total}</b></span></div>
       <progress value="${r.total-r.used}" max="${r.total}"></progress>
       <small>有效期 ${r.expires?time(r.expires):'永久有效'} · 自动接码后扣 1 次</small>
     </div>`
@@ -109,7 +116,7 @@ async function submit(){
   busy=true;$('#submit').disabled=true
   try{
     const r=await api('auto/submit',{code:cdk.code,accounts})
-    jobId=r.job_id
+    jobId=r.job_id;jobToken=r.token||'';saveJob()
     $('#cntTotal').textContent=r.total
     $('#jobStatus').textContent='处理中';$('#jobStatus').className='tag running'
     $('#exportRow').hidden=true
@@ -170,7 +177,7 @@ async function poll(){
     if(st==='done'||st==='failed'||st==='cancelled'){
       $('#exportRow').hidden=false
       $('#export').onclick=()=>{
-        const url='/api/auto/export?job_id='+jobId
+        const url='/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)
         const a=document.createElement('a');a.href=url;a.download='auto-job-'+jobId+'.csv';a.click()
       }
       return
@@ -182,12 +189,12 @@ async function poll(){
   if(jobId && st !== 'done' && st !== 'failed' && st !== 'cancelled') setTimeout(poll,3000)
 }
 async function storeFetchJob(id){
-  const res=await fetch('/api/auto/job/'+id)
+  const res=await fetch('/api/auto/job/'+id+'?token='+encodeURIComponent(jobToken))
   if(!res.ok)return null
   return res.json()
 }
 $('#export').onclick=()=>{
-  const url='/api/auto/export?job_id='+jobId
+  const url='/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)
   const a=document.createElement('a');a.href=url;a.download='auto-job-'+jobId+'.csv';a.click()
 }
 $('#accountList').onclick=async ev=>{
@@ -197,7 +204,7 @@ $('#accountList').onclick=async ev=>{
   if(!c)return
   c.disabled=true
   try{
-    await api('auto/confirm',{job_id:jobId,account_id:Number(c.dataset.acc),action:c.dataset.confirm})
+    await api('auto/confirm',{job_id:jobId,token:jobToken,account_id:Number(c.dataset.acc),action:c.dataset.confirm})
     notify(c.dataset.confirm==='cancel'?'已取消并结束该账号':'已确认继续，将换号重试')
     poll()
   }catch(e){

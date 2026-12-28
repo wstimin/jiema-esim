@@ -19,7 +19,7 @@ test('login slug is private, persistent and rejects reserved routes',t=>{
   for(const slug of ['api','health','admin.html','//admin','../abc','ab','admin?x','abc#abc'])assert.throws(()=>store.admin('entrance',{slug}))
   store.admin('entrance',{slug:'/my-admin_7'})
   assert.equal(store.slug(),'my-admin_7')
-  assert.equal(store.catalog().defaultLogin,false)
+  assert.equal('defaultLogin' in store.catalog(),false)
   assert(!JSON.stringify(store.catalog()).includes('my-admin_7'))
 })
 test('only verified newer releases can be activated and only without live orders',async()=>{

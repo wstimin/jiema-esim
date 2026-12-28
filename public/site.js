@@ -7,7 +7,6 @@ const pending=new Set()
 async function load(){
   site=await api('catalog')
   $('#brand').textContent=site.brand
-  $('footer a').hidden=!site.defaultLogin
   const buy=$('#buy')
   if(buy){buy.hidden=!site.buyUrl;if(site.buyUrl)buy.href=site.buyUrl}
   document.title=site.brand+' · 自助接码'

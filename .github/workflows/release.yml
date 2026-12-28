@@ -10,8 +10,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      VERSION: 1.1.${{ github.run_number }}
+    # 版本号 = package.json 的主.次版本 + 运行序号，保证单调递增且不低于源码版本。
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,7 +19,16 @@ jobs:
         with:
           node-version: '24'
       - name: Stamp build version
-        run: npm version "$VERSION" --no-git-tag-version
+        id: ver
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          mm=$(printf '%s' "$pkg" | cut -d. -f1-2)
+          v="$mm.$GITHUB_RUN_NUMBER"
+          node -e "const p=process.argv[1].split('.').map(Number),t=process.argv[2].split('.').map(Number);const d=t[0]-p[0]||t[1]-p[1]||t[2]-p[2];if(d<=0){console.error('构建版本 '+process.argv[2]+' 不高于 package.json 的 '+process.argv[1]+'，请提升 package.json 的版本号');process.exit(1)}" "$pkg" "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Building v$v (from package.json $pkg)"
+          npm version "$v" --no-git-tag-version
+          test "$(node -p "require('./package.json').version")" = "$v"
       - name: Test application and build packages
         run: |
           npm test
@@ -34,14 +42,14 @@ jobs:
           printf 'DOMAIN=localhost\nDATA_KEY=%s\nADMIN_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 24)" > .env
           docker compose --profile https config --quiet
           sh install.sh | grep -F 'https://localhost/admin'
-          curl -fsS http://127.0.0.1:18766/health | jq -e --arg v "$VERSION" '.ok and .version==$v'
+          curl -fsS http://127.0.0.1:18766/health | jq -e --arg v "${{ steps.ver.outputs.version }}" '.ok and .version==$v'
           curl -fsS http://127.0.0.1:18766/admin | grep -q '管理后台'
           docker compose down
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v$VERSION"
+          tag="v${{ steps.ver.outputs.version }}"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already published"
             exit 0
