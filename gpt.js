@@ -2,6 +2,7 @@
 // 所有 OpenAI 侧请求走 settings.auto_proxy（如已开启），读取接码地址由调用方直连完成。
 import {request as httpRequest} from 'node:http'
 import {request as httpsRequest} from 'node:https'
+import net from 'node:net'
 import {createHash, createHmac, randomBytes, randomUUID} from 'node:crypto'
 import {execFile} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
@@ -58,6 +59,69 @@ class Jar {
 }
 
 // ---------- HTTP ----------
+// SOCKS5 隧道（支持无认证与用户名/密码认证），返回已连到目标 host:port 的原始 socket
+function socks5Tunnel(proxy, host, port, timeout) {
+  return new Promise((resolve, reject) => {
+    const p = new URL(proxy)
+    const sock = net.connect({ host: p.hostname, port: Number(p.port || 1080) })
+    const username = decodeURIComponent(p.username || '')
+    const password = decodeURIComponent(p.password || '')
+    let stage = 0, buf = Buffer.alloc(0), done = false
+    const fail = e => { if (!done) { done = true; sock.destroy(); reject(e) } }
+    sock.setTimeout(timeout, () => fail(new Error('proxy timeout')))
+    sock.on('error', fail)
+    sock.on('close', () => { if (!done) fail(new Error('代理连接已断开')) })
+    sock.on('connect', () => {
+      sock.write(Buffer.from(username ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]))
+    })
+    const sendConnect = () => {
+      const hostBuf = Buffer.from(host)
+      const portBuf = Buffer.alloc(2); portBuf.writeUInt16BE(Number(port))
+      sock.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]), hostBuf, portBuf]))
+    }
+    sock.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk])
+      if (stage === 0) {
+        if (buf.length < 2) return
+        if (buf[0] !== 0x05) return fail(new Error('SOCKS5 代理响应异常'))
+        const method = buf[1]
+        buf = buf.subarray(2)
+        if (method === 0x00) { stage = 2; sendConnect() }
+        else if (method === 0x02) {
+          stage = 1
+          const u = Buffer.from(username), pw = Buffer.from(password)
+          sock.write(Buffer.concat([Buffer.from([0x01, u.length]), u, Buffer.from([pw.length]), pw]))
+        } else return fail(new Error('SOCKS5 代理不支持此认证方式'))
+      }
+      if (stage === 1) {
+        if (buf.length < 2) return
+        if (buf[1] !== 0x00) return fail(new Error('SOCKS5 用户名密码认证失败'))
+        buf = buf.subarray(2)
+        stage = 2
+        sendConnect()
+      }
+      if (stage === 2) {
+        if (buf.length < 4) return
+        if (buf[0] !== 0x05) return fail(new Error('SOCKS5 代理响应异常'))
+        if (buf[1] !== 0x00) return fail(new Error('SOCKS5 代理连接被拒: ' + buf[1]))
+        const atyp = buf[3]
+        let len
+        if (atyp === 0x01) len = 4
+        else if (atyp === 0x03) { if (buf.length < 5) return; len = 1 + buf[4] }
+        else if (atyp === 0x04) len = 16
+        else return fail(new Error('SOCKS5 代理响应异常'))
+        if (buf.length < 4 + len + 2) return
+        done = true
+        sock.removeAllListeners('data')
+        sock.removeAllListeners('timeout')
+        sock.removeAllListeners('close')
+        sock.setTimeout(0)
+        resolve(sock)
+      }
+    })
+  })
+}
+
 function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = null, timeout = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
@@ -90,7 +154,14 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = nu
       path: u.pathname + u.search, method, headers: h, agent: false,
       ...(socket ? { socket } : {}), ...(isHttps ? { servername: u.hostname } : {})
     }, respond)
-    if (proxy && isHttps) {
+    if (proxy && /^socks/i.test(String(proxy).trim())) {
+      socks5Tunnel(proxy, u.hostname, Number(u.port || (isHttps ? 443 : 80)), timeout).then(socket => {
+        const req = send(socket)
+        req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
+        req.on('error', fail)
+        req.end(payload || undefined)
+      }).catch(fail)
+    } else if (proxy && isHttps) {
       const p = new URL(proxy)
       const auth = p.username ? 'Basic ' + Buffer.from(decodeURIComponent(p.username) + ':' + decodeURIComponent(p.password)).toString('base64') : null
       const tunnel = httpRequest({

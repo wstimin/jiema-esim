@@ -205,8 +205,8 @@ export function openStore(path,key,make=adapter) {
         check(proxy.length<=500,'代理地址过长')
         if(proxy){
           let u
-          try{u=new URL(proxy)}catch{throw new Problem('代理地址格式有误，示例 http://user:pass@ip:port')}
-          check(['http:','https:'].includes(u.protocol),'代理地址仅支持 http 或 https')
+          try{u=new URL(proxy)}catch{throw new Problem('代理地址格式有误，示例 http://user:pass@ip:port 或 socks5://user:pass@ip:port')}
+          check(['http:','https:','socks5:','socks5h:','socks:'].includes(u.protocol),'代理地址仅支持 http 或 socks5')
         }
         const proxyType=['dynamic','static'].includes(b.auto_proxy_type)?b.auto_proxy_type:'dynamic'
         const proxyEnabled=b.auto_proxy_enabled?1:0
@@ -548,7 +548,22 @@ export function openStore(path,key,make=adapter) {
               getCode:async()=>{if(!smsUrl)throw new Error('缺少接码地址');const c=await smsCode(smsUrl,{wait:true});if(!c)throw new Error('未读取到邮箱验证码');return c},
               onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
             })
-            if(card)run('UPDATE cards SET used=used+1 WHERE id=? AND used<?',card.id,planUses)
+            const nowDone=Date.now()
+            if(card){
+              const cur=one('SELECT used,sale FROM cards WHERE id=?',card.id)
+              const used=Number(cur?.used||0)
+              if(used<planUses){
+                const sale=Number(cur.sale||0)
+                const portion=i=>Math.round(sale*i/planUses)
+                const revenue=portion(used+1)-portion(used)
+                const fx=settings().fx
+                const phoneCost=one("SELECT coalesce(sum(cost),0) n FROM phone_orders WHERE account_id=? AND state='done'",acc.id).n
+                const spend=Math.round(phoneCost*fx/10000)
+                run('UPDATE cards SET used=used+1 WHERE id=? AND used=?',card.id,used)
+                run('INSERT INTO orders(cid,state,project,region,started,finished,fx,revenue,spend,day,provider,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                  card.id,'done','自主接码','',nowDone,nowDone,fx,revenue,spend,chinaDay(nowDone),'自主接码',acc.account)
+              }
+            }
             run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
           }else{
             run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','缺少登录方式',Date.now(),acc.id)

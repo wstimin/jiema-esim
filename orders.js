@@ -169,7 +169,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
   function report(b,{args,size,offset}){
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today
     check([from,to].every(s=>/^\d{4}-\d\d-\d\d$/.test(s))&&from<=to&&Date.parse(to)-Date.parse(from)<=365*day,'日期范围须在一年以内')
-    const join=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid JOIN sources p ON p.id=o.pid WHERE p.kind!='demo' AND o.state='done' `
+    const join=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid WHERE (p.kind IS NULL OR p.kind!='demo') AND o.state='done' `
     const totals=one('SELECT count(*) count,coalesce(sum(revenue),0) sales,coalesce(sum(spend),0) spend'+join)
     const daily=all('SELECT o.day,count(*) count,sum(revenue) sales,sum(spend) spend'+join+' AND o.day BETWEEN ? AND ? GROUP BY o.day',from,to)
     const expenses=all('SELECT * FROM expenses WHERE day BETWEEN ? AND ? ORDER BY id DESC',from,to)
@@ -182,8 +182,8 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     }
     const breakdown=all('SELECT o.provider,o.project,o.region,count(*) count,sum(revenue) sales,sum(spend) spend'+join+
       ' AND o.day BETWEEN ? AND ? GROUP BY p.id,o.provider,o.project,o.region ORDER BY count DESC',from,to)
-    const where=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid JOIN sources p ON p.id=o.pid
-      WHERE p.kind!='demo' AND (c.tail LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?)`
+    const where=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid
+      WHERE (p.kind IS NULL OR p.kind!='demo') AND (c.tail LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?)`
     const params=[args[0],args[1],args[1],args[1],args[2],args[3]]
     const orderCount=one('SELECT count(*) n'+where,...params).n
     const ledger=all('SELECT o.*,c.tail,g.name'+where+' ORDER BY o.id DESC LIMIT ? OFFSET ?',...params,size,offset)
