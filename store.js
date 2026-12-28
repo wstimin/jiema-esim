@@ -421,10 +421,17 @@ export function openStore(path,key,make=adapter) {
     for(const s of sources){
       let rows=[]
       try{rows=await listings.prices(s.id,cfg.service)}catch{continue}
+      // 按管理后台「前台项目」里设置的允许国家过滤；项目未设国家范围时不限制
+      const proj=projects.lookup(s.id,cfg.service)
+      const allowed=proj&&proj.regions&&proj.regions.length?new Set(proj.regions):null
       for(const r of rows||[]){
         if(!r||r.service!==cfg.service)continue
         if(!(r.stock>0))continue
         if(!(r.cost>0&&r.cost<=cfg.cap))continue
+        if(allowed){
+          const unit=registry.lookup(s.id,'countries',String(r.country))
+          if(!unit||!allowed.has(unit.code))continue
+        }
         cands.push({pid:s.id,localService:r.service,localCountry:String(r.country),cost:r.cost,stock:r.stock})
       }
     }
