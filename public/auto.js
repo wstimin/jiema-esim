@@ -15,6 +15,8 @@ function reset(){
   $('#progress').hidden=true
   $('#exportRow').hidden=true
   $('#accountList').innerHTML=''
+  lastPct.clear()
+  if($('#jobProgress'))$('#jobProgress').value=0
   $('#cntTotal').textContent='0';$('#cntSuccess').textContent='0';$('#cntFail').textContent='0'
   $('#jobStatus').textContent='待处理';$('#jobStatus').className='tag pending'
 }
@@ -117,6 +119,22 @@ async function submit(){
 }
 $('#submit').onclick=submit
 let isPolling=false
+const STEP_PCTS=[
+  ['打开 GPT 登录',6],['刷新令牌',12],['提交邮箱',15],['提交密码',28],['提交 2FA 动态码',40],
+  ['等待邮箱验证码',50],['提交邮箱验证码',60],['手机号验证',64],['购买手机号',66],['提交手机号',74],
+  ['等待手机验证码',82],['提交手机验证码',90],['换取令牌',95],['登录成功',100]
+]
+const lastPct=new Map()
+function stepPct(a){
+  if(a.status==='done')return 100
+  let pct=a.status==='pending'?0:5
+  const text=String(a.result||'')
+  for(const [key,v] of STEP_PCTS)if(text.includes(key)&&v>pct)pct=v
+  const remembered=lastPct.get(a.id)||0
+  if(pct<remembered)pct=remembered
+  lastPct.set(a.id,pct)
+  return pct
+}
 async function poll(){
   if(!jobId || isPolling) return
   isPolling=true
@@ -130,11 +148,15 @@ async function poll(){
     st=r.status
     $('#jobStatus').textContent={pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}[st]||st
     $('#jobStatus').className='tag '+(st==='done'?'done':st==='running'||st==='pending'?'running':'closed')
-    $('#accountList').innerHTML=(r.accounts||[]).map(a=>{
+    const accounts=r.accounts||[]
+    let sum=0
+    $('#accountList').innerHTML=accounts.map(a=>{
+      const pct=stepPct(a);sum+=pct
       const stLabel={pending:'待处理',processing:'处理中',confirm:'待确认',done:'已完成',failed:'失败',skipped:'跳过'}[a.status]||a.status
       const typeLabel={microsoft:'邮箱验证码',twofa:'2FA 动态码','2fa':'2FA 验证码',refresh:'RefreshToken',link:'接码链接',manual:'手动验证码',auto:'短信验证码'}[a.type]||a.type||'自动'
       return `<article class="${a.status==='done'?'success':''}">
         <div class="row"><strong>${esc(a.account)}</strong><span class="tag ${a.status==='done'?'done':a.status==='failed'?'closed':'running'}">${stLabel}</span><small>${typeLabel}</small></div>
+        <div class="row"><progress value="${pct}" max="100"></progress><small>${pct}%</small></div>
         ${a.phone_no?`<div class="row value"><span>手机号</span><b>${esc(a.phone_no)}</b><small>已换 ${a.phone_attempts||0} 个号</small></div>`:''}
         ${a.phone?`<div class="row value"><span>号码</span><b>${esc(a.phone)}</b></div>`:''}
         ${a.code?`<div class="row value"><span>验证码</span><b>${esc(a.code)}</b><button class="link" data-copy="${esc(a.code)}">${icon('Copy',14)}</button></div>`:''}
@@ -142,6 +164,7 @@ async function poll(){
         ${a.status==='confirm'?`<div class="row"><button class="primary" data-confirm="continue" data-acc="${a.id}">继续（扣 1 次并换号）</button><button class="outline" data-confirm="cancel" data-acc="${a.id}">取消（扣 1 次并结束）</button></div>`:''}
       </article>`
     }).join('')
+    $('#jobProgress').value=accounts.length?Math.round(sum/accounts.length):(st==='done'?100:0)
     if(st==='done'||st==='failed'||st==='cancelled'){
       $('#exportRow').hidden=false
       $('#export').onclick=()=>{
