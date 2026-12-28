@@ -89,6 +89,8 @@ tbody tr:hover{background:#faf9ff}
 .tag.done,.tag.refunded{background:#e3f7ee;color:#087050}
 .tag.closed,.tag.void,.tag.declined{background:#edf0f5;color:#50617b}
 .tag.review,.tag.waiting{background:#fff3db;color:#8f5100}
+.tag.charged{background:#fff3db;color:#8f5100}
+.tag.cost{background:#fde8e8;color:#a11a1a}
 @container (max-width:740px){
  table,tbody,td{display:block}
  thead{display:none}

@@ -72,10 +72,10 @@ function cardsTable(list){
 }
 function metrics(rows){
   const sum=k=>rows.reduce((s,r)=>s+r[k],0)
-  return '<div class="stats">'+[['TicketCheck','成功核销',sum('count')+' 次'],['Wallet','核销收入',money(sum('sales'))],['BadgeDollarSign','采购成本',money(sum('spend'))],['ChartColumn','核销利润',money(sum('profit'))]].map(([i,k,v])=>`<div class="panel"><div class="row"><p>${k}</p>${icon(i,19)}</div><strong>${v}</strong></div>`).join('')+'</div>'
+  return '<div class="stats">'+[['TicketCheck','核销次数',sum('count')+' 次'],['Wallet','核销收入',money(sum('sales'))],['BadgeDollarSign','采购成本',money(sum('spend'))],['ChartColumn','核销利润',money(sum('profit'))]].map(([i,k,v])=>`<div class="panel"><div class="row"><p>${k}</p>${icon(i,19)}</div><strong>${v}</strong></div>`).join('')+'</div>'
 }
 function daily(rows){
-  return table('日期（北京时间）|成功次数|核销收入|采购成本|其他支出|核销利润',rows.map(x=>[x.day,x.count,money(x.sales),money(x.spend),money(x.expense),'<b>'+money(x.profit)+'</b>']))
+  return table('日期（北京时间）|核销次数|核销收入|采购成本|其他支出|核销利润',rows.map(x=>[x.day,x.count,money(x.sales),money(x.spend),money(x.expense),'<b>'+money(x.profit)+'</b>']))
 }
 function home(){
   return '<div class="row period"><strong>今日经营</strong><small>'+d.today+' · 北京时间</small></div>'+metrics(d.summary.slice(0,1))+
@@ -85,7 +85,7 @@ function home(){
 }
 function finance(){
   return `<form id="range" class="tools period"><input aria-label="开始日期" type="date" required name="from" value="${d.from}">至<input aria-label="结束日期" type="date" required name="to" value="${d.to}"><button class="primary">查询</button>${btn('week',7,'近 7 天')}${btn('week',30,'近 30 天')}${btn('csv',0,'导出日报 CSV')}</form>`+
-    metrics(d.summary)+panel('ChartColumn','每日利润',daily(d.summary)+'<p>收码成功才记账。利润 = 按次数分摊的整卡售价 − 实际采购成本 − 已录入支出。旧版历史按取号日估算。</p>')+
+    metrics(d.summary)+panel('ChartColumn','每日利润',daily(d.summary)+'<p>手动取码成功、自动接码成功或已扣次的尝试都计入收入；自动接码失败但已产生的号码成本计入采购成本，退款确认后自动冲回。利润 = 按次数分摊的整卡售价 − 采购成本 − 已录入支出。旧版历史按取号日估算。</p>')+
     panel('Layers3','项目与地区汇总',table('供应商|项目|地区|次数|收入|成本|毛利',d.breakdown.map(r=>[e(r.provider),e(r.project),countryHtml(r.region),r.count,money(r.sales),money(r.spend),money(r.sales-r.spend)])))+
     panel('Wallet','其他支出',`<form id="expense" class="tools period"><input type="date" required name="day" value="${d.today}" aria-label="日期"><input type="number" step=".01" min=".01" name="amount" required placeholder="支出金额（元）"><input required name="note" maxlength="80" placeholder="用途，如发卡手续费"><button class="outline">记录支出</button></form>`+
       table('日期|支出|用途',d.expenses.map(x=>[x.day,money(x.amount),e(x.note)])))

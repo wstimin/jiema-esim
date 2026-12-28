@@ -17,7 +17,7 @@ function serviceOf(b) {
   check(/^[a-zA-Z0-9_-]+$/.test(service) && /^\d+$/.test(country),'请填写服务代码及数字国家代码')
   return {service,country}
 }
-export function openStore(path,key,make=adapter) {
+export function openStore(path,key,make=adapter,login=gptLogin) {
   const db=new DatabaseSync(path)
   db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON")
   const run=(sql,...a)=>db.prepare(sql).run(...a)
@@ -82,6 +82,8 @@ export function openStore(path,key,make=adapter) {
   add('auto_jobs','token TEXT')
   db.exec("UPDATE auto_jobs SET token=hash WHERE token IS NULL")
   db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
+  add('phone_orders','order_id INTEGER')
+  db.exec('CREATE INDEX IF NOT EXISTS phone_order_order ON phone_orders(order_id)')
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS one_open ON orders(cid) WHERE state IN ('buying','waiting','review');
@@ -578,6 +580,64 @@ export function openStore(path,key,make=adapter) {
       await new Promise(r=>setTimeout(r,3000))
     }
   }
+  // ---------- 自动接码财务核算 ----------
+  const orderTxn=fn=>{db.exec('BEGIN IMMEDIATE');try{const x=fn();db.exec('COMMIT');return x}catch(e){db.exec('ROLLBACK');throw e}}
+  // 订单采购成本 = 归属该订单且未确认退款的号码成本；退款确认后重算即完成回冲。
+  function syncAutoSpend(orderId){
+    const o=one('SELECT fx FROM orders WHERE id=?',orderId)
+    if(!o)return
+    const c=one("SELECT coalesce(sum(cost),0) n FROM phone_orders WHERE order_id=? AND state!='refunded'",orderId).n
+    run('UPDATE orders SET spend=? WHERE id=?',Math.round(c*o.fx/10000),orderId)
+  }
+  // 把账号名下尚未归属、且未确认退款的号码挂到订单上：待退款/待核对/不可退先按实际支出计入，退款确认后回冲。
+  function attachPhoneCost(orderId,accountId){
+    run("UPDATE phone_orders SET order_id=? WHERE account_id=? AND order_id IS NULL AND state!='refunded'",orderId,accountId)
+    syncAutoSpend(orderId)
+  }
+  function releasePhoneCost(phoneOrderId){
+    const po=one('SELECT order_id FROM phone_orders WHERE id=?',phoneOrderId)
+    if(po?.order_id)syncAutoSpend(po.order_id)
+  }
+  // 自动接码成功：原子扣 1 次并写收入单，同时挂上该账号的号码成本。
+  function bookAutoSuccess(cardId,accountId,planUses,account,when){
+    return orderTxn(()=>{
+      const cur=one('SELECT used,sale FROM cards WHERE id=?',cardId)
+      const used=Number(cur?.used||0)
+      if(!cur||used>=planUses)return null
+      const sale=Number(cur.sale||0)
+      const portion=i=>Math.round(sale*i/planUses)
+      const revenue=portion(used+1)-portion(used)
+      const fx=settings().fx
+      const bumped=run('UPDATE cards SET used=used+1,firstAt=coalesce(firstAt,?) WHERE id=? AND used=? AND used<?',when,cardId,used,planUses)
+      if(!bumped.changes)return null
+      const id=Number(run('INSERT INTO orders(cid,state,project,region,started,finished,fx,revenue,spend,day,provider,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        cardId,'done','自动接码','',when,when,fx,revenue,0,chinaDay(when),'自动接码',account).lastInsertRowid)
+      attachPhoneCost(id,accountId)
+      return id
+    })
+  }
+  // 自动接码已扣次但验证未通过（用户确认取消或继续）：按已消耗次数记收入，并挂上本次号码成本。
+  function bookAutoCharged(cardId,accountId,total,used,sale,note,when){
+    const portion=i=>Math.round(sale*i/total)
+    const revenue=portion(used+1)-portion(used)
+    const fx=settings().fx
+    const id=Number(run('INSERT INTO orders(cid,state,project,region,started,finished,fx,revenue,spend,day,provider,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      cardId,'charged','自动接码','',when,when,fx,revenue,0,chinaDay(when),'自动接码',note).lastInsertRowid)
+    attachPhoneCost(id,accountId)
+    return id
+  }
+  // 自动接码失败且未扣次：已产生的号码成本记入一条零收入的支出单，避免成本漏记；残留的等待中号码转入退款队列。
+  function bookFailedCost(cardId,accountId,note,when=Date.now()){
+    if(!cardId)return null
+    run("UPDATE phone_orders SET state='to_refund',note=coalesce(note,'账号未完成，号码自动申请退款') WHERE account_id=? AND state='waiting'",accountId)
+    const has=one("SELECT 1 x FROM phone_orders WHERE account_id=? AND order_id IS NULL AND state!='refunded' LIMIT 1",accountId)
+    if(!has)return null
+    const fx=settings().fx
+    const id=Number(run('INSERT INTO orders(cid,state,project,region,started,finished,fx,revenue,spend,day,provider,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      cardId,'cost','自动接码','',when,when,fx,0,0,chinaDay(when),'自动接码',note).lastInsertRowid)
+    attachPhoneCost(id,accountId)
+    return id
+  }
   let phoneRefundBusy=false
   async function phoneRefundProcess(force=false){
     if(phoneRefundBusy)return
@@ -592,11 +652,11 @@ export function openStore(path,key,make=adapter) {
           const vendor=source(o.pid)
           if(o.state==='to_refund'){
             const c=await vendor.cancel(o.ref)
-            if(c&&c.state==='refunded'){run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','refunded',Date.now(),o.id);continue}
+            if(c&&c.state==='refunded'){run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','refunded',Date.now(),o.id);releasePhoneCost(o.id);continue}
             if(c&&c.state==='review'){run('UPDATE phone_orders SET state=? WHERE id=?','review',o.id);continue}
           }else{
             const st=await vendor.poll(o.ref)
-            if(st&&st.state==='refunded')run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','refunded',Date.now(),o.id)
+            if(st&&st.state==='refunded'){run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','refunded',Date.now(),o.id);releasePhoneCost(o.id)}
           }
         }catch(e){
           const tries=Number(o.tries||0)+1
@@ -646,42 +706,32 @@ export function openStore(path,key,make=adapter) {
               done:(id,code)=>run('UPDATE phone_orders SET state=?,code=?,finished=? WHERE id=?','done',code,Date.now(),id),
               fail:(id,note)=>run('UPDATE phone_orders SET state=?,note=?,finished=? WHERE id=?','to_refund',String(note||'').slice(0,120),Date.now(),id)
             }:null
-            const out=await gptLogin({
+            const out=await login({
               email:acc.account,password,secret,proxy,phone,
               getCode:async()=>{if(!smsUrl)throw new Error('缺少接码地址');const c=await smsCode(smsUrl,{wait:true});if(!c)throw new Error('未读取到邮箱验证码');return c},
               onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
             })
             const nowDone=Date.now()
-            if(card){
-              const cur=one('SELECT used,sale FROM cards WHERE id=?',card.id)
-              const used=Number(cur?.used||0)
-              if(used<planUses){
-                const sale=Number(cur.sale||0)
-                const portion=i=>Math.round(sale*i/planUses)
-                const revenue=portion(used+1)-portion(used)
-                const fx=settings().fx
-                const phoneCost=one("SELECT coalesce(sum(cost),0) n FROM phone_orders WHERE account_id=? AND state='done'",acc.id).n
-                const spend=Math.round(phoneCost*fx/10000)
-                const bumped=run('UPDATE cards SET used=used+1,firstAt=coalesce(firstAt,?) WHERE id=? AND used=? AND used<?',nowDone,card.id,used,planUses)
-                if(bumped.changes)run('INSERT INTO orders(cid,state,project,region,started,finished,fx,revenue,spend,day,provider,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                  card.id,'done','自动接码','',nowDone,nowDone,fx,revenue,spend,chinaDay(nowDone),'自动接码',acc.account)
-              }
-            }
+            if(card)bookAutoSuccess(card.id,acc.id,planUses,acc.account,nowDone)
             run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
           }else{
             run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','缺少登录方式',Date.now(),acc.id)
           }
         }catch(e){
+          const failedAt=Date.now()
           if(e instanceof PhoneRejectedError&&card){
             const cur=one('SELECT used FROM cards WHERE id=?',card.id)
             const remain=planUses-Number(cur?.used||0)
             if(remain>=2){
               run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','confirm','已收到验证码但 GPT 验证失败，等待用户选择取消或继续',acc.id)
             }else{
-              run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已收到验证码但gpt验证码验证失败，次数不足无法继续',Date.now(),acc.id)
+              run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已收到验证码但gpt验证码验证失败，次数不足无法继续',failedAt,acc.id)
+              bookFailedCost(card.id,acc.id,'自动接码：验证码验证失败且次数不足，未扣次',failedAt)
             }
           }else{
-            run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed',String(e?.message||'处理失败').slice(0,200),Date.now(),acc.id)
+            const note=String(e?.message||'处理失败').slice(0,200)
+            run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed',note,failedAt,acc.id)
+            bookFailedCost(card?.id,acc.id,'自动接码失败：'+note,failedAt)
           }
         }finally{
           autoActive--
@@ -698,30 +748,39 @@ export function openStore(path,key,make=adapter) {
     check(acc.status==='confirm','该账号当前无需确认')
     const action=String(b.action||'')
     check(action==='cancel'||action==='continue','请选择取消或继续')
-    const card=one(`SELECT c.id,c.used,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,job.cdk_hash)
+    const card=one(`SELECT c.id,c.used,c.sale,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,job.cdk_hash)
     check(card,'卡密不存在')
     const total=card.plan?(JSON.parse(card.plan)?.uses||1):1
-    const cur=one('SELECT used FROM cards WHERE id=?',card.id)
-    if(action==='cancel'){
-      const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used<?',card.id,total)
-      check(r.changes,'次数已用完')
-      run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已接受到验证码但gpt验证失败，用户取消。',Date.now(),accountId)
-      return {ok:true}
-    }
-    check(total-Number(cur.used)>=2,'次数不足无法继续')
-    const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used<?',card.id,total)
-    check(r.changes,'次数不足无法继续')
-    run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','已确认继续，换号重试',accountId)
+    const now=Date.now()
+    // 继续重试还要再占 1 次：同卡其它在途账号预留的次数必须先扣掉，否则会超卖成“成功却不扣次”。
+    const inflightOthers=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id
+      WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm') AND a.id!=?`,job.cdk_hash,accountId).n
+    orderTxn(()=>{
+      const cur=one('SELECT used FROM cards WHERE id=?',card.id)
+      const used=Number(cur?.used||0)
+      const cancel=action==='cancel'
+      check(total-used-(cancel?0:Number(inflightOthers))>=(cancel?1:2),cancel?'次数已用完':'次数不足无法继续')
+      const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used=? AND used<?',card.id,used,total)
+      check(r.changes,cancel?'次数已用完':'次数不足无法继续')
+      bookAutoCharged(card.id,accountId,total,used,Number(card.sale||0),cancel?'自动接码：已收到验证码但验证未通过，用户取消，扣 1 次':'自动接码：已收到验证码但验证未通过，用户确认继续，本次扣 1 次',now)
+      if(cancel)run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已接受到验证码但gpt验证失败，用户取消。',now,accountId)
+      else run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','已确认继续，换号重试',accountId)
+    })
     return {ok:true}
   }
   async function autoCancel(b){
     const id=Number(b.job_id)
     const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',id,String(b.token||''))
     check(job,'作业不存在')
+    const now=Date.now()
+    const card=job.cdk_hash?one('SELECT id FROM cards WHERE hash=?',job.cdk_hash):null
+    const waitingConfirm=all("SELECT id FROM auto_accounts WHERE job_id=? AND status='confirm'",id)
     run("UPDATE auto_accounts SET status='failed',result='用户已取消作业' WHERE job_id=? AND status IN ('pending','processing','confirm')",id)
+    // 待确认的账号未扣次，但可能已经买过号码：成本转支出单，退款确认后自动回冲。
+    for(const a of waitingConfirm)bookFailedCost(card?.id,a.id,'自动接码：作业已取消，未扣次',now)
     const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",id).n
     const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",id).n
-    run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,Date.now(),id)
+    run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,now,id)
     return {ok:true}
   }
   async function autoExport(jobId,token){
