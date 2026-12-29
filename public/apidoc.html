@@ -41,9 +41,9 @@
 <tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/cancel</code></td><td>取消作业：<code>{"token":"…"}</code>。</td></tr>
 <tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>csv</code> / <code>txt</code> / <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/tools/validate</code></td><td>账号工具：校验 CDK，<code>{"code":"TK-…"}</code>。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/tools/jobs</code></td><td>提交账号工具：<code>{"code":"TK-…","kind":"2fa"|"change2fa"|"email","accounts":[…]}</code> → <code>job_id</code>、<code>token</code>。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}?token=</code></td><td>查询作业进度；换绑邮箱未提供新邮箱接码地址时，等待验证码的账号返回 <code>need_code:true</code>。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}/export?token=&amp;format=csv|txt</code></td><td>导出结果。</td></tr>
+<tr><td>POST</td><td><code>/api/v1/tools/jobs</code></td><td>提交账号工具：<code>{"code":"TK-…","kind":"2fa"|"change2fa"|"email"|"login","accounts":[…]}</code> → <code>job_id</code>、<code>token</code>。<code>login</code> 为邮箱转换格式，<code>accounts</code> 字段：<code>email</code>、<code>password</code>、<code>secret</code>（2FA 密钥或 Refresh Token，可空）、<code>sms_url</code>（必填，登录时从该地址读取邮箱验证码）。</td></tr>
+<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}?token=</code></td><td>查询作业进度；换绑邮箱未提供新邮箱接码地址时，等待验证码的账号返回 <code>need_code:true</code>。账号的 <code>result</code> 为结果行，令牌不会通过接口返回。</td></tr>
+<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>csv</code> / <code>txt</code> / <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code>；返回 <code>filename</code>、<code>mime</code>、<code>encoding</code>（<code>utf8</code> 或 <code>base64</code>）与 <code>content</code>，<code>cpa</code> 的 zip 为 base64。</td></tr>
 </table>
 <h3>调用示例</h3>
 <pre>curl -s https://你的域名/api/v1/auto/validate \
@@ -59,7 +59,27 @@ curl -s "https://你的域名/api/v1/auto/jobs/12?token=作业token" \
 
 curl -s -X POST https://你的域名/api/v1/redeem \
   -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
-  -d '{"code":"MY-XXXXXXXX","inspect":true,"service":"chat"}'</pre>
+  -d '{"code":"MY-XXXXXXXX","inspect":true,"service":"chat"}'
+
+curl -s -X POST https://你的域名/api/v1/tools/jobs \
+  -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
+  -d '{"code":"TK-XXXXXXXX","kind":"login","accounts":[{"email":"a@b.com","password":"pw","secret":"","sms_url":"https://example.com/code"}]}'
+
+curl -s "https://你的域名/api/v1/tools/jobs/7?token=作业token" \
+  -H "Authorization: Bearer myk_xxxxxxxx"
+
+curl -s "https://你的域名/api/v1/tools/jobs/7/export?token=作业token&format=sub2api" \
+  -H "Authorization: Bearer myk_xxxxxxxx"</pre>
+<h3>导出格式说明（账号工具）</h3>
+<table>
+<tr><th>format</th><th>内容</th></tr>
+<tr><td><code>csv</code></td><td>作业内全部账号的表格（操作、邮箱、新邮箱、状态、结果、时间）。</td></tr>
+<tr><td><code>txt</code></td><td>成功账号的结果行，每行一个。</td></tr>
+<tr><td><code>sub2api</code></td><td><code>sub2api-data</code> v1 JSON，含 <code>access_token</code>、<code>refresh_token</code>、<code>id_token</code>、<code>chatgpt_account_id</code> 等凭据。</td></tr>
+<tr><td><code>cpa</code></td><td>CLIProxyAPI 单账号 JSON（<code>codex-&lt;hash&gt;-&lt;email&gt;-&lt;plan&gt;.json</code>）打成的 zip，v1 返回 base64。</td></tr>
+<tr><td><code>cpa-text</code></td><td>每行一个上述 JSON 的 JSONL 文本。</td></tr>
+</table>
+<p><code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> 只包含登录成功且令牌可解析的账号，由 <code>kind=login</code>（邮箱转换格式）任务产生；<code>csv</code> / <code>txt</code> 对所有类型通用。</p>
 <h3>错误码</h3>
 <table>
 <tr><th>HTTP</th><th>code</th><th>说明</th></tr>
@@ -72,7 +92,7 @@ curl -s -X POST https://你的域名/api/v1/redeem \
 <tr><td>500</td><td><code>server_error</code></td><td>服务器内部错误。</td></tr>
 </table>
 <h3>限流与限制</h3>
-<p>每个密钥 120 次/分钟；请求体上限 256 KB；密钥可在后台设置有效期和 IP 白名单，停用后立即生效。CDK 的次数、有效期与并发限制与网页端一致。</p>
+<p>每个密钥 120 次/分钟；请求体上限 256 KB；密钥可在后台设置有效期和 IP 白名单，停用后立即生效。CDK 的次数、有效期与并发限制与网页端一致。账号工具任务（含邮箱转换格式）每成功处理 1 个账号扣 1 次、失败不扣次；需要手机号验证的账号会失败且不扣次。</p>
 </section>
 <footer><span>仅限本人或经授权的短信验证，请勿用于违规用途。</span><a hidden href="/admin"><i data-i="LockKeyhole" data-size="14"></i>管理后台</a></footer>
 </div></main>

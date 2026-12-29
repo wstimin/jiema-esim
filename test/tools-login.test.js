@@ -27,11 +27,7 @@ test('tools login kind stores Codex tokens and exports sub2api / cpa formats', a
   const s = openStore(':memory:', randomBytes(32), undefined, async args => { seen = args; return {tokens, code: 'ok'} })
   t.after(() => s.close())
   s.admin('toolsSettings', {enabled: 'on', price: '0'})
-  // 邮箱转换格式 has its own enable switch (off by default)
-  assert.equal(s.catalog().tools.login.enabled, false)
-  await assert.rejects(s.toolsSubmit({kind: 'login', accounts: [{email: 'a@b.com', password: 'pw', secret: '', sms_url: 'http://x/code'}]}), /邮箱转换格式暂未开放/)
-  s.admin('toolsLoginSettings', {enabled: 'on', cdk: '', price: '9.9'})
-  assert.equal(s.catalog().tools.login.enabled, true); assert.equal(s.catalog().tools.login.cdk, false)
+  assert.equal('login' in s.catalog().tools, false)
   const out = await s.toolsSubmit({kind: 'login', accounts: [{email: 'a@b.com', password: 'pw', secret: '', sms_url: 'http://x/code'}]})
   await s.tick()
   const job = await waitDone(s, out.job_id, out.token)
@@ -92,22 +88,17 @@ test('tools login kind stores Codex tokens and exports sub2api / cpa formats', a
   assert.equal(Buffer.from(v1cpa.data.content, 'base64').subarray(0, 2).toString(), 'PK')
 })
 
-test('tools login kind has its own CDK switch independent from account tools', async t => {
+test('tools login kind shares the account-tools enable and CDK switch', async t => {
   const s = openStore(':memory:', randomBytes(32), undefined, async () => ({tokens, code: 'ok'}))
   t.after(() => s.close())
   const acc = [{email: 'a@b.com', password: 'pw', secret: '', sms_url: 'http://x/code'}]
-  // account-tools CDK on, login CDK off → login is free without code
+  // board closed → login is closed too
+  await assert.rejects(s.toolsSubmit({kind: 'login', accounts: acc}), /账号工具暂未开放/)
+  // CDK on → login needs a TK code and charges 1 use on success
   s.admin('toolsSettings', {enabled: 'on', cdk: 'on', price: '9.9'})
-  s.admin('toolsLoginSettings', {enabled: 'on', cdk: '', price: '9.9'})
-  assert.equal(s.catalog().tools.cdk, true); assert.equal(s.catalog().tools.login.cdk, false)
-  const free = await s.toolsSubmit({kind: 'login', accounts: acc})
-  assert.equal(free.total, 1)
-  // account-tools CDK off, login CDK on → login needs a TK code and charges 1 use on success
-  s.admin('toolsSettings', {enabled: 'on', cdk: '', price: '0'})
-  s.admin('toolsLoginSettings', {enabled: 'on', cdk: 'on', price: '9.9'})
-  assert.equal(s.catalog().tools.cdk, false); assert.equal(s.catalog().tools.login.cdk, true)
+  assert.equal(s.catalog().tools.cdk, true)
   await assert.rejects(s.toolsSubmit({kind: 'login', accounts: acc}), /请检查必填字段|兑换码无效/)
-  const code = s.admin('toolsIssue', {name: '登录卡', uses: 1, price: '9.9', count: 1}).codes[0]
+  const code = s.admin('toolsIssue', {name: '账号工具卡', uses: 1, price: '9.9', count: 1}).codes[0]
   const out = await s.toolsSubmit({kind: 'login', code, accounts: acc})
   await s.tick()
   const job = await waitDone(s, out.job_id, out.token)
@@ -115,7 +106,8 @@ test('tools login kind has its own CDK switch independent from account tools', a
   const card = s.admin('overview', {}).toolsCards.find(c => code.endsWith(c.tail))
   assert.equal(card.used, 1)
   await assert.rejects(s.toolsSubmit({kind: 'login', code, accounts: acc}), /剩余次数不足|次数已用完/)
-  // turning the login entry off rejects login submissions again
-  s.admin('toolsLoginSettings', {enabled: '', cdk: 'on', price: '9.9'})
-  await assert.rejects(s.toolsSubmit({kind: 'login', code, accounts: acc}), /邮箱转换格式暂未开放/)
+  // CDK off → login is free again
+  s.admin('toolsSettings', {enabled: 'on', cdk: '', price: '0'})
+  const free = await s.toolsSubmit({kind: 'login', accounts: acc})
+  assert.equal(free.total, 1)
 })

@@ -47,7 +47,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price,tools_login_enabled,tools_login_cdk,tools_login_price,api_doc FROM settings')
+  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price,api_doc FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -85,9 +85,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('settings','tools_enabled INTEGER DEFAULT 0')
   add('settings','tools_cdk INTEGER DEFAULT 0')
   add('settings','tools_price INTEGER DEFAULT 0')
-  add('settings','tools_login_enabled INTEGER DEFAULT 0')
-  add('settings','tools_login_cdk INTEGER DEFAULT 0')
-  add('settings','tools_login_price INTEGER DEFAULT 0')
   add('settings','api_doc INTEGER DEFAULT 1')
   add('settings','notice TEXT')
   db.exec("CREATE TABLE IF NOT EXISTS tools_cards(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,tail TEXT,name TEXT,total INTEGER DEFAULT 1,used INTEGER DEFAULT 0,price INTEGER DEFAULT 0,state TEXT DEFAULT 'active',note TEXT,created INTEGER,last INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS tools_jobs(id INTEGER PRIMARY KEY,hash TEXT,token TEXT,cdk_hash TEXT,cdk_tail TEXT,kind TEXT,status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);CREATE TABLE IF NOT EXISTS tools_accounts(id INTEGER PRIMARY KEY,job_id INTEGER,kind TEXT,email TEXT,password TEXT,secret TEXT,sms_url TEXT,new_email TEXT,new_sms_url TEXT,status TEXT DEFAULT 'pending',step TEXT,result TEXT,created INTEGER,finished INTEGER)")
@@ -137,8 +134,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
-    const {brand,contact,notice,buy_url,tools_enabled,tools_cdk,tools_login_enabled,tools_login_cdk,api_doc}=settings()
-    return {brand,contact,notice:notice||'',buyUrl:buy_url||'',apiDoc:!!api_doc,tools:{enabled:!!tools_enabled,cdk:!!tools_cdk,login:{enabled:!!tools_login_enabled,cdk:!!tools_login_cdk}},products}
+    const {brand,contact,notice,buy_url,tools_enabled,tools_cdk,api_doc}=settings()
+    return {brand,contact,notice:notice||'',buyUrl:buy_url||'',apiDoc:!!api_doc,tools:{enabled:!!tools_enabled,cdk:!!tools_cdk},products}
   }
   const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
   const cardUntilOf=(c,plan)=>{if(!plan||plan.validity==='forever')return null;const start=plan.validity==='issue'?c.created:c.firstAt;return start==null?null:start+(plan.days+Number(c.extraDays||0))*86400000}
@@ -494,13 +491,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const price=Math.round(decimal(b.price,999999)*100)
         check(price>=0,'请检查价格')
         run('UPDATE settings SET tools_enabled=?,tools_cdk=?,tools_price=? WHERE id=1',enabled,cdk,price)
-        return {ok:true,enabled:!!enabled,cdk:!!cdk,price}
-      }
-      case 'toolsLoginSettings':{
-        const enabled=b.enabled?1:0,cdk=b.cdk?1:0
-        const price=Math.round(decimal(b.price,999999)*100)
-        check(price>=0,'请检查价格')
-        run('UPDATE settings SET tools_login_enabled=?,tools_login_cdk=?,tools_login_price=? WHERE id=1',enabled,cdk,price)
         return {ok:true,enabled:!!enabled,cdk:!!cdk,price}
       }
       case 'toolsIssue':{
@@ -1068,9 +1058,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const TOOLS_CONCURRENCY=3
   let toolsActive=0
   const toolsCfg=()=>{
-    const r=one('SELECT tools_enabled,tools_cdk,tools_price,tools_login_enabled,tools_login_cdk,tools_login_price FROM settings WHERE id=1')||{}
-    return {enabled:!!r.tools_enabled,cdk:!!r.tools_cdk,price:Number(r.tools_price||0),
-      loginEnabled:!!r.tools_login_enabled,loginCdk:!!r.tools_login_cdk,loginPrice:Number(r.tools_login_price||0)}
+    const r=one('SELECT tools_enabled,tools_cdk,tools_price FROM settings WHERE id=1')||{}
+    return {enabled:!!r.tools_enabled,cdk:!!r.tools_cdk,price:Number(r.tools_price||0)}
   }
   const toolsCardOf=code=>one('SELECT * FROM tools_cards WHERE hash=?',codeHash(String(code||'')))
   const codeWaiters=new Map()
@@ -1120,7 +1109,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     check(cfg.enabled,'账号工具暂未开放')
     const kind=['email','2fa','change2fa','login'].includes(b.kind)?b.kind:''
     check(kind,'请选择操作类型')
-    if(kind==='login')check(cfg.loginEnabled,'邮箱转换格式暂未开放')
     const raw=Array.isArray(b.accounts)?b.accounts.filter(a=>a&&typeof a==='object'):[]
     check(raw.length>0&&raw.length<=200,'账号数量须在 1 至 200 之间')
     const accounts=raw.map(a=>{
@@ -1139,8 +1127,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       return row
     })
     let card=null
-    const needCdk=kind==='login'?cfg.loginCdk:cfg.cdk
-    if(needCdk){
+    if(cfg.cdk){
       card=forcedHash?one('SELECT * FROM tools_cards WHERE hash=?',forcedHash):toolsCardOf(field(b.code,80))
       check(card&&card.state==='active','兑换码无效或已停用')
       const left=card.total-card.used-toolsInflight(card.hash)

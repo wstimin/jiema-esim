@@ -33,7 +33,7 @@ function setPhase(p){
     const m={1:['locked','未验证 CDK'],2:['ok','已就绪'],3:['run','处理中'],4:['done','已完成']}[p]||['locked','未验证 CDK']
     badge.dataset.state=m[0];badge.textContent=m[1]
   }
-  if(p>=2&&site&&site.tools&&!site.tools.cdk&&!(site.tools.login&&site.tools.login.cdk)){const chip=$('#card1 [data-chip]');if(chip)chip.textContent='无需验证'}
+  if(p>=2&&site&&site.tools&&!site.tools.cdk){const chip=$('#card1 [data-chip]');if(chip)chip.textContent='无需验证'}
 }
 document.querySelectorAll('.step-card').forEach(c=>c.addEventListener('click',()=>{
   if(c.dataset.state!=='locked')return
@@ -51,17 +51,13 @@ async function load(){
   const tools=site.tools||{}
   if(!tools.enabled){$('#closed').hidden=false;$('#app').hidden=true;return}
   $('#closed').hidden=true;$('#app').hidden=false
-  const loginOn=!!(tools.login&&tools.login.enabled)
-  const loginTab=$('#loginTab');if(loginTab)loginTab.hidden=!loginOn
-  if(!loginOn&&kind==='login')kind='2fa'
-  const anyCdk=!!tools.cdk||!!(tools.login&&tools.login.cdk)
-  $('#cdkBox').hidden=!anyCdk
-  $('#freeTip').hidden=anyCdk
+  $('#cdkBox').hidden=!tools.cdk
+  $('#freeTip').hidden=!!tools.cdk
   showKind(kind)
   setPhase(tools.cdk?1:2)
   try{
     const saved=JSON.parse(sessionStorage.getItem(STORE_KEY)||'null')
-    if(saved&&saved.code&&anyCdk){$('#code').value=saved.code;await checkCode(saved.code,true)}
+    if(saved&&saved.code&&tools.cdk){$('#code').value=saved.code;await checkCode(saved.code,true)}
     if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;setPhase(3);poll()}
   }catch{}
 }
@@ -79,9 +75,7 @@ function showKind(k){
 }
 $('#kindTabs').onclick=ev=>{
   const b=ev.target.closest('button[data-kind]')
-  if(!b)return
-  showKind(b.dataset.kind)
-  if(kind==='login'&&site&&site.tools&&site.tools.login&&site.tools.login.cdk&&!cdk)notify('邮箱转换格式需要兑换码，请先验证 CDK')
+  if(b)showKind(b.dataset.kind)
 }
 
 function linesOf(raw){return String(raw||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean)}
@@ -244,8 +238,7 @@ $('#code').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();
 
 async function submit(){
   if(busy)return
-  const needCdk=kind==='login'?!!(site.tools.login&&site.tools.login.cdk):!!site.tools.cdk
-  if(needCdk&&!cdk)return notify('请先验证兑换码')
+  if(site.tools.cdk&&!cdk)return notify('请先验证兑换码')
   const parsed=kind==='2fa'?parse2fa($('#accounts2fa').value):kind==='change2fa'?parseChange2fa($('#accountsChange').value):kind==='login'?parseLogin($('#accountsLogin').value):parseEmail($('#accountsEmail').value)
   if(parsed.invalid.length)return notify('第 '+parsed.invalid.slice(0,5).join('、')+' 行格式无效，请检查后重试')
   if(!parsed.accounts.length)return notify('请填写账号')
@@ -253,7 +246,7 @@ async function submit(){
   busy=true;$('#submit').disabled=true
   try{
     const body={kind,accounts:parsed.accounts}
-    if(cdk)body.code=cdk.code
+    if(site.tools.cdk)body.code=cdk.code
     const r=await api('tools/submit',body)
     jobId=r.job_id;jobToken=r.token||'';saveJob()
     $('#cntTotal').textContent=r.total
