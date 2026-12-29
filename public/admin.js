@@ -221,11 +221,16 @@ function toolsAdmin(){
       j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—'
     ]),'暂无账号工具任务'))
 }
+let autoExportFmt='csv'
+const AUTO_EXPORT_EXT={csv:'.csv',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
+const AUTO_EXPORT_OPTS=[['csv','CSV 表格'],['sub2api','sub2api 数据包'],['cpa','CLIProxyAPI 压缩包'],['cpa-text','CLIProxyAPI 文本'],['cockpit','cockpit-tools']]
 function autoJobsPage(){
   const jobs=d.autoJobs||[]
-  return block(toolbar('账号、CDK 尾号','',{})+table('任务|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间',jobs.map(j=>[
+  const fmtSelect='<select id="autoExportFmt" aria-label="导出格式">'+AUTO_EXPORT_OPTS.map(([k,v])=>'<option value="'+k+'"'+(k===autoExportFmt?' selected':'')+'>'+v+'</option>').join('')+'</select>'
+  return block(toolbar('账号、CDK 尾号',fmtSelect,{})+table('任务|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间|导出',jobs.map(j=>[
     '#'+j.id,e(j.cdk_tail||j.tail||'—'),tag(j.status==='done'?'done':j.status==='running'?'waiting':j.status==='cancelled'?'closed':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}[j.status]||j.status),
-    j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—']),'暂无自动接码任务'))
+    j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—',
+    btn('autoExport',j.id,'下载')+btn('autoCopy',j.id,'复制')]),'暂无自动接码任务'))
 }
 function orders(){
   return batchBar(selectedOrders.size,
@@ -538,6 +543,7 @@ async function syncAll(){
   await refresh()
 }
 document.onchange=ev=>{
+  if(ev.target.id==='autoExportFmt')autoExportFmt=ev.target.value
   if(ev.target.matches('#search select'))ev.target.form.requestSubmit()
   if(ev.target.matches('[data-pick]')){
     const set=pickSet(),cid=Number(ev.target.dataset.pick)
@@ -656,6 +662,18 @@ document.addEventListener('click',ev=>{
       const r=await post('exportCards',{...pager,q:pager.q,state:pager.state})
       saveText('CDK-'+new Date().toISOString().slice(0,10)+'.csv',r.csv)
       return notify('已导出 '+r.count+' 张 CDK')
+    }
+    if(action==='autoExport'||action==='autoCopy'){
+      const fmt=autoExportFmt,use=action==='autoCopy'&&fmt==='cpa'?'cpa-text':fmt
+      const url='/api/admin/autoExport?job_id='+encodeURIComponent(id)+'&format='+encodeURIComponent(use)
+      if(action==='autoExport'){
+        const a=document.createElement('a');a.href=url;a.download='auto-job-'+id+(AUTO_EXPORT_EXT[fmt]||'.json');a.click()
+        return
+      }
+      const res=await fetch(url)
+      if(!res.ok){let m='导出失败';try{m=(await res.json()).error||m}catch{}return notify(m)}
+      await copy(await res.text())
+      return
     }
     if(action==='batchSourcesUp'||action==='batchSourcesDown'){
       if(!selectedSources.size)return notify('请先勾选供应商')

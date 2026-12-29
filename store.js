@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite'
 import {gptLogin,PhoneRejectedError} from './gpt.js'
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
+import {crc32} from 'node:zlib'
 import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
 import {market,planDetails,limitUSD,chinaDay} from './market.js'
 import {openProjects} from './projects.js'
@@ -823,9 +824,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,now,id)
     return {ok:true}
   }
-  async function autoExport(jobId,token){
-    const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
-    check(job,'作业不存在')
+  function autoCsv(job){
     const rows=all('SELECT account,type,phone,code,status,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
     const header='账号,类型,手机号,验证码,状态,结果,创建时间,完成时间,访问令牌,刷新令牌\n'
     const body=rows.map(r=>{
@@ -834,6 +833,139 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       return [r.account,r.type||'auto',r.phone||'',r.code||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).concat([at,rt].map(v=>'"'+String(v).replace(/"/g,'""')+'"')).join(',')
     }).join('\n')
     return header+body
+  }
+  // ---------- 账号导出：sub2api / CLIProxyAPI(cpa) / cockpit-tools ----------
+  const EXPORT_CLIENT_ID='app_EMoamEEZ73f0CkXaXp7hrann'
+  const rfc3339=ms=>new Date(ms).toISOString().replace(/\.\d{3}Z$/,'Z')
+  function jwtPayload(token){
+    const seg=String(token||'').split('.')[1]
+    if(!seg)return null
+    try{return JSON.parse(Buffer.from(seg.replace(/-/g,'+').replace(/_/g,'/'),'base64').toString('utf8'))}catch{return null}
+  }
+  function exportRecords(jobId){
+    const rows=all("SELECT account,created,finished,tokens FROM auto_accounts WHERE job_id=? AND tokens IS NOT NULL AND length(tokens)>0 ORDER BY id",jobId)
+    const out=[]
+    for(const r of rows){
+      let t
+      try{t=JSON.parse(decrypt(r.tokens))}catch{continue}
+      if(!t||typeof t!=='object'||typeof t.access_token!=='string'||!t.access_token)continue
+      const idc=jwtPayload(t.id_token)||{}, acc=jwtPayload(t.access_token)||{}
+      const ia=idc['https://api.openai.com/auth']||{}, aa=acc['https://api.openai.com/auth']||{}
+      const orgs=Array.isArray(ia.organizations)?ia.organizations:[]
+      const def=orgs.find(o=>o&&o.is_default)||orgs[0]
+      const exp=Number(acc.exp)||0
+      out.push({
+        email:String(idc.email||r.account||'').trim(),
+        accountId:String(ia.chatgpt_account_id||aa.chatgpt_account_id||'').trim(),
+        userId:String(ia.chatgpt_user_id||aa.chatgpt_user_id||ia.user_id||aa.user_id||'').trim(),
+        plan:String(ia.chatgpt_plan_type||aa.chatgpt_plan_type||'').trim(),
+        org:String((def&&def.id)||aa.poid||'').trim(),
+        expiresAt:exp?rfc3339(exp*1000):'',
+        accessToken:t.access_token,
+        refreshToken:typeof t.refresh_token==='string'?t.refresh_token:'',
+        idToken:typeof t.id_token==='string'?t.id_token:'',
+        finished:Number(r.finished)||Number(r.created)||Date.now()
+      })
+    }
+    return out
+  }
+  function sub2apiExport(records){
+    return {type:'sub2api-data',version:1,exported_at:new Date().toISOString(),proxies:[],accounts:records.map(x=>{
+      const credentials={access_token:x.accessToken}
+      if(x.refreshToken)credentials.refresh_token=x.refreshToken
+      if(x.idToken)credentials.id_token=x.idToken
+      if(x.email)credentials.email=x.email
+      if(x.accountId)credentials.chatgpt_account_id=x.accountId
+      if(x.userId)credentials.chatgpt_user_id=x.userId
+      if(x.org)credentials.organization_id=x.org
+      if(x.plan)credentials.plan_type=x.plan
+      if(x.expiresAt)credentials.expires_at=x.expiresAt
+      credentials.client_id=EXPORT_CLIENT_ID
+      return {name:x.email||x.accountId||'codex',platform:'openai',type:'oauth',credentials,concurrency:0,priority:0,auto_pause_on_expired:true}
+    })}
+  }
+  function cpaAuthFile(x){
+    const o={type:'codex',id_token:x.idToken,access_token:x.accessToken,refresh_token:x.refreshToken,account_id:x.accountId,last_refresh:rfc3339(x.finished),email:x.email,expired:x.expiresAt}
+    if(x.plan)o.plan_type=x.plan
+    return o
+  }
+  function cpaFiles(records){
+    const used=new Map()
+    return records.map(x=>{
+      const hash=x.accountId?createHash('sha256').update(x.accountId).digest('hex').slice(0,8):''
+      const plan=String(x.plan||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'')
+      const email=String(x.email||'').replace(/[^a-zA-Z0-9@._+-]+/g,'_')
+      const parts=['codex'];if(hash)parts.push(hash);if(email)parts.push(email);if(plan)parts.push(plan)
+      let name=parts.join('-')+'.json'
+      const n=(used.get(name)||0)+1;used.set(name,n)
+      if(n>1)name=name.replace(/\.json$/,'-'+n+'.json')
+      return {name,pretty:JSON.stringify(cpaAuthFile(x),null,2)+'\n',line:JSON.stringify(cpaAuthFile(x))}
+    })
+  }
+  function cockpitExport(records){
+    return records.map(x=>{
+      let seed=x.email;if(x.accountId)seed+='|'+x.accountId;if(x.org)seed+='|'+x.org
+      const sec=Math.floor(x.finished/1000)
+      const o={id:'codex_'+createHash('md5').update(seed).digest('hex'),email:x.email,auth_mode:'oauth'}
+      if(x.userId)o.user_id=x.userId
+      if(x.plan)o.plan_type=x.plan
+      if(x.accountId)o.account_id=x.accountId
+      if(x.org)o.organization_id=x.org
+      o.tokens={id_token:x.idToken,access_token:x.accessToken}
+      if(x.refreshToken)o.tokens.refresh_token=x.refreshToken
+      o.token_generation=0;o.token_updated_at=sec;o.token_source_mode='managed';o.requires_reauth=false
+      o.created_at=sec;o.last_used=sec
+      return o
+    })
+  }
+  function zipStore(files){
+    const parts=[],central=[];let offset=0
+    const now=new Date()
+    const time=((now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1))&0xffff
+    const date=(((now.getFullYear()-1980)<<9)|((now.getMonth()+1)<<5)|now.getDate())&0xffff
+    for(const f of files){
+      const name=Buffer.from(f.name,'utf8'),data=Buffer.from(f.pretty,'utf8')
+      const crc=crc32(data),size=data.length
+      const local=Buffer.alloc(30)
+      local.writeUInt32LE(0x04034b50,0);local.writeUInt16LE(20,4);local.writeUInt16LE(0x0800,6);local.writeUInt16LE(0,8)
+      local.writeUInt16LE(time,10);local.writeUInt16LE(date,12);local.writeUInt32LE(crc,14)
+      local.writeUInt32LE(size,18);local.writeUInt32LE(size,22);local.writeUInt16LE(name.length,26);local.writeUInt16LE(0,28)
+      parts.push(local,name,data)
+      const cd=Buffer.alloc(46)
+      cd.writeUInt32LE(0x02014b50,0);cd.writeUInt16LE(20,4);cd.writeUInt16LE(20,6);cd.writeUInt16LE(0x0800,8);cd.writeUInt16LE(0,10)
+      cd.writeUInt16LE(time,12);cd.writeUInt16LE(date,14);cd.writeUInt32LE(crc,16);cd.writeUInt32LE(size,20);cd.writeUInt32LE(size,24)
+      cd.writeUInt16LE(name.length,28);cd.writeUInt16LE(0,30);cd.writeUInt16LE(0,32);cd.writeUInt16LE(0,34);cd.writeUInt16LE(0,36);cd.writeUInt32LE(0,38);cd.writeUInt32LE(offset,42)
+      central.push(cd,name)
+      offset+=30+name.length+size
+    }
+    const cdSize=central.reduce((n,b)=>n+b.length,0)
+    const eocd=Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50,0);eocd.writeUInt16LE(0,4);eocd.writeUInt16LE(0,6);eocd.writeUInt16LE(files.length,8);eocd.writeUInt16LE(files.length,10)
+    eocd.writeUInt32LE(cdSize,12);eocd.writeUInt32LE(offset,16);eocd.writeUInt16LE(0,20)
+    return Buffer.concat([...parts,...central,eocd])
+  }
+  function autoExportFile(job,format){
+    const records=exportRecords(job.id),base='auto-job-'+job.id
+    if(format==='sub2api')return {filename:base+'-sub2api.json',type:'application/json;charset=utf-8',body:JSON.stringify(sub2apiExport(records),null,2)+'\n'}
+    if(format==='cockpit')return {filename:base+'-cockpit.json',type:'application/json;charset=utf-8',body:JSON.stringify(cockpitExport(records),null,2)+'\n'}
+    if(format==='cpa'||format==='cpa-text'){
+      const files=cpaFiles(records)
+      if(format==='cpa-text')return {filename:base+'-cpa.jsonl',type:'application/x-ndjson;charset=utf-8',body:files.map(f=>f.line).join('\n')+(files.length?'\n':'')}
+      return {filename:base+'-cpa.zip',type:'application/zip',body:zipStore(files)}
+    }
+    throw new Problem('不支持的导出格式')
+  }
+  async function autoExport(jobId,token,format){
+    const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
+    check(job,'作业不存在')
+    if(format&&format!=='csv')return autoExportFile(job,format)
+    return autoCsv(job)
+  }
+  function adminAutoExport(jobId,format){
+    const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(jobId))
+    check(job,'作业不存在')
+    if(!format||format==='csv')return {filename:'auto-job-'+job.id+'.csv',type:'text/csv;charset=utf-8',body:autoCsv(job)}
+    return autoExportFile(job,format)
   }
   function adminAutoJobs(b){
     const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
@@ -1001,6 +1133,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")||!!one("SELECT 1 FROM tools_jobs WHERE status IN ('pending','running') LIMIT 1")
   return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),
-    autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs,
+    autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs,adminAutoExport,
     toolsValidate,toolsSubmit,toolsJob,toolsExport}
 }

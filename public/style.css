@@ -80,3 +80,5 @@ article{padding:15px 19px;border:1px solid #e6e5ff;background:#fafaff;border-rad
 .countryLabel{display:inline-flex;align-items:center;vertical-align:middle;gap:7px;min-width:0;overflow-wrap:anywhere;pointer-events:none}
 .countryLabel svg{flex:none}
 .countryLabel svg:not(.ic){border-radius:2px;box-shadow:0 0 0 1px #1829451c}
+
+#exportRow select{width:auto;margin:0;flex:1 1 150px;min-width:0}#exportRow button{flex:none}

@@ -176,10 +176,6 @@ async function poll(){
     $('#jobProgress').value=accounts.length?Math.round(sum/accounts.length):(st==='done'?100:0)
     if(st==='done'||st==='failed'||st==='cancelled'){
       $('#exportRow').hidden=false
-      $('#export').onclick=()=>{
-        const url='/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)
-        const a=document.createElement('a');a.href=url;a.download='auto-job-'+jobId+'.csv';a.click()
-      }
       return
     }
   }catch(e){notify('进度查询失败：'+(e.message||''))}
@@ -193,9 +189,20 @@ async function storeFetchJob(id){
   if(!res.ok)return null
   return res.json()
 }
+const EXPORT_EXT={csv:'.csv',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
+const exportFmt=()=>{const s=$('#exportFmt');return s&&EXPORT_EXT[s.value]?s.value:'csv'}
+const exportUrl=fmt=>'/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)+'&format='+encodeURIComponent(fmt)
 $('#export').onclick=()=>{
-  const url='/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)
-  const a=document.createElement('a');a.href=url;a.download='auto-job-'+jobId+'.csv';a.click()
+  const fmt=exportFmt()
+  const a=document.createElement('a');a.href=exportUrl(fmt);a.download='auto-job-'+jobId+EXPORT_EXT[fmt];a.click()
+}
+$('#exportCopy').onclick=async()=>{
+  const fmt=exportFmt(),use=fmt==='cpa'?'cpa-text':fmt
+  try{
+    const res=await fetch(exportUrl(use))
+    if(!res.ok){let m='导出失败';try{m=(await res.json()).error||m}catch{}return notify(m)}
+    await copy(await res.text())
+  }catch{notify('复制失败，请检查网络后重试')}
 }
 $('#accountList').onclick=async ev=>{
   const b=ev.target.closest('[data-copy]')

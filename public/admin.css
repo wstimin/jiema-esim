@@ -302,3 +302,5 @@ td [data-action=balance]{margin-left:12px}
  .accessLine button{width:100%}
  .accessLine div{flex:1 1 150px}
 }
+
+#view .tools select{width:auto;margin:0}

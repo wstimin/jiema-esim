@@ -37,6 +37,10 @@ export function createApp(store,adminKey,secure=true,options={}) {
     if(!limits.has(key)||limits.get(key).minute!==minute)limits.set(key,{minute,count:0})
     return ++limits.get(key).count>n
   }
+  function sendDownload(res,file){
+    res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':'attachment;filename="'+file.filename+'"'})
+    return res.end(file.body)
+  }
   return createServer(async(req,res)=>{
     const url=req.url.split('?')[0]
     const remote=req.socket.remoteAddress||''
@@ -73,9 +77,9 @@ export function createApp(store,adminKey,secure=true,options={}) {
       // 自动接码 API（允许 GET，但查询作业必须携带作业凭证 token）
       if(url==='/api/auto/export'){
         const q=new URL(req.url,'http://x').searchParams
-        const csv=await store.autoExport(Number(q.get('job_id')),q.get('token'))
-        res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="auto-job-'+q.get('job_id')+'.csv"'})
-        return res.end(csv)
+        const fmt=String(q.get('format')||'csv').toLowerCase()
+        const out=await store.autoExport(Number(q.get('job_id')),q.get('token'),fmt)
+        return sendDownload(res,typeof out==='string'?{filename:'auto-job-'+Number(q.get('job_id')||0)+'.csv',type:'text/csv;charset=utf-8',body:out}:out)
       }
       const autoJobMatch=url.match(/^\/api\/auto\/job\/(\d+)$/)
       if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
@@ -90,6 +94,12 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/auto/list'){
         const params=new URL(req.url,'http://x').searchParams
         return json(store.autoList(params.get('code')))
+      }
+      if(url==='/api/admin/autoExport'){
+        const q=new URL(req.url,'http://x').searchParams
+        const cookie=req.headers.cookie?.match(/(?:^|; *)mayu=([a-f0-9]+)/)?.[1]
+        if(!cookie||!(sessions.get(sessionHash(cookie))>Date.now()))return json({error:'请登录管理后台'},401)
+        return sendDownload(res,store.adminAutoExport(Number(q.get('job_id')),String(q.get('format')||'csv').toLowerCase()))
       }
       if(req.method!=='POST'||req.headers['content-type']!=='application/json'||
         (req.headers.origin && new URL(req.headers.origin).host!==req.headers.host))return json({error:'请求来源不匹配'},403)
