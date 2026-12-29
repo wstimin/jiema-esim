@@ -122,6 +122,15 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   db.exec("UPDATE orders SET card_tail=(SELECT tail FROM cards WHERE cards.id=orders.cid) WHERE card_tail IS NULL AND cid IS NOT NULL")
   db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
     UPDATE orders SET provider=(SELECT name FROM sources WHERE id=orders.pid) WHERE provider IS NULL;`)
+  db.exec(`CREATE INDEX IF NOT EXISTS card_gid ON cards(gid);
+    CREATE INDEX IF NOT EXISTS card_expires ON cards(expires);
+    CREATE INDEX IF NOT EXISTS auto_acc_job ON auto_accounts(job_id,status);
+    CREATE INDEX IF NOT EXISTS tools_acc_job ON tools_accounts(job_id,status);
+    CREATE INDEX IF NOT EXISTS tools_job_status ON tools_jobs(status);
+    CREATE INDEX IF NOT EXISTS tools_job_cdk ON tools_jobs(cdk_hash);
+    CREATE INDEX IF NOT EXISTS phone_order_acc ON phone_orders(account_id,state);
+    CREATE INDEX IF NOT EXISTS phone_order_state ON phone_orders(state,last);
+    CREATE INDEX IF NOT EXISTS order_state_day ON orders(state,day);`)
   const registry=openDirectory({db,one,all,run})
   const source=id=>{
     const p=one('SELECT * FROM sources WHERE id=?',Number(id))
@@ -152,15 +161,32 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }
     return {...c,mode:c.mode||'manual',total,used,until,view}
   }
-  function cardQuery(b){
+  // Same view rules as cardView(), expressed in SQL so state filters and LIMIT/OFFSET run inside SQLite.
+  const CARD_VIEW_SQL=`CASE
+    WHEN c.state IN ('void','refunded','review','buying','waiting') THEN c.state
+    WHEN json_extract(g.plan,'$.validity') IS NOT NULL AND json_extract(g.plan,'$.validity')<>'forever'
+      AND (CASE json_extract(g.plan,'$.validity') WHEN 'issue' THEN c.created ELSE c.firstAt END) IS NOT NULL
+      AND (CASE json_extract(g.plan,'$.validity') WHEN 'issue' THEN c.created ELSE c.firstAt END)+(coalesce(json_extract(g.plan,'$.days'),0)+coalesce(c.extraDays,0))*86400000<=?
+      THEN 'expired'
+    WHEN coalesce(c.used,0)>=coalesce(json_extract(g.plan,'$.uses'),1) THEN 'usedup'
+    WHEN c.state='done' THEN 'done'
+    ELSE 'fresh'
+  END`
+  const CARD_COLS='SELECT c.id,c.tail,c.state,c.used,c.revision,c.created,c.firstAt,c.started,c.expires,c.ref,c.cost,c.note,c.extraDays,c.mode,c.gid,g.name,g.region,g.fx,c.sale AS price,g.plan,p.name AS provider,p.kind'
+  function cardWhere(b,now){
     const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
     let where=join+"WHERE (p.kind IS NULL OR p.kind!='demo')"
     const args=[]
     if(q){where+=' AND (c.tail LIKE ? OR c.tail LIKE ? OR g.name LIKE ? OR c.note LIKE ?)';const like='%'+q+'%';args.push(like,'%'+q.slice(-6)+'%',like,like)}
     if(Number(b.goods)){where+=' AND c.gid=?';args.push(Number(b.goods))}
     if(['auto','manual'].includes(b.mode)){where+=' AND coalesce(c.mode,g.mode)=?';args.push(b.mode)}
+    if(b.state){where+=' AND ('+CARD_VIEW_SQL+')=?';args.push(now,String(b.state))}
+    return {where,args}
+  }
+  function cardQuery(b){
     const now=Date.now()
-    return all('SELECT c.id,c.tail,c.state,c.used,c.revision,c.created,c.firstAt,c.started,c.expires,c.ref,c.cost,c.note,c.extraDays,c.mode,c.gid,g.name,g.region,g.fx,c.sale AS price,g.plan,p.name AS provider,p.kind'+where+' ORDER BY c.id DESC',...args).map(c=>cardView(c,now))
+    const {where,args}=cardWhere(b,now)
+    return all(CARD_COLS+where+' ORDER BY c.id DESC',...args).map(c=>cardView(c,now))
   }
   function csvCell(v){
     let t=String(v??'')
@@ -176,14 +202,16 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const offset=Number.isInteger(+b.page)&&b.page>0&&b.page<=1e7?(b.page-1)*size:0
         const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
         const state=String(b.state||'')
-        const rows=cardQuery(b)
-        const list=state?rows.filter(c=>c.view===state):rows
+        const now=Date.now()
+        const {where,args}=cardWhere(b,now)
+        const cardCount=one('SELECT count(*) n'+where,...args).n
+        const cards=all(CARD_COLS+where+' ORDER BY c.id DESC LIMIT ? OFFSET ?',...args,size,offset).map(c=>cardView(c,now))
         return {...settings(),slug:slug(),strategy:registry.strategy(),
           sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
           goods:all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
           ...orders.report(b,{args:['%'+q.slice(-6),'%'+q+'%',state,state],size,offset}),
-          cardCount:list.length,
-          cards:list.slice(offset,offset+size),
+          cardCount,
+          cards,
           toolsCards:all('SELECT id,tail,name,total,used,price,state,created,last FROM tools_cards ORDER BY id DESC LIMIT 500'),
           toolsJobs:all('SELECT id,cdk_tail,kind,status,total,success,fail,created,finished FROM tools_jobs ORDER BY id DESC LIMIT 100'),
           apiKeys:apiKeyList()
@@ -1229,12 +1257,19 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         toolsRunAccount(job,acc).catch(()=>{}).finally(()=>{toolsActive--})
       }
     }
-  }  async function tick(){
-    listings.sync().catch(()=>{})
-    await orders.tick()
-    autoProcess().catch(()=>{})
-    phoneRefundProcess().catch(()=>{})
-    toolsProcess().catch(()=>{})
+  }
+  let tickBusy=false,tickCount=0
+  async function tick(){
+    if(tickBusy)return
+    tickBusy=true
+    try{
+      listings.sync().catch(()=>{})
+      await orders.tick()
+      autoProcess().catch(()=>{})
+      phoneRefundProcess().catch(()=>{})
+      toolsProcess().catch(()=>{})
+      if(++tickCount%100===0){try{db.exec('PRAGMA wal_checkpoint(PASSIVE)')}catch{}}
+    }finally{tickBusy=false}
   }
   db.exec('CREATE TABLE IF NOT EXISTS admin_password(id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash BLOB NOT NULL)')
   const sessions={

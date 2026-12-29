@@ -1,5 +1,6 @@
 import {createServer} from 'node:http'
-import {randomBytes,timingSafeEqual,scrypt} from 'node:crypto'
+import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto'
+import {gzipSync} from 'node:zlib'
 import {promisify} from 'node:util'
 import {readFileSync,mkdirSync,readdirSync} from 'node:fs'
 import {extname} from 'node:path'
@@ -29,8 +30,16 @@ export function createApp(store,adminKey,secure=true,options={}) {
     if(!record)return same(password,adminKey)
     return timingSafeEqual(await hash(password,record.salt),record.hash)
   }
-  const assets=new Map(readdirSync(new URL('./public/',import.meta.url)).map(f=>['/'+f,readFileSync(new URL('./public/'+f,import.meta.url))]))
-  const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.txt':'text/plain'}
+  const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.txt':'text/plain','.png':'image/png','.json':'application/json'}
+  const compressible=new Set(['.html','.css','.js','.svg','.txt','.json'])
+  // Preload static assets once: raw bytes, gzip variant and ETag, so every request is a memory copy.
+  const assets=new Map(readdirSync(new URL('./public/',import.meta.url)).map(f=>{
+    const body=readFileSync(new URL('./public/'+f,import.meta.url))
+    const ext=extname(f)
+    const gz=compressible.has(ext)&&body.length>1024?gzipSync(body):null
+    return ['/'+f,{body,gz,html:ext==='.html',type:types[ext]||'application/octet-stream',etag:'"'+createHash('sha1').update(body).digest('hex').slice(0,16)+'"'}]
+  }))
+  const wantsGzip=req=>/\bgzip\b/.test(String(req.headers['accept-encoding']||''))
   function limited(ip,mode,n){
     const minute=Math.floor(Date.now()/60000),key=ip+':'+mode
     if(limits.size>30000)for(const [k,v] of limits)if(v.minute!==minute)limits.delete(k)
@@ -42,7 +51,13 @@ export function createApp(store,adminKey,secure=true,options={}) {
     return res.end(file.body)
   }
   async function handleApi(req,res,url){
-    const out=(status,payload)=>{res.writeHead(status,{'Content-Type':'application/json;charset=utf-8'});res.end(JSON.stringify(payload))}
+    const out=(status,payload)=>{
+      const body=Buffer.from(JSON.stringify(payload))
+      const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store'}
+      if(body.length>1024&&wantsGzip(req)){const gz=gzipSync(body);headers['Content-Encoding']='gzip';headers['Vary']='Accept-Encoding';headers['Content-Length']=gz.length;res.writeHead(status,headers);return res.end(gz)}
+      headers['Content-Length']=body.length
+      res.writeHead(status,headers);res.end(body)
+    }
     const ok=data=>out(200,{ok:true,data})
     const fail=(status,error,code)=>out(status,{ok:false,error,code:code||'error'})
     try{
@@ -116,10 +131,12 @@ export function createApp(store,adminKey,secure=true,options={}) {
     res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')
-    res.setHeader('Cache-Control','no-store')
     function json(data,status=200){
-      res.writeHead(status,{'Content-Type':'application/json;charset=utf-8'})
-      res.end(JSON.stringify(data))
+      const body=Buffer.from(JSON.stringify(data))
+      const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store'}
+      if(body.length>1024&&wantsGzip(req)){const gz=gzipSync(body);headers['Content-Encoding']='gzip';headers['Vary']='Accept-Encoding';headers['Content-Length']=gz.length;res.writeHead(status,headers);return res.end(gz)}
+      headers['Content-Length']=body.length
+      res.writeHead(status,headers);res.end(body)
     }
     try{
       if(url.startsWith('/api/')){
@@ -130,17 +147,36 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(/^\/project-icon\/\d+$/.test(url)){
         const png=store.projectIcon(Number(url.split('/').pop()))
         if(!png)return json({},404)
-        res.writeHead(200,{'Content-Type':'image/png'})
+        res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'public, max-age=3600'})
         return res.end(png)
       }
-      if(url==='/api/catalog')return json(store.catalog())
+      if(url==='/api/catalog'){
+        const body=Buffer.from(JSON.stringify(store.catalog()))
+        const etag='"'+createHash('sha1').update(body).digest('hex').slice(0,16)+'"'
+        const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-cache','ETag':etag,'Vary':'Accept-Encoding'}
+        if(req.headers['if-none-match']===etag){res.writeHead(304,headers);return res.end()}
+        const gzip=body.length>1024&&wantsGzip(req)
+        const out=gzip?gzipSync(body):body
+        if(gzip)headers['Content-Encoding']='gzip'
+        headers['Content-Length']=out.length
+        res.writeHead(200,headers)
+        return res.end(out)
+      }
       if(url.startsWith('/api/v1/'))return await handleApi(req,res,url)
       if(!url.startsWith('/api/')){
         if(url==='/admin.html')return json({},404)
         const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url==='/tools'?'/tools.html':url==='/api-doc'?'/apidoc.html':url
-        if(!assets.has(file))return json({},404)
-        res.writeHead(200,{'Content-Type':types[extname(file)]+';charset=utf-8'})
-        return res.end(assets.get(file))
+        const asset=assets.get(file)
+        if(!asset)return json({},404)
+        // HTML stays no-store so a new release is picked up immediately; JS/CSS/SVG are cached and revalidated by ETag.
+        const headers={'Content-Type':asset.type+';charset=utf-8','Cache-Control':asset.html?'no-store':'public, max-age=0, must-revalidate','ETag':asset.etag,'Vary':'Accept-Encoding'}
+        if(!asset.html&&req.headers['if-none-match']===asset.etag){res.writeHead(304,headers);return res.end()}
+        const gzip=asset.gz&&wantsGzip(req)
+        if(gzip)headers['Content-Encoding']='gzip'
+        const body=gzip?asset.gz:asset.body
+        headers['Content-Length']=body.length
+        res.writeHead(200,headers)
+        return res.end(req.method==='HEAD'?undefined:body)
       }
       // 自动接码 API（允许 GET，但查询作业必须携带作业凭证 token）
       if(url==='/api/auto/export'){
