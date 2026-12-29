@@ -1,19 +1,50 @@
 import {$,icon,icons,api,esc,copy,notify,money,time,labels} from './common.js'
 icons()
 icons()
-let site,cdk,jobId=null,busy=false,jobToken=''
+let site,cdk,jobId=null,busy=false,jobToken='',phase=1
 const STORE_KEY='mayu.auto.job'
-function saveJob(){try{sessionStorage.setItem(STORE_KEY,JSON.stringify({jobId,token:jobToken}))}catch{}}
+function saveJob(){try{sessionStorage.setItem(STORE_KEY,JSON.stringify({jobId,token:jobToken,code:cdk?.code||''}))}catch{}}
 function clearJob(){try{sessionStorage.removeItem(STORE_KEY)}catch{}}
+function setCard(id,state){
+  const c=$('#'+id);if(!c)return
+  c.dataset.state=state
+  const chip=c.querySelector('[data-chip]');if(chip)chip.textContent={locked:'未解锁',active:'当前步骤',done:'已完成'}[state]
+  const body=c.querySelector('.step-body');if(body)body.toggleAttribute('inert',state==='locked')
+}
+function setPhase(p){
+  phase=p
+  for(const li of document.querySelectorAll('#stepper li')){
+    const n=Number(li.dataset.step)
+    li.className=n<p?'done':n===p?'active':''
+  }
+  setCard('card1',p<=1?'active':'done')
+  setCard('card2',p<2?'locked':p===2?'active':'done')
+  setCard('card3',p<3?'locked':p===3?'active':'done')
+  setCard('card4',p<4?'locked':'active')
+  const js=$('#jobStatus');if(js)js.hidden=p<3
+  const badge=$('#heroBadge')
+  if(badge){
+    const m={1:['locked','未验证 CDK'],2:['ok','CDK 已就绪'],3:['run','处理中'],4:['done','已完成']}[p]||['locked','未验证 CDK']
+    badge.dataset.state=m[0];badge.textContent=m[1]
+  }
+}
+document.querySelectorAll('.step-card').forEach(c=>c.addEventListener('click',()=>{
+  if(c.dataset.state!=='locked')return
+  notify('请先完成前面的步骤')
+  const active=document.querySelector('.step-card[data-state="active"]')
+  if(active)active.scrollIntoView({behavior:'smooth',block:'center'})
+},true))
 async function load(){
   site=await api('catalog')
   $('#brand').textContent=site.brand
   const buy=$('#buy')
   if(buy){buy.hidden=!site.buyUrl;if(site.buyUrl)buy.href=site.buyUrl}
   document.title=site.brand+' · 自动接码'
+  setPhase(1)
   try{
     const saved=JSON.parse(sessionStorage.getItem(STORE_KEY)||'null')
-    if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;$('#progress').hidden=false;poll()}
+    if(saved&&saved.code){$('#code').value=saved.code;await checkCode(saved.code,true)}
+    if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;setPhase(3);poll()}
   }catch{}
 }
 load().catch(()=>notify('暂时无法连接服务器'))
@@ -21,13 +52,12 @@ function toast(msg,tp='info'){notify(msg)}
 function reset(){
   cdk=null;jobId=null;jobToken='';clearJob()
   $('#wallet').innerHTML=''
-  $('#progress').hidden=true
-  $('#exportRow').hidden=true
-  $('#accountList').innerHTML=''
-  lastPct.clear()
+  $('#accountList').innerHTML='<div class="placeholder">提交账号后，这里显示每个账号的实时进度</div>'
+  lastIdx.clear()
   if($('#jobProgress'))$('#jobProgress').value=0
   $('#cntTotal').textContent='0';$('#cntSuccess').textContent='0';$('#cntFail').textContent='0'
   $('#jobStatus').textContent='待处理';$('#jobStatus').className='tag pending'
+  setPhase(1)
 }
 $('#paste').onclick=async()=>{
   reset()
@@ -83,9 +113,8 @@ function updateStats(){
   $('#submit').disabled=false
 }
 $('#accounts').oninput=updateStats
-async function validate(){
-  const code=$('#code').value.trim().replace(/[-\s]/g,'').toUpperCase()
-  if(!code)return notify('请输入兑换码')
+async function checkCode(code,silent){
+  if(!code){if(!silent)notify('请输入兑换码');return false}
   busy=true;$('#validate').disabled=true
   try{
     const r=await api('auto/validate',{code})
@@ -96,11 +125,17 @@ async function validate(){
       <progress value="${r.total-r.used}" max="${r.total}"></progress>
       <small>有效期 ${r.expires?time(r.expires):'永久有效'} · 自动接码后扣 1 次</small>
     </div>`
-    $('#progress').hidden=false
-    notify('CDK 验证成功，可提交账号')
+    if(phase<2)setPhase(2)
+    if(!silent)notify('CDK 验证成功，可提交账号')
+    return true
   }catch(e){
-    notify(e.message||'验证失败')
+    if(!silent)notify(e.message||'验证失败')
+    return false
   }finally{busy=false;$('#validate').disabled=false}
+}
+async function validate(){
+  const code=$('#code').value.trim().replace(/[-\s]/g,'').toUpperCase()
+  return checkCode(code,false)
 }
 $('#validate').onclick=validate
 $('#code').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();validate()}}
@@ -119,7 +154,8 @@ async function submit(){
     jobId=r.job_id;jobToken=r.token||'';saveJob()
     $('#cntTotal').textContent=r.total
     $('#jobStatus').textContent='处理中';$('#jobStatus').className='tag running'
-    $('#exportRow').hidden=true
+    lastIdx.clear();$('#accountList').innerHTML=''
+    setPhase(3)
     notify('已提交 '+r.total+' 个账号，开始自动处理')
     poll()
   }catch(e){
@@ -128,21 +164,42 @@ async function submit(){
 }
 $('#submit').onclick=submit
 let isPolling=false
-const STEP_PCTS=[
-  ['打开 GPT 登录',6],['刷新令牌',12],['提交邮箱',15],['提交密码',28],['提交 2FA 动态码',40],
-  ['等待邮箱验证码',50],['提交邮箱验证码',60],['手机号验证',64],['购买手机号',66],['提交手机号',74],
-  ['等待手机验证码',82],['提交手机验证码',90],['换取令牌',95],['登录成功',100]
-]
-const lastPct=new Map()
-function stepPct(a){
-  if(a.status==='done')return 100
-  let pct=a.status==='pending'?0:5
+const MS_LOGIN={labels:['打开登录','提交邮箱','验证身份','邮箱验证码','手机验证','换取令牌','完成'],keys:[['打开 GPT 登录'],['提交邮箱'],['提交密码','提交 2FA 动态码'],['等待邮箱验证码','提交邮箱验证码'],['手机号验证','购买手机号','提交手机号','等待手机验证码','提交手机验证码'],['换取令牌'],['登录成功']]}
+const MS_REFRESH={labels:['刷新令牌','完成'],keys:[['刷新令牌'],['登录成功']]}
+const lastIdx=new Map()
+function msState(a){
   const text=String(a.result||'')
-  for(const [key,v] of STEP_PCTS)if(text.includes(key)&&v>pct)pct=v
-  const remembered=lastPct.get(a.id)||0
-  if(pct<remembered)pct=remembered
-  lastPct.set(a.id,pct)
-  return pct
+  const def=(a.type==='refresh'||text.includes('刷新令牌'))?MS_REFRESH:MS_LOGIN
+  const n=def.labels.length
+  if(a.status==='done'){lastIdx.set(a.id,n-1);return {labels:def.labels,cur:n-1,n,done:true,fail:false,warn:false,pct:100}}
+  let cur=a.status==='pending'?-1:0
+  if(cur>=0)for(let i=0;i<n;i++)if(def.keys[i].some(k=>text.includes(k)))cur=Math.max(cur,i)
+  const remembered=lastIdx.get(a.id)
+  if(remembered!==undefined&&remembered>cur)cur=remembered
+  if(a.status==='confirm')cur=Math.max(cur,4)
+  if(cur>=0)lastIdx.set(a.id,cur)
+  const pct=cur<0?0:Math.round((cur+1)/n*100)
+  return {labels:def.labels,cur,n,done:false,fail:a.status==='failed',warn:a.status==='confirm',pct}
+}
+function msHtml(m){
+  const n=m.n
+  const fill=m.done?100:(m.cur<0?0:(m.cur+0.5)/n*100)
+  const labels=m.labels.map((l,i)=>`<span class="${m.done||i<m.cur?'done':i===m.cur?'cur':''}">${l}</span>`).join('')
+  const nodes=m.labels.map((l,i)=>{
+    let cls=''
+    if(m.done||i<m.cur)cls='done'
+    else if(i===m.cur)cls=m.fail?'fail':(m.warn?'cur warn':'cur')
+    return `<i class="ms-node ${cls}" data-i="${i}"></i>`
+  }).join('')
+  return `<div class="ms" data-n="${n}" data-fill="${fill.toFixed(2)}"><div class="ms-labels">${labels}</div><div class="ms-track"><i class="ms-fill"></i>${nodes}</div></div>`
+}
+function paintMs(root){
+  for(const ms of root.querySelectorAll('.ms')){
+    const n=Number(ms.dataset.n)||1
+    ms.querySelector('.ms-labels').style.gridTemplateColumns='repeat('+n+',1fr)'
+    ms.querySelector('.ms-fill').style.width=(Number(ms.dataset.fill)||0)+'%'
+    for(const node of ms.querySelectorAll('.ms-node'))node.style.left=((Number(node.dataset.i)+0.5)/n*100).toFixed(2)+'%'
+  }
 }
 async function poll(){
   if(!jobId || isPolling) return
@@ -160,12 +217,12 @@ async function poll(){
     const accounts=r.accounts||[]
     let sum=0
     $('#accountList').innerHTML=accounts.map(a=>{
-      const pct=stepPct(a);sum+=pct
+      const m=msState(a);sum+=m.pct
       const stLabel={pending:'待处理',processing:'处理中',confirm:'待确认',done:'已完成',failed:'失败',skipped:'跳过'}[a.status]||a.status
       const typeLabel={microsoft:'邮箱验证码',twofa:'2FA 动态码','2fa':'2FA 验证码',refresh:'RefreshToken',link:'接码链接',manual:'手动验证码',auto:'短信验证码'}[a.type]||a.type||'自动'
       return `<article class="${a.status==='done'?'success':''}">
         <div class="row"><strong>${esc(a.account)}</strong><span class="tag ${a.status==='done'?'done':a.status==='failed'?'closed':'running'}">${stLabel}</span><small>${typeLabel}</small></div>
-        <div class="row"><progress value="${pct}" max="100"></progress><small>${pct}%</small></div>
+        ${msHtml(m)}
         ${a.phone_no?`<div class="row value"><span>手机号</span><b>${esc(a.phone_no)}</b><small>已换 ${a.phone_attempts||0} 个号</small></div>`:''}
         ${a.phone?`<div class="row value"><span>号码</span><b>${esc(a.phone)}</b></div>`:''}
         ${a.code?`<div class="row value"><span>验证码</span><b>${esc(a.code)}</b><button class="link" data-copy="${esc(a.code)}">${icon('Copy',14)}</button></div>`:''}
@@ -173,9 +230,10 @@ async function poll(){
         ${a.status==='confirm'?`<div class="row"><button class="primary" data-confirm="continue" data-acc="${a.id}">继续（扣 1 次并换号）</button><button class="outline" data-confirm="cancel" data-acc="${a.id}">取消（扣 1 次并结束）</button></div>`:''}
       </article>`
     }).join('')
+    paintMs($('#accountList'))
     $('#jobProgress').value=accounts.length?Math.round(sum/accounts.length):(st==='done'?100:0)
     if(st==='done'||st==='failed'||st==='cancelled'){
-      $('#exportRow').hidden=false
+      if(phase<4)setPhase(4)
       return
     }
   }catch(e){notify('进度查询失败：'+(e.message||''))}

@@ -2,24 +2,20 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>码屿 · 账号工具</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/tools.js"></script>
-<style>
-.tools-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
-.tools-grid label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--sub)}
-.tools-hint{margin-top:14px;padding:12px 14px;border-radius:10px;background:#f6f5ff;border:1px solid #e6e5ff;font-size:13px;line-height:1.9;color:#4a4f66}
-.tools-hint code{background:#ecebff;border-radius:5px;padding:1px 6px;font-family:Consolas,monospace;font-size:12px;color:#5140db}
-@media(max-width:600px){.tools-grid{grid-template-columns:1fr}}
-</style></head>
+</head>
 <body>
 <header><div class="wrap bar">
 <a href="/" class="brand"><img src="/logo.svg" alt="" width="37"><span id="brand">码屿</span></a>
-<nav><a href="/" class="link"><i data-i="ArrowLeft" data-size="16"></i>返回接码工作台</a><a id="buy" class="link" target="_blank" rel="noopener" hidden><i data-i="ShoppingBag" data-size="16"></i>购买 CDK</a></nav>
+<nav><a href="/" class="link"><i data-i="ArrowRight" data-size="16" class="flip"></i>返回接码工作台</a><a id="buy" class="link" target="_blank" rel="noopener" hidden><i data-i="ShoppingBag" data-size="16"></i>购买 CDK</a></nav>
 </div></header>
 <main id="desk">
 <div class="wrap">
 <section class="hero"><div>
 <div class="eyebrow"><span></span> ACCOUNT TOOLS</div>
 <h1>账号<span>工具</span></h1>
-<p>协议开启 2FA（TOTP）与换绑邮箱，提交账号后自动处理并导出结果。</p></div></section>
+<p>协议开启 2FA（TOTP）与换绑邮箱，提交账号后自动处理并导出结果。</p></div>
+<span class="hero-badge" id="heroBadge" data-state="locked">未验证 CDK</span>
+</section>
 
 <section class="panel redeem" id="closed" hidden>
 <h2><i data-i="Info" data-size="21"></i>账号工具暂未开放</h2>
@@ -27,19 +23,32 @@
 </section>
 
 <div id="app" hidden>
-<section class="panel redeem">
-<div class="row"><h2><i data-i="Ticket" data-size="21"></i>验证兑换码</h2><button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button></div>
+<ol class="stepper" id="stepper">
+<li data-step="1"><b>01</b><span>验证 CDK</span></li>
+<li data-step="2"><b>02</b><span>提交账号</span></li>
+<li data-step="3"><b>03</b><span>处理进度</span></li>
+<li data-step="4"><b>04</b><span>导出结果</span></li>
+</ol>
+
+<div class="workbench">
+<div class="col">
+<section class="panel step-card" id="card1" data-state="active">
+<div class="step-head"><span class="step-no">01</span><h2><i data-i="Ticket" data-size="20"></i>验证兑换码</h2><span class="state-chip" data-chip>当前步骤</span></div>
+<div class="step-body">
 <div id="cdkBox">
+<div class="row"><label for="code">兑换码 <span>CDK · 账号工具</span></label><button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button></div>
 <textarea id="code" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入账号工具 CDK" required></textarea>
 <button class="primary wide" id="validate"><i data-i="Zap"></i><span>验证 CDK</span></button>
 <div id="wallet" class="card"></div>
 <div class="tip"><i data-i="ShieldCheck" data-size="16"></i>每成功处理 1 个账号扣 1 次，失败不扣次</div>
 </div>
 <div id="freeTip" class="tip" hidden><i data-i="ShieldCheck" data-size="16"></i>当前免费开放，无需兑换码</div>
+</div>
 </section>
 
-<section class="panel receive">
-<div class="row"><h2><i data-i="KeyRound" data-size="21"></i>提交账号</h2></div>
+<section class="panel step-card" id="card2" data-state="locked">
+<div class="step-head"><span class="step-no">02</span><h2><i data-i="KeyRound" data-size="20"></i>提交账号</h2><span class="state-chip" data-chip>未解锁</span></div>
+<div class="step-body">
 <div class="tabs" id="kindTabs">
 <button type="button" data-kind="2fa" aria-pressed="true">开启 2FA</button>
 <button type="button" data-kind="change2fa" aria-pressed="false">更换 2FA</button>
@@ -67,18 +76,36 @@
 </div>
 
 <button class="primary wide" id="submit"><i data-i="Send" data-size="16"></i><span>提交处理</span></button>
+</div>
+<div class="lock-hint"><i data-i="LockKeyhole" data-size="15"></i><span>验证 CDK 后解锁</span></div>
 </section>
 </div>
 
-<section class="panel guide" id="progress" hidden>
-<div class="row"><h2><i data-i="ListOrdered" data-size="21"></i>处理进度</h2><span id="jobStatus" class="tag pending">待处理</span></div>
-<div class="counters"><span>总数<b id="cntTotal">0</b></span><span>成功<b id="cntSuccess">0</b></span><span>失败<b id="cntFail">0</b></span></div>
+<div class="col">
+<section class="panel step-card" id="card3" data-state="locked">
+<div class="step-head"><span class="step-no">03</span><h2><i data-i="ListOrdered" data-size="20"></i>处理进度</h2><span id="jobStatus" class="tag pending" hidden>待处理</span><span class="state-chip" data-chip>未解锁</span></div>
+<div class="step-body">
+<div class="stat-grid"><div class="stat"><small>总数</small><b id="cntTotal">0</b></div><div class="stat"><small>成功</small><b id="cntSuccess">0</b></div><div class="stat"><small>失败</small><b id="cntFail">0</b></div></div>
 <progress id="jobProgress" value="0" max="100"></progress>
-<div id="accountList"></div>
-<div class="row bottom" id="exportRow" hidden><button class="primary wide" id="export"><i data-i="Download" data-size="16"></i><span>导出结果 CSV</span></button></div>
+<div id="accountList"><div class="placeholder">提交账号后，这里显示每个账号的实时进度</div></div>
+</div>
+<div class="lock-hint"><i data-i="LockKeyhole" data-size="15"></i><span>提交账号后解锁</span></div>
 </section>
+
+<section class="panel step-card" id="card4" data-state="locked">
+<div class="step-head"><span class="step-no">04</span><h2><i data-i="Download" data-size="20"></i>导出结果</h2><span class="state-chip" data-chip>未解锁</span></div>
+<div class="step-body">
+<button class="primary wide" id="export"><i data-i="Download" data-size="16"></i><span>导出结果 CSV</span></button>
+<div class="export-tip">导出本作业的账号处理结果，CSV 表格。</div>
+</div>
+<div class="lock-hint"><i data-i="LockKeyhole" data-size="15"></i><span>作业完成后解锁</span></div>
+</section>
+</div>
+</div>
+</div>
 
 <footer><span>仅限本人或经授权的账号操作，请勿用于违规用途。</span></footer>
 </div></main>
 <div id="toast" role="status" hidden></div>
-</body></html>
+</body>
+</html>
