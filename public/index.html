@@ -1,17 +1,17 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>码屿 · 自助接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/site.js"></script></head>
+<title>码屿 · 手动接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/site.js"></script></head>
 <body>
 <header><div class="wrap bar">
 <a href="/" class="brand"><img src="/logo.svg" alt="" width="37"><span id="brand">码屿</span></a>
-<nav><a href="#desk" class="current"><i data-i="LayoutGrid"></i>接码工作台</a><a href="/auto"><i data-i="Zap"></i>自动接码</a><a href="/tools" id="toolsEntry" hidden><i data-i="KeyRound"></i>账号工具</a><button id="price"><i data-i="ShoppingBag"></i>服务价格</button><a href="#apidoc" id="apiDocNav" hidden><i data-i="BookOpen"></i>API 对接文档</a></nav>
+<nav><a href="#desk" class="current"><i data-i="LayoutGrid"></i>手动接码</a><a href="/auto"><i data-i="Zap"></i>自动接码</a><a href="/tools" id="toolsEntry" hidden><i data-i="KeyRound"></i>账号工具</a><button id="price"><i data-i="ShoppingBag"></i>服务价格</button><a href="/api-doc" id="apiDocNav" hidden><i data-i="BookOpen"></i>API 对接文档</a></nav>
 <div class="barActions"><a id="buy" class="outline" target="_blank" rel="noopener" hidden><i data-i="ShoppingBag"></i>购买 CDK</a><button id="help" class="outline"><i data-i="Headphones"></i>联系商家</button></div>
 </div></header>
 <main id="desk">
 <div class="wrap">
-<section class="hero"><div><div class="eyebrow"><span></span> SMS WORKSPACE</div>
-<h1>自助接码<span>工作台</span></h1>
+<section class="hero"><div><div class="eyebrow"><span></span> MANUAL SMS WORKSPACE</div>
+<h1>手动<span>接码</span></h1>
 <p>凭兑换码领取临时号码，在线接收短信验证码。</p></div></section>
 <div class="pair">
 <section class="panel redeem">
@@ -30,62 +30,13 @@
 <div class="row bottom"><span><i data-i="Clock3" data-size="15"></i>每 10 秒自动查询</span><button id="refresh" disabled class="link"><i data-i="RefreshCw" data-size="15"></i>手动刷新</button></div>
 </section>
 </div>
-<section class="panel guide apidoc" id="apidoc" hidden>
-<div class="row"><h2><i data-i="BookOpen" data-size="20"></i>API 对接文档</h2></div>
-<p>面向合作方客户端的公开接口：用后台生成的 API 密钥调用自助接码、自动接码和账号工具，调用时在请求里带上 CDK 的 <code>code</code>，次数照常从这张 CDK 扣除。</p>
-<h3>基础信息</h3>
-<ul>
-<li>Base URL：<code id="apiBase">https://你的域名</code></li>
-<li>鉴权：请求头 <code>Authorization: Bearer myk_…</code>，密钥在后台「API 密钥」页生成，只显示一次。</li>
-<li>请求：<code>Content-Type: application/json</code>，请求体上限 256 KB。</li>
-<li>返回：成功 <code>{"ok":true,"data":…}</code>；失败 <code>{"ok":false,"error":"说明","code":"错误码"}</code>。</li>
-</ul>
-<h3>接口列表</h3>
-<table>
-<tr><th>方法</th><th>路径</th><th>请求体 / 说明</th></tr>
-<tr><td>GET</td><td><code>/api/v1/me</code></td><td>密钥信息：名称、类型、有效期、调用次数、最近调用时间。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/catalog</code></td><td>项目、国家与价格目录。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/redeem</code></td><td>自助接码：<code>{"code":"MY-…","inspect":true,"service":"…","country":"…"}</code>；领取传 <code>"claim":true</code> 与 <code>revision</code>；取消传 <code>"cancel":true</code> 与 <code>revision</code>。手动接码 CDK 也走这个接口。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/auto/validate</code></td><td>自动接码：校验 CDK，<code>{"code":"MY-…"}</code>。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/auto/jobs</code></td><td>提交自动接码：<code>{"code":"MY-…","accounts":[{"account":"…","password":"…","secret":"…","sms_url":"…"}]}</code> → <code>job_id</code>、<code>token</code>。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}?token=</code></td><td>查询作业进度。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/confirm</code></td><td>确认待处理账号：<code>{"token":"…","account_id":1,"action":"continue"|"cancel"}</code>。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/cancel</code></td><td>取消作业：<code>{"token":"…"}</code>。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>csv</code> / <code>txt</code> / <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code>。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/tools/validate</code></td><td>账号工具：校验 CDK，<code>{"code":"TK-…"}</code>。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/tools/jobs</code></td><td>提交账号工具：<code>{"code":"TK-…","kind":"2fa"|"change2fa"|"email","accounts":[…]}</code> → <code>job_id</code>、<code>token</code>。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}?token=</code></td><td>查询作业进度；换绑邮箱未提供新邮箱接码地址时，等待验证码的账号返回 <code>need_code:true</code>。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}/export?token=&amp;format=csv|txt</code></td><td>导出结果。</td></tr>
-</table>
-<h3>调用示例</h3>
-<pre>curl -s https://你的域名/api/v1/auto/validate \
-  -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
-  -d '{"code":"MY-XXXXXXXX"}'
 
-curl -s -X POST https://你的域名/api/v1/auto/jobs \
-  -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
-  -d '{"code":"MY-XXXXXXXX","accounts":[{"account":"a@b.com","password":"pw","sms_url":"https://example.com/code"}]}'
-
-curl -s "https://你的域名/api/v1/auto/jobs/12?token=作业token" \
-  -H "Authorization: Bearer myk_xxxxxxxx"
-
-curl -s -X POST https://你的域名/api/v1/redeem \
-  -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
-  -d '{"code":"MY-XXXXXXXX","inspect":true,"service":"chat"}'</pre>
-<h3>错误码</h3>
-<table>
-<tr><th>HTTP</th><th>code</th><th>说明</th></tr>
-<tr><td>400</td><td><code>bad_request</code></td><td>参数或 CDK 校验未通过，<code>error</code> 为具体原因。</td></tr>
-<tr><td>401</td><td><code>unauthorized</code></td><td>缺少或无效的 API 密钥。</td></tr>
-<tr><td>403</td><td><code>forbidden</code></td><td>密钥已停用或过期、IP 不在白名单，或密钥类型不能调用该接口。</td></tr>
-<tr><td>404</td><td><code>not_found</code></td><td>接口或作业不存在（含 token 错误）。</td></tr>
-<tr><td>413</td><td><code>too_large</code></td><td>请求体超过 256 KB。</td></tr>
-<tr><td>429</td><td><code>rate_limited</code></td><td>请求过于频繁。</td></tr>
-<tr><td>500</td><td><code>server_error</code></td><td>服务器内部错误。</td></tr>
-</table>
-<h3>限流与限制</h3>
-<p>每个密钥 120 次/分钟；请求体上限 256 KB；密钥可在后台设置有效期和 IP 白名单，停用后立即生效。CDK 的次数、有效期与并发限制与网页端一致。</p>
-</section>
+<section class="panel guide" id="steps">
+<div class="steps">
+<div><i data-i="KeyRound" data-size="23"></i><div><b>01</b><strong>输入兑换码</strong><p>输入商家提供的 CDK，查看可用次数。</p></div></div>
+<div><i data-i="Smartphone" data-size="23"></i><div><b>02</b><strong>选择项目</strong><p>确认项目和国家后，领取临时号码。</p></div></div>
+<div><i data-i="Mail" data-size="23"></i><div><b>03</b><strong>接收短信</strong><p>收到短信后扣除 1 次，可一键复制。</p></div></div>
+</div></section>
 <footer><span>仅限本人或经授权的短信验证，请勿用于违规用途。</span><a hidden href="/admin"><i data-i="LockKeyhole" data-size="14"></i>管理后台</a></footer>
 </div></main>
 <dialog><div class="row"><h2 id="title"></h2><button class="outline" aria-label="关闭" id="close"><i data-i="X"></i></button></div><div id="details"></div></dialog>

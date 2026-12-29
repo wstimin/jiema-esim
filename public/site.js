@@ -11,11 +11,9 @@ async function load(){
   if(buy){buy.hidden=!site.buyUrl;if(site.buyUrl)buy.href=site.buyUrl}
 const toolsEntry=$('#toolsEntry')
 if(toolsEntry&&site.tools?.enabled)toolsEntry.hidden=false
-  const doc=$('#apidoc'),docNav=$('#apiDocNav')
-  if(doc&&docNav){doc.hidden=!site.apiDoc;docNav.hidden=!site.apiDoc}
-  const base=$('#apiBase')
-  if(base)base.textContent=location.origin
-  document.title=site.brand+' · 自助接码'
+  const docNav=$('#apiDocNav')
+  if(docNav)docNav.hidden=!site.apiDoc
+  document.title=site.brand+' · 手动接码'
 }
 load().catch(()=>notify('暂时无法连接服务器'))
 function mode(multi){
@@ -241,5 +239,5 @@ const contact=()=>'<p>'+esc(site?.contact||'请联系提供兑换码的商家，
 $('#help').onclick=()=>modal('联系商家',contact())
 $('#price').onclick=async()=>{
   try{await load()}catch{notify('价格更新失败')}
-  modal('服务价格',(site?.products.map(g=>'<article><div class="row"><strong>'+esc(g.name)+' · '+countryHtml(g.region)+'</strong><b>'+money(g.price)+'</b></div><p>'+(g.synced?'参考库存 '+g.stock+' · '+time(g.synced):'库存以领取时为准')+'</p></article>').join('')||'<p>暂时没有上架的服务。</p>')+contact())
+  modal('服务价格',(site?.products.map(g=>'<article><div class="row"><strong>'+esc(g.name)+' · '+countryHtml(g.region)+'</strong><b>'+money(g.price)+'</b></div><p>'+(g.synced?'参考库存 '+g.stock+' · '+time(g.synced):'库存以领取时为准')+'</p></article>').join('')||'<p>暂时没有上架的服务。</p>')+(site?.notice?'<p>'+esc(site.notice)+'</p>':'')+contact())
 }

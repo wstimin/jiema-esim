@@ -116,3 +116,33 @@ test('api v1: client key calls tools with a tools CDK code in the body',async t=
   const j=await call('POST','/api/v1/tools/jobs',{key:k.key,body:{code:tcode,kind:'2fa',accounts:[{email:'a@b.com',password:'pw',sms_url:'http://example.com/sms'}]}})
   assert.equal(j.status,200); assert.ok(j.json.data.job_id); assert.ok(j.json.data.token)
 })
+
+test('site pages: /api-doc standalone page, api_doc switch and contact settings',async t=>{
+  const {s,base}=await boot(t)
+  // /api-doc is its own page with the 未开放 block
+  const page=await fetch(base+'/api-doc')
+  assert.equal(page.status,200)
+  const html=await page.text()
+  assert.match(html,/API 对接文档未开放/)
+  assert.match(html,/\/apidoc\.js/)
+  // home page: no embedded doc, nav points to /api-doc, 手动接码 hero and the three step cards are back
+  const home=await (await fetch(base+'/')).text()
+  assert.match(home,/href="\/api-doc"/)
+  assert(!home.includes('id="apidoc"'))
+  assert.match(home,/手动<span>接码<\/span>/)
+  assert.match(home,/输入兑换码/)
+  assert.match(home,/选择项目/)
+  assert.match(home,/接收短信/)
+  assert(!home.includes('常见问题'))
+  // contact / notice settings reach the catalog
+  assert.equal(s.catalog().apiDoc,true)
+  s.admin('settings',{section:'basic',brand:'码屿',fx:'7.2',contact:'微信：mayu-cs',notice:'购买后自动发货',buy_url:'',api_doc:'on'})
+  let cat=s.catalog()
+  assert.equal(cat.contact,'微信：mayu-cs'); assert.equal(cat.notice,'购买后自动发货'); assert.equal(cat.apiDoc,true)
+  // dedicated apiDoc section only flips the switch
+  s.admin('settings',{section:'apiDoc',api_doc:''})
+  cat=s.catalog()
+  assert.equal(cat.apiDoc,false); assert.equal(cat.contact,'微信：mayu-cs'); assert.equal(cat.notice,'购买后自动发货')
+  s.admin('settings',{section:'apiDoc',api_doc:'on'})
+  assert.equal(s.catalog().apiDoc,true)
+})

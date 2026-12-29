@@ -136,7 +136,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url.startsWith('/api/v1/'))return await handleApi(req,res,url)
       if(!url.startsWith('/api/')){
         if(url==='/admin.html')return json({},404)
-        const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url==='/tools'?'/tools.html':url
+        const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url==='/tools'?'/tools.html':url==='/api-doc'?'/apidoc.html':url
         if(!assets.has(file))return json({},404)
         res.writeHead(200,{'Content-Type':types[extname(file)]+';charset=utf-8'})
         return res.end(assets.get(file))

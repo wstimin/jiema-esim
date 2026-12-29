@@ -47,7 +47,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price,api_doc FROM settings')
+  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price,api_doc FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -86,6 +86,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('settings','tools_cdk INTEGER DEFAULT 0')
   add('settings','tools_price INTEGER DEFAULT 0')
   add('settings','api_doc INTEGER DEFAULT 1')
+  add('settings','notice TEXT')
   db.exec("CREATE TABLE IF NOT EXISTS tools_cards(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,tail TEXT,name TEXT,total INTEGER DEFAULT 1,used INTEGER DEFAULT 0,price INTEGER DEFAULT 0,state TEXT DEFAULT 'active',note TEXT,created INTEGER,last INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS tools_jobs(id INTEGER PRIMARY KEY,hash TEXT,token TEXT,cdk_hash TEXT,cdk_tail TEXT,kind TEXT,status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);CREATE TABLE IF NOT EXISTS tools_accounts(id INTEGER PRIMARY KEY,job_id INTEGER,kind TEXT,email TEXT,password TEXT,secret TEXT,sms_url TEXT,new_email TEXT,new_sms_url TEXT,status TEXT DEFAULT 'pending',step TEXT,result TEXT,created INTEGER,finished INTEGER)")
   db.exec("UPDATE auto_jobs SET token=hash WHERE token IS NULL")
   db.exec("CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,prefix TEXT,kind TEXT DEFAULT 'client',card_hash TEXT,gid INTEGER,status INTEGER DEFAULT 1,expires_at INTEGER,ip_whitelist TEXT,created INTEGER,last_used INTEGER,calls INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS reseller_cards(id INTEGER PRIMARY KEY,key_id INTEGER,order_no TEXT,card_id INTEGER,tail TEXT,created INTEGER);CREATE UNIQUE INDEX IF NOT EXISTS reseller_order ON reseller_cards(key_id,order_no)")
@@ -132,8 +133,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
-    const {brand,contact,buy_url,tools_enabled,tools_cdk,api_doc}=settings()
-    return {brand,contact,buyUrl:buy_url||'',apiDoc:!!api_doc,tools:{enabled:!!tools_enabled,cdk:!!tools_cdk},products}
+    const {brand,contact,notice,buy_url,tools_enabled,tools_cdk,api_doc}=settings()
+    return {brand,contact,notice:notice||'',buyUrl:buy_url||'',apiDoc:!!api_doc,tools:{enabled:!!tools_enabled,cdk:!!tools_cdk},products}
   }
   const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
   const cardUntilOf=(c,plan)=>{if(!plan||plan.validity==='forever')return null;const start=plan.validity==='issue'?c.created:c.firstAt;return start==null?null:start+(plan.days+Number(c.extraDays||0))*86400000}
@@ -218,10 +219,15 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
       case 'settings':{
         const section=String(b.section||'all')
-        check(['all','basic','proxy','phone'].includes(section),'设置分类无效')
+        check(['all','basic','proxy','phone','apiDoc'].includes(section),'设置分类无效')
+        if(section==='apiDoc'){
+          run('UPDATE settings SET api_doc=? WHERE id=1',b.api_doc?1:0)
+        }
         if(section==='all'||section==='basic'){
           const fx=decimal(b.fx,10000)
-          check(fx>0 && typeof b.contact==='string' && b.contact.length<=160,'请检查汇率或购买说明')
+          const contact=typeof b.contact==='string'?b.contact.trim():''
+          const notice=typeof b.notice==='string'?b.notice.trim():''
+          check(fx>0 && contact.length<=300 && notice.length<=300,'请检查汇率、联系方式或购买说明')
           const buyUrl=typeof b.buy_url==='string'?b.buy_url.trim():''
           check(buyUrl.length<=500,'购买链接过长')
           if(buyUrl){
@@ -229,7 +235,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
             try{u=new URL(buyUrl)}catch{throw new Problem('购买链接格式有误，示例 https://example.com/buy')}
             check(['http:','https:'].includes(u.protocol),'购买链接仅支持 http 或 https')
           }
-          run('UPDATE settings SET brand=?,contact=?,fx=?,buy_url=?,api_doc=?',field(b.brand,16),b.contact.trim(),fx,buyUrl,b.api_doc?1:0)
+          run('UPDATE settings SET brand=?,contact=?,notice=?,fx=?,buy_url=?,api_doc=?',field(b.brand,16),contact,notice,fx,buyUrl,b.api_doc?1:0)
         }
         if(section==='all'||section==='proxy'){
           const proxy=typeof b.auto_proxy==='string'?b.auto_proxy.trim():''

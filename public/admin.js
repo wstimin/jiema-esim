@@ -127,8 +127,9 @@ function settings(){
   return `<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
     <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings-basic"><input type="hidden" name="section" value="basic"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
     <label>购买 CDK 链接（留空则前台不显示购买按钮）<input name="buy_url" maxlength="500" placeholder="https://example.com/buy" value="${e(d.buy_url||'')}"></label>
-    <label class="full">公开的联系与购买说明<textarea rows="4" name="contact" maxlength="160" placeholder="填写购买方式、客服联系方式和售后规则">${e(d.contact)}</textarea></label>
-    <label class="tick"><input type="checkbox" name="api_doc" ${d.api_doc?'checked':''}>前台首页显示「API 对接文档」（客户端公开接口）</label></div>
+    <label class="full">联系商家（联系方式）<textarea rows="3" name="contact" maxlength="300" placeholder="前台点「联系商家」时显示，例如 微信：xxx / QQ：xxx / Telegram：@xxx / 邮箱：xxx">${e(d.contact||'')}</textarea></label>
+    <label class="full">购买说明（服务价格弹窗显示，可留空）<textarea rows="3" name="notice" maxlength="300" placeholder="填写购买方式、发货和售后规则">${e(d.notice||'')}</textarea></label>
+    <label class="tick full"><input type="checkbox" name="api_doc" ${d.api_doc?'checked':''}>启用「API 对接文档」页面（关闭后前台隐藏入口，访问 /api-doc 显示未开放）</label></div>
     <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存站点信息')}</form>`)
     +panel('Globe','自助接码代理 IP',`<form id="settings-proxy"><input type="hidden" name="section" value="proxy"><div class="fields">
     <label class="tick"><input type="checkbox" name="auto_proxy_enabled" ${d.auto_proxy_enabled?'checked':''}>开启代理（关闭则直连）</label>
@@ -254,6 +255,8 @@ function apiKeysPage(){
     k.calls||0,k.last_used?time(k.last_used):'—',
     btn('apiKeyToggle',k.id,k.status?'停用':'启用')+btn('apiKeyDelete',k.id,'删除')
   ]),'暂无 API 密钥'))
+  +panel('BookOpen','前台 API 对接文档',`<form id="settings-apiDoc"><input type="hidden" name="section" value="apiDoc"><div class="fields"><label class="tick full"><input type="checkbox" name="api_doc" ${d.api_doc?'checked':''}>启用前台「API 对接文档」页面（/api-doc）</label></div>
+    <p>关闭后前台导航隐藏「API 对接文档」入口，直接访问 /api-doc 会显示「API 对接文档未开放」。只含客户端公开接口，发卡网文档在下方仅后台可见。</p>${submit('保存文档开关')}</form>`)
   +panel('Cable','发卡网 API（商家自用，不在前台展示）',`<div class="apidoc">
     <p>发卡网在它的「自动发货 / API 对接」里填下面这个接口，按订单号来取卡。同一个订单号重复调用返回同一张卡（幂等）；优先发该卡种下未用的现卡，没有就按卡种即时生成一张。</p>
     <pre>POST /api/v1/reseller/cards
