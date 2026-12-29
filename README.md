@@ -114,9 +114,9 @@ docker compose exec app node -e "const db=new (require('node:sqlite').DatabaseSy
 | POST | `/api/v1/auto/jobs/{id}/cancel` | `{"token":"…"}` |
 | GET | `/api/v1/auto/jobs/{id}/export?token=&format=` | `format` 为 `csv`/`txt`/`sub2api`/`cpa`/`cpa-text`/`cockpit`；`content` 为 utf8 文本（`cpa` 的 zip 返回 base64） |
 | POST | `/api/v1/tools/validate` | 账号工具：校验 CDK `{"code":"TK-…"}` |
-| POST | `/api/v1/tools/jobs` | `{"code":"TK-…","kind":"2fa"|"change2fa"|"email","accounts":[…]}` → `job_id`、`token` |
+| POST | `/api/v1/tools/jobs` | `{"code":"TK-…","kind":"2fa"|"change2fa"|"email"|"login","accounts":[…]}` → `job_id`、`token`；`login` 为邮箱转换格式（邮箱登录导出 sub2api/cpa） |
 | GET | `/api/v1/tools/jobs/{id}?token=` | 查进度；换绑邮箱未提供新邮箱接码地址时，等待验证码的账号带 `need_code:true` |
-| GET | `/api/v1/tools/jobs/{id}/export?token=&format=csv|txt` | 导出（utf8 文本） |
+| GET | `/api/v1/tools/jobs/{id}/export?token=&format=csv|txt|sub2api|cpa|cpa-text` | 导出；`sub2api`/`cpa-text` 为 utf8 文本，`cpa` 的 zip 返回 base64 |
 
 调用示例：
 
@@ -138,4 +138,4 @@ curl -s -X POST https://你的域名/api/v1/redeem \
 
 限制：每个密钥默认 120 次/分钟；客户端密钥不能调发卡接口，发卡密钥不能调客户端接口；可在后台为密钥设置有效期与 IP 白名单，停用后立即失效。请求体上限 256 KB。
 
-前台「API 对接文档」是独立页面 `/api-doc`（导航「API 对接文档」进入），只展示客户端公开接口，不含发卡网。后台「站点设置 → 站点信息」或「API 密钥」页的开关可启用/关闭该页面，默认开启；关闭后前台隐藏导航入口，直接访问 `/api-doc` 显示「未开放」。换绑邮箱时新邮箱接码地址可留空，处理到等待新邮箱验证码时在进度页手动输入收到的 6 位验证码（10 分钟未输入自动失败，等待期间占用一个并发槽）。
+前台「API 对接文档」是独立页面 `/api-doc`（导航「API 对接文档」进入），只展示客户端公开接口，不含发卡网。后台「站点设置 → 站点信息」或「API 密钥」页的开关可启用/关闭该页面，默认开启；关闭后前台隐藏导航入口，直接访问 `/api-doc` 显示「未开放」。换绑邮箱时新邮箱接码地址可留空，处理到等待新邮箱验证码时在进度页手动输入收到的 6 位验证码（10 分钟未输入自动失败，等待期间占用一个并发槽）。 账号工具新增「邮箱转换格式」类型（`kind=login`）：按 `邮箱----密码----2FA密钥(可空)----接码地址` 用邮箱密码登录并换取 Codex 令牌，成功后导出 sub2api JSON、CLIProxyAPI(cpa) zip 或 cpa jsonl；需要手机号验证的账号会失败且不扣次。

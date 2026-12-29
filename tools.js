@@ -287,9 +287,19 @@ export async function changeEmail({ email, password, totpSecret = '', smsUrl, ne
   step('等待新邮箱验证码')
   const code = await getNew()
   step('验证新邮箱')
-  await changeVerify(s, token, newEmail, code)
+  try { await changeVerify(s, token, newEmail, code) }
+  catch (e) {
+    // 手动输入验证码输错时给出明确原因，不再区分上游的具体错误文案
+    if ([400, 401, 422].includes(Number(e && e.status))) throw new Error('验证码有误')
+    throw e
+  }
   step('新邮箱重新登录')
-  await loginSession(s, { email: newEmail, password, totpSecret, getCode: getNew, step })
+  if (newCode) {
+    await loginSession(s, { email: newEmail, password, totpSecret, getCode: getNew, step })
+  } else {
+    // 手动输入验证码只输一次：换绑已验证成功，新邮箱重新登录若还要验证码（或失败）都不再打扰用户
+    try { await loginSession(s, { email: newEmail, password, totpSecret, getCode: async () => { throw new Error('需要再次输入验证码') }, step }) } catch {}
+  }
   return { email: newEmail }
 }
 // ---------- 更换 2FA：禁用旧因子 → 重新 enroll ----------

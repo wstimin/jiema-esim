@@ -98,7 +98,8 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(m==='GET'&&(mm=url.match(/^\/api\/v1\/tools\/jobs\/(\d+)\/export$/))){
         const id=Number(mm[1]),fmt=String(q.get('format')||'csv').toLowerCase()
         const r=await store.toolsExport(id,q.get('token')||'',fmt)
-        return ok({format:fmt,filename:'tools-job-'+id+'.'+(fmt==='txt'?'txt':'csv'),mime:fmt==='txt'?'text/plain;charset=utf-8':'text/csv;charset=utf-8',encoding:'utf8',content:r})
+        if(typeof r==='string')return ok({format:fmt,filename:'tools-job-'+id+'.'+(fmt==='txt'?'txt':'csv'),mime:fmt==='txt'?'text/plain;charset=utf-8':'text/csv;charset=utf-8',encoding:'utf8',content:r})
+        return ok({format:fmt,filename:r.filename,mime:r.type,encoding:Buffer.isBuffer(r.body)?'base64':'utf8',content:Buffer.isBuffer(r.body)?r.body.toString('base64'):r.body})
       }
       return fail(404,'接口不存在','not_found')
     }catch(e){
@@ -153,10 +154,11 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/tools/export'){
         const q=new URL(req.url,'http://x').searchParams
         const fmt=String(q.get('format')||'csv').toLowerCase()
-        const body=await store.toolsExport(Number(q.get('job_id')),q.get('token'),fmt)
-        if(fmt==='txt'){res.writeHead(200,{'Content-Type':'text/plain;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.txt"'});return res.end(body)}
+        const out=await store.toolsExport(Number(q.get('job_id')),q.get('token'),fmt)
+        if(typeof out!=='string')return sendDownload(res,out)
+        if(fmt==='txt'){res.writeHead(200,{'Content-Type':'text/plain;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.txt"'});return res.end(out)}
         res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.csv"'})
-        return res.end(body)
+        return res.end(out)
       }
       const toolsJobMatch=url.match(/^\/api\/tools\/job\/(\d+)$/)
       if(toolsJobMatch)return json(store.toolsJob(Number(toolsJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))

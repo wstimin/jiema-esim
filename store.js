@@ -93,6 +93,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
   add('phone_orders','order_id INTEGER')
   add('tools_accounts','code TEXT')
+  add('tools_accounts','tokens TEXT')
   db.exec('CREATE INDEX IF NOT EXISTS phone_order_order ON phone_orders(order_id)')
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
@@ -902,8 +903,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     if(!seg)return null
     try{return JSON.parse(Buffer.from(seg.replace(/-/g,'+').replace(/_/g,'/'),'base64').toString('utf8'))}catch{return null}
   }
-  function exportRecords(jobId){
-    const rows=all("SELECT account,created,finished,tokens FROM auto_accounts WHERE job_id=? AND tokens IS NOT NULL AND length(tokens)>0 ORDER BY id",jobId)
+  function recordsFromRows(rows){
     const out=[]
     for(const r of rows){
       let t
@@ -915,7 +915,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       const def=orgs.find(o=>o&&o.is_default)||orgs[0]
       const exp=Number(acc.exp)||0
       out.push({
-        email:String(idc.email||r.account||'').trim(),
+        email:String(idc.email||r.account||r.email||'').trim(),
         accountId:String(ia.chatgpt_account_id||aa.chatgpt_account_id||'').trim(),
         userId:String(ia.chatgpt_user_id||aa.chatgpt_user_id||ia.user_id||aa.user_id||'').trim(),
         plan:String(ia.chatgpt_plan_type||aa.chatgpt_plan_type||'').trim(),
@@ -928,6 +928,12 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       })
     }
     return out
+  }
+  function exportRecords(jobId){
+    return recordsFromRows(all("SELECT account,created,finished,tokens FROM auto_accounts WHERE job_id=? AND tokens IS NOT NULL AND length(tokens)>0 ORDER BY id",jobId))
+  }
+  function toolsRecords(jobId){
+    return recordsFromRows(all("SELECT email,created,finished,tokens FROM tools_accounts WHERE job_id=? AND tokens IS NOT NULL AND length(tokens)>0 ORDER BY id",jobId))
   }
   function sub2apiExport(records){
     return {type:'sub2api-data',version:1,exported_at:new Date().toISOString(),proxies:[],accounts:records.map(x=>{
@@ -1101,7 +1107,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   async function toolsSubmit(b,forcedHash){
     const cfg=toolsCfg()
     check(cfg.enabled,'账号工具暂未开放')
-    const kind=['email','2fa','change2fa'].includes(b.kind)?b.kind:''
+    const kind=['email','2fa','change2fa','login'].includes(b.kind)?b.kind:''
     check(kind,'请选择操作类型')
     const raw=Array.isArray(b.accounts)?b.accounts.filter(a=>a&&typeof a==='object'):[]
     check(raw.length>0&&raw.length<=200,'账号数量须在 1 至 200 之间')
@@ -1146,15 +1152,23 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   async function toolsExport(jobId,token,format){
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
     check(job,'任务不存在')
-    const rows=all('SELECT kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
     const fmt=String(format||'csv').toLowerCase()
+    if(fmt==='sub2api'||fmt==='cpa'||fmt==='cpa-text'){
+      const records=toolsRecords(job.id),base='tools-job-'+job.id
+      if(fmt==='sub2api')return {filename:base+'-sub2api.json',type:'application/json;charset=utf-8',body:JSON.stringify(sub2apiExport(records),null,2)+'\n'}
+      const files=cpaFiles(records)
+      if(fmt==='cpa-text')return {filename:base+'-cpa.jsonl',type:'application/x-ndjson;charset=utf-8',body:files.map(f=>f.line).join('\n')+(files.length?'\n':'')}
+      return {filename:base+'-cpa.zip',type:'application/zip',body:zipStore(files)}
+    }
+    const rows=all('SELECT kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
     if(fmt==='txt'){
       const lines=rows.filter(r=>r.status==='done'&&r.result).map(r=>r.result)
       return lines.join('\n')+(lines.length?'\n':'')
     }
     if(fmt!=='csv')throw new Problem('不支持的导出格式')
     const header=['操作','邮箱','新邮箱','状态','结果','创建时间','完成时间']
-    const lines=rows.map(r=>[r.kind==='email'?'换绑邮箱':r.kind==='change2fa'?'更换2FA':'开启2FA',r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
+    const label=k=>k==='email'?'换绑邮箱':k==='change2fa'?'更换2FA':k==='login'?'邮箱登录':'开启2FA'
+    const lines=rows.map(r=>[label(r.kind),r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
     return '\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'
   }
   async function toolsRunAccount(job,acc){
@@ -1164,11 +1178,20 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const secret=acc.secret?decrypt(acc.secret):''
     const onStep=s=>{try{run('UPDATE tools_accounts SET step=? WHERE id=?',String(s).slice(0,80),acc.id)}catch{}}
     try{
-      let result=''
+      let result='',tokens=null
       if(job.kind==='email'){
         const getNewCode=acc.new_sms_url?undefined:()=>waitForCode(acc.id)
         await changeEmail({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,newEmail:acc.new_email,newSmsUrl:acc.new_sms_url||'',proxy,onStep,getNewCode})
         result=(acc.new_sms_url?[acc.new_email,password,secret,acc.new_sms_url]:[acc.new_email,password,secret]).join('----')
+      }else if(job.kind==='login'){
+        const smsUrl=acc.sms_url
+        const out=await login({
+          email:acc.email,password,secret,proxy,phone:null,
+          getCode:async()=>{if(!smsUrl)throw new Error('缺少接码地址');const c=await smsCode(smsUrl,{wait:true,timeoutMs:180000});if(!c)throw new Error('未读取到邮箱验证码');return c},
+          onStep
+        })
+        tokens=encrypt(JSON.stringify(out.tokens||{}))
+        result=[acc.email,password,secret,acc.sms_url].join('----')
       }else if(job.kind==='change2fa'){
         const out=await change2FA({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,proxy,onStep})
         result=[acc.email,password,out.secret,acc.sms_url].join('----')
@@ -1176,7 +1199,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const out=await enable2FA({email:acc.email,password,smsUrl:acc.sms_url,proxy,onStep})
         result=[acc.email,password,out.secret,acc.sms_url].join('----')
       }
-      run("UPDATE tools_accounts SET status='done',step='完成',result=?,finished=? WHERE id=?",result,Date.now(),acc.id)
+      run("UPDATE tools_accounts SET status='done',step='完成',result=?,tokens=?,finished=? WHERE id=?",result,tokens,Date.now(),acc.id)
       if(job.cdk_hash)run('UPDATE tools_cards SET used=used+1,last=? WHERE hash=? AND used<total',Date.now(),job.cdk_hash)
     }catch(e){
       const w=codeWaiters.get(acc.id);if(w){clearTimeout(w.timer);codeWaiters.delete(acc.id)}
