@@ -1,0 +1,98 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomBytes} from 'node:crypto'
+import {once} from 'node:events'
+import {openStore} from '../store.js'
+import {createApp} from '../server.js'
+import {fakeVendor} from './vendor.mjs'
+
+const plan=(s,name='自动卡')=>s.admin('plan',{name,uses:5,price:100,currency:'USD',cap:0.5,scope:'all',mode:'auto',validity:'forever',allServices:true,allCountries:true,services:[],countries:[],manual:false})
+
+async function boot(t){
+  const s=openStore(':memory:',randomBytes(32),fakeVendor,async()=>({tokens:{access_token:'a',refresh_token:'r',id_token:'i'},code:'ok'}))
+  t.after(()=>s.close())
+  const password=randomBytes(16).toString('hex')
+  const server=createApp(s,password)
+  server.listen(0,'127.0.0.1');await once(server,'listening')
+  t.after(()=>server.close())
+  const base='http://127.0.0.1:'+server.address().port
+  const call=async(method,path,{key,body}={})=>{
+    const headers={}
+    if(key)headers.authorization='Bearer '+key
+    if(body)headers['content-type']='application/json'
+    const res=await fetch(base+path,{method,headers,body:body?JSON.stringify(body):undefined})
+    let json=null;try{json=await res.json()}catch{}
+    return {status:res.status,json}
+  }
+  return {s,base,call}
+}
+
+test('api v1: client key auth, auto validate/job/export',async t=>{
+  const {s,call}=await boot(t)
+  const g=plan(s)
+  const [code]=s.admin('issue',{id:g.id,count:1}).codes
+  const k=s.admin('apiKey',{name:'合作方A',kind:'client',code})
+  assert.match(k.key,/^myk_[a-f0-9]{32}$/)
+  const list=s.admin('overview',{}).apiKeys
+  assert.equal(list.length,1); assert.equal(list[0].kind,'client'); assert.equal(list[0].card_tail,code.slice(-6))
+  // no key / bad key
+  assert.equal((await call('GET','/api/v1/me')).status,401)
+  assert.equal((await call('GET','/api/v1/me',{key:'myk_bad'})).status,401)
+  const me=await call('GET','/api/v1/me',{key:k.key})
+  assert.equal(me.status,200); assert.equal(me.json.ok,true); assert.equal(me.json.data.card_tail,code.slice(-6))
+  const cat=await call('GET','/api/v1/catalog',{key:k.key})
+  assert.equal(cat.status,200)
+  // auto validate
+  const v=await call('POST','/api/v1/auto/validate',{key:k.key,body:{}})
+  assert.equal(v.status,200); assert.equal(v.json.data.total,5); assert.equal(v.json.data.tail,code.slice(-6))
+  // auto job
+  const j=await call('POST','/api/v1/auto/jobs',{key:k.key,body:{accounts:[{account:'a@b.com',password:'pw',sms_url:'http://example.com/sms'}]}})
+  assert.equal(j.status,200); assert.ok(j.json.data.job_id); assert.ok(j.json.data.token)
+  const jobId=j.json.data.job_id, tok=j.json.data.token
+  const got=await call('GET','/api/v1/auto/jobs/'+jobId+'?token='+tok,{key:k.key})
+  assert.equal(got.status,200); assert.equal(got.json.data.accounts.length,1)
+  // wrong token → 404 (autoJob returns null)
+  assert.equal((await call('GET','/api/v1/auto/jobs/'+jobId+'?token=bad',{key:k.key})).status,404)
+  // export txt through API
+  const ex=await call('GET','/api/v1/auto/jobs/'+jobId+'/export?format=txt&token='+tok,{key:k.key})
+  assert.equal(ex.status,200); assert.equal(ex.json.data.encoding,'utf8'); assert.equal(ex.json.data.content,'')
+  // disable key → 403
+  s.admin('apiKeyToggle',{id:k.id})
+  assert.equal((await call('GET','/api/v1/me',{key:k.key})).status,403)
+  s.admin('apiKeyDelete',{id:k.id})
+  assert.equal(s.admin('overview',{}).apiKeys.length,0)
+})
+
+test('api v1: reseller key issues one card per order_no (idempotent)',async t=>{
+  const {s,call}=await boot(t)
+  const g=plan(s,'自动卡2')
+  const k=s.admin('apiKey',{name:'发卡网X',kind:'reseller',gid:g.id})
+  // reseller key cannot call client endpoints
+  assert.equal((await call('POST','/api/v1/auto/validate',{key:k.key,body:{}})).status,403)
+  const a=await call('POST','/api/v1/reseller/cards',{key:k.key,body:{order_no:'ORD-1'}})
+  assert.equal(a.status,200); assert.match(a.json.data.code,/^MY-/); assert.equal(a.json.data.repeated,false)
+  const b=await call('POST','/api/v1/reseller/cards',{key:k.key,body:{order_no:'ORD-1'}})
+  assert.equal(b.json.data.code,a.json.data.code); assert.equal(b.json.data.repeated,true)
+  const c=await call('POST','/api/v1/reseller/cards',{key:k.key,body:{order_no:'ORD-2'}})
+  assert.notEqual(c.json.data.code,a.json.data.code)
+  // 缺 order_no → 400
+  assert.equal((await call('POST','/api/v1/reseller/cards',{key:k.key,body:{}})).status,400)
+  const stock=await call('GET','/api/v1/reseller/stock',{key:k.key})
+  assert.equal(stock.status,200); assert.equal(stock.json.data.available,0)
+  // 客户端密钥不能调 reseller
+  const [code]=s.admin('issue',{id:g.id,count:1}).codes
+  const ck=s.admin('apiKey',{name:'客户端',kind:'client',code})
+  assert.equal((await call('POST','/api/v1/reseller/cards',{key:ck.key,body:{order_no:'X'}})).status,403)
+})
+
+test('api v1: client key bound to a tools CDK can validate tools',async t=>{
+  const {s,call}=await boot(t)
+  s.admin('toolsSettings',{enabled:'on',cdk:'on',price:'1'})
+  const tc=s.admin('toolsIssue',{name:'工具卡',count:1,uses:3,price:'1'})
+  const tcode=tc.codes[0]
+  const k=s.admin('apiKey',{name:'工具方',kind:'client',code:tcode})
+  const v=await call('POST','/api/v1/tools/validate',{key:k.key,body:{}})
+  assert.equal(v.status,200); assert.equal(v.json.data.total,3)
+  const me=await call('GET','/api/v1/me',{key:k.key})
+  assert.equal(me.json.data.card_tail,tcode.slice(-6))
+})

@@ -94,3 +94,44 @@ docker compose exec app node -e "const db=new (require('node:sqlite').DatabaseSy
 - 向 [main](https://github.com/wstimin/jiema-esim) 推送后，[Actions](https://github.com/wstimin/jiema-esim/actions/workflows/release.yml) 会按 `package.json` 的主.次版本加运行序号构建（当前为 1.2.N）。构建前会校验生成的版本高于 `package.json` 的版本，否则直接失败，所以发版前请先把 `package.json` 的版本号递增。版本只写入构建产物，不回写源码，避免重复触发。失败构建可能造成版本号跳号。
 - 测试和 Docker 启动检查通过后发布 [GitHub Release](https://github.com/wstimin/jiema-esim/releases/latest)。下载 [mayu-server.zip](https://github.com/wstimin/jiema-esim/releases/latest/download/mayu-server.zip) 安装。mayu-update.json 由在线更新器使用，SHA256SUMS 供下载后核验。请勿将 GitHub 自动生成的 Source code 压缩包作为安装包。
 - 自动发布不会自动升级你的服务器。服务器须能访问 api.github.com、github.com 及其 Release 下载域名。仓库必须可公开读取，仓库写权限和发布权限应仅授予受信任的维护者。
+
+## 9. 对外 API（第三方调用）
+
+后台「API 密钥」页可生成两种密钥，密钥形如 `myk_…`，**只显示一次**，服务端只存哈希。调用时放在请求头 `Authorization: Bearer <key>`，所有接口都在 `/api/v1/` 下，返回统一为 `{"ok":true,"data":…}` 或 `{"ok":false,"error":"…","code":"…"}`。
+
+- **客户端密钥（client）**：绑定一张 CDK（`MY-…` 自动接码卡或 `TK-…` 账号工具卡）。调用时照常扣这张 CDK 的次数，订单/账本与网页端一致。
+- **发卡网密钥（reseller）**：绑定一个卡种。发卡网按订单号来取卡，同一个 `order_no` 重复调用返回同一张卡（幂等）；优先发该卡种下未用的现卡，没有就按卡种即时生成一张。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/me` | 密钥信息（类型、绑定的卡尾号/卡种、调用次数） |
+| GET | `/api/v1/catalog` | 项目/国家/价格目录 |
+| POST | `/api/v1/redeem` | 自助接码：`{"action":"inspect"|"claim"|"cancel","service":"…","country":"…","revision":…}`，与网页端 `POST /api/redeem` 同义（无需传 code） |
+| POST | `/api/v1/auto/validate` | 自动接码：验证绑定的 CDK |
+| POST | `/api/v1/auto/jobs` | 提交自动接码 `{"accounts":[{"account":"…","password":"…","secret":"…","sms_url":"…"}]}` → `job_id`、`token` |
+| GET | `/api/v1/auto/jobs/{id}?token=` | 查进度 |
+| POST | `/api/v1/auto/jobs/{id}/confirm` | `{"token":"…","account_id":1,"action":"continue"|"cancel"}` |
+| POST | `/api/v1/auto/jobs/{id}/cancel` | `{"token":"…"}` |
+| GET | `/api/v1/auto/jobs/{id}/export?token=&format=` | `format` 为 `csv`/`txt`/`sub2api`/`cpa`/`cpa-text`/`cockpit`；`content` 为 utf8 文本（`cpa` 的 zip 返回 base64） |
+| POST | `/api/v1/tools/validate` | 账号工具：验证绑定的 CDK |
+| POST | `/api/v1/tools/jobs` | `{"kind":"2fa"|"change2fa"|"email","accounts":[…]}` → `job_id`、`token` |
+| GET | `/api/v1/tools/jobs/{id}?token=` | 查进度 |
+| GET | `/api/v1/tools/jobs/{id}/export?token=&format=csv|txt` | 导出（utf8 文本） |
+| POST | `/api/v1/reseller/cards` | 发卡网取卡 `{"order_no":"发卡网订单号"}` → `{"code":"MY-…","tail":"…","repeated":false}` |
+| GET | `/api/v1/reseller/stock` | 绑定卡种当前可售的现卡张数 |
+
+调用示例：
+
+```sh
+curl -s -X POST https://你的域名/api/v1/auto/jobs \
+  -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
+  -d '{"accounts":[{"account":"a@b.com","password":"pw","sms_url":"https://example.com/code"}]}'
+
+curl -s https://你的域名/api/v1/auto/jobs/12?token=作业token -H "Authorization: Bearer myk_xxxxxxxx"
+
+curl -s -X POST https://你的域名/api/v1/reseller/cards \
+  -H "Authorization: Bearer myk_yyyyyyyy" -H "Content-Type: application/json" \
+  -d '{"order_no":"SHOP-20261229-0001"}'
+```
+
+限制：每个密钥默认 120 次/分钟；客户端密钥不能调发卡接口，发卡密钥不能调客户端接口；可在后台为密钥设置有效期与 IP 白名单，停用后立即失效。请求体上限 256 KB。

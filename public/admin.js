@@ -6,7 +6,7 @@ icons()
 const pages={
  home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','前台项目'],library:['Layers3','上游项目库'],countries:['Globe2','国家管理'],
  cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],auto:['Zap','自动接码任务'],tools:['ShieldCheck','账号工具'],
- phone:['Smartphone','手机验证记录'],settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
+ api:['KeyRound','API 密钥'],phone:['Smartphone','手机验证记录'],settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
 let d,page,range={},units=[],seq=0,workspace,phoneRows=[]
 const selectedCards=new Set()
 const selectedGoods=new Set()
@@ -233,6 +233,27 @@ function autoJobsPage(){
     '#'+j.id,e(j.cdk_tail||j.tail||'—'),tag(j.status==='done'?'done':j.status==='running'?'waiting':j.status==='cancelled'?'closed':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}[j.status]||j.status),
     j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—',
     btn('autoExport',j.id,'下载')+btn('autoCopy',j.id,'复制')]),'暂无自动接码任务'))
+}
+function apiKeysPage(){
+  const keys=d.apiKeys||[]
+  const goodsOpts='<option value="">不绑定</option>'+d.goods.map(g=>option(g.id,g.name+(g.enabled?'':'（已下架）'))).join('')
+  return panel('KeyRound','对外 API 密钥',`<form id="apiKey"><div class="fields">
+    ${field('name','备注名称','例如 合作方 A，或 发卡网 X')}
+    ${select('kind','类型',option('client','客户端 · 调用前台功能（扣绑定的 CDK）')+option('reseller','发卡网 · 取卡（按卡种发卡）'))}
+    <label>绑定 CDK（客户端用）<input name="code" maxlength="80" autocomplete="off" placeholder="粘贴完整 CDK，MY-… 或 TK-…"></label>
+    <label>绑定卡种（发卡网用）<select name="gid">${goodsOpts||'<option value="">暂无卡种</option>'}</select></label>
+    <label>IP 白名单（可选，逗号分隔）<input name="ip_whitelist" maxlength="400" autocomplete="off" placeholder="留空不限制"></label>
+    <label>有效天数（可选）<input name="expires_days" type="number" min="1" max="3650" placeholder="留空永久"></label>
+    </div>
+    <p>客户端密钥绑定一张 CDK（MY-… 自动接码卡 或 TK-… 账号工具卡），调用自助取号/自动接码/账号工具时照常扣次数；发卡网密钥绑定卡种，调用 /api/v1/reseller/cards 时按订单号发一张卡密（幂等）。密钥只显示一次。</p>
+    ${submit('生成 API 密钥')}</form>`)
+  +panel('List','已生成的密钥',table('名称|前缀|类型|绑定|状态|调用次数|最近调用|操作',keys.map(k=>[
+    e(k.name),'<code>'+e(k.prefix)+'…</code>',k.kind==='reseller'?'发卡网':'客户端',
+    k.kind==='reseller'?(e(k.gname||'')+' #'+(k.gid||'')):('…'+e(k.card_tail||k.tools_tail||'—')),
+    k.status?tag('done','启用'):tag('closed','已停用'),
+    k.calls||0,k.last_used?time(k.last_used):'—',
+    btn('apiKeyToggle',k.id,k.status?'停用':'启用')+btn('apiKeyDelete',k.id,'删除')
+  ]),'暂无 API 密钥'))
 }
 function orders(){
   return batchBar(selectedOrders.size,
@@ -512,7 +533,7 @@ async function refresh(){
   $('#heading').textContent=pages[page][1]
   $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
   $('#view').dataset.page=page
-  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,auto:autoJobsPage,tools:toolsAdmin,phone:phones,settings,updates})[page]()
+  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,auto:autoJobsPage,tools:toolsAdmin,api:apiKeysPage,phone:phones,settings,updates})[page]()
   const main=$('.mainPager')
   if(main){
     const total=Number(main.dataset.total),last=Math.max(1,Math.ceil(total/pager.size))
@@ -597,6 +618,13 @@ document.onsubmit=ev=>{
       location.replace('/'+result.slug+'#settings')
       return
     }else if(id==='range')range=b
+    else if(id==='apiKey'){
+      const res=await post('apiKey',b)
+      openSheet('API 密钥已生成',`<p>密钥只显示这一次，请立即复制保存。调用时放到请求头：<code>Authorization: Bearer &lt;key&gt;</code></p><div class="codeBig">${e(res.key)}</div><div class="tools"><button class="outline" type="button" id="copyKey">${icon('Copy',16)}复制</button></div>`)
+      $('#copyKey').onclick=()=>copy(res.key)
+      await refresh()
+      return
+    }
     else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1,pid:b.pid||''})
     else if(id==='extend'){
       const days=Number(b.days)
@@ -698,6 +726,13 @@ document.addEventListener('click',ev=>{
       notify((on?'已启用 ':'已停用 ')+r.done+' 个供应商')
       selectedSources.clear()
       return refresh()
+    }
+    if(action==='apiKeyToggle'){
+      await post('apiKeyToggle',{id:+id});notify('已更新');return refresh()
+    }
+    if(action==='apiKeyDelete'){
+      if(!confirm('确定删除这个 API 密钥？删除后使用它的第三方会立即失效。'))return
+      await post('apiKeyDelete',{id:+id});notify('已删除');return refresh()
     }
     if(action==='deleteGoods'||action==='batchDeleteGoods'){
       const ids=action==='batchDeleteGoods'?[...selectedGoods]:[+id]

@@ -41,6 +41,72 @@ export function createApp(store,adminKey,secure=true,options={}) {
     res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':'attachment;filename="'+file.filename+'"'})
     return res.end(file.body)
   }
+  async function handleApi(req,res,url){
+    const out=(status,payload)=>{res.writeHead(status,{'Content-Type':'application/json;charset=utf-8'});res.end(JSON.stringify(payload))}
+    const ok=data=>out(200,{ok:true,data})
+    const fail=(status,error,code)=>out(status,{ok:false,error,code:code||'error'})
+    try{
+      const auth=String(req.headers.authorization||'')
+      const token=auth.startsWith('Bearer ')?auth.slice(7).trim():''
+      if(!token)return fail(401,'缺少 API Key','unauthorized')
+      const key=store.apiKeyAuth(token)
+      if(!key)return fail(401,'API Key 无效','unauthorized')
+      if(key.error)return fail(403,key.error,'forbidden')
+      const ip=String(req.socket.remoteAddress||'').replace(/^::ffff:/,'')
+      if(key.ip_whitelist&&!key.ip_whitelist.split(',').map(s=>s.trim()).filter(Boolean).includes(ip))return fail(403,'IP 不在白名单','forbidden')
+      if(limited('key:'+key.id,'v1',120))return fail(429,'请求过于频繁','rate_limited')
+      store.apiKeyTouch(key.id)
+      const q=new URL(req.url,'http://x').searchParams
+      let body={}
+      if(req.method==='POST'){
+        let raw=''
+        for await(const chunk of req){raw+=chunk;if(raw.length>262144)return fail(413,'请求体过大','too_large')}
+        if(raw.trim()){try{body=JSON.parse(raw)}catch{return fail(400,'JSON 格式错误','bad_request')}}
+        if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'JSON 格式错误','bad_request')
+      }
+      const m=req.method
+      const isReseller=url.startsWith('/api/v1/reseller/')
+      const isClientApi=url==='/api/v1/redeem'||url.startsWith('/api/v1/auto/')||url.startsWith('/api/v1/tools/')
+      if(isReseller&&key.kind!=='reseller')return fail(403,'该密钥不能调用此接口','forbidden')
+      if(isClientApi&&key.kind!=='client')return fail(403,'该密钥不能调用此接口','forbidden')
+      if(m==='GET'&&url==='/api/v1/me')return ok(store.apiKeyInfo(key))
+      if(m==='GET'&&url==='/api/v1/catalog')return ok(store.catalog())
+      if(m==='POST'&&url==='/api/v1/redeem')return ok(await store.redeemHash(key.card_hash,body))
+      if(m==='POST'&&url==='/api/v1/auto/validate')return ok(await store.autoValidateHash(key.card_hash))
+      if(m==='POST'&&url==='/api/v1/auto/jobs')return ok(await store.autoSubmitHash(key.card_hash,body))
+      if(m==='POST'&&url==='/api/v1/tools/validate')return ok(await store.toolsValidateHash(key.card_hash))
+      if(m==='POST'&&url==='/api/v1/tools/jobs')return ok(await store.toolsSubmit(body,key.card_hash))
+      if(m==='POST'&&url==='/api/v1/reseller/cards')return ok(store.resellerIssue(key,body.order_no))
+      if(m==='GET'&&url==='/api/v1/reseller/stock')return ok(store.resellerStock(key))
+      let mm
+      if(m==='GET'&&(mm=url.match(/^\/api\/v1\/auto\/jobs\/(\d+)$/))){
+        const job=store.autoJob(Number(mm[1]),q.get('token')||'')
+        return job?ok(job):fail(404,'作业不存在','not_found')
+      }
+      if(m==='POST'&&(mm=url.match(/^\/api\/v1\/auto\/jobs\/(\d+)\/confirm$/)))return ok(await store.autoConfirm({...body,job_id:Number(mm[1])}))
+      if(m==='POST'&&(mm=url.match(/^\/api\/v1\/auto\/jobs\/(\d+)\/cancel$/)))return ok(await store.autoCancel({...body,job_id:Number(mm[1])}))
+      if(m==='GET'&&(mm=url.match(/^\/api\/v1\/auto\/jobs\/(\d+)\/export$/))){
+        const id=Number(mm[1]),fmt=String(q.get('format')||'csv').toLowerCase()
+        const r=await store.autoExport(id,q.get('token')||'',fmt)
+        if(typeof r==='string')return ok({format:fmt,filename:'auto-job-'+id+'.csv',mime:'text/csv;charset=utf-8',encoding:'utf8',content:r})
+        return ok({format:fmt,filename:r.filename,mime:r.type,encoding:Buffer.isBuffer(r.body)?'base64':'utf8',content:Buffer.isBuffer(r.body)?r.body.toString('base64'):r.body})
+      }
+      if(m==='GET'&&(mm=url.match(/^\/api\/v1\/tools\/jobs\/(\d+)$/))){
+        const job=store.toolsJob(Number(mm[1]),q.get('token')||'')
+        return job?ok(job):fail(404,'作业不存在','not_found')
+      }
+      if(m==='GET'&&(mm=url.match(/^\/api\/v1\/tools\/jobs\/(\d+)\/export$/))){
+        const id=Number(mm[1]),fmt=String(q.get('format')||'csv').toLowerCase()
+        const r=await store.toolsExport(id,q.get('token')||'',fmt)
+        return ok({format:fmt,filename:'tools-job-'+id+'.'+(fmt==='txt'?'txt':'csv'),mime:fmt==='txt'?'text/plain;charset=utf-8':'text/csv;charset=utf-8',encoding:'utf8',content:r})
+      }
+      return fail(404,'接口不存在','not_found')
+    }catch(e){
+      if(e instanceof Problem)return fail(400,e.message,'bad_request')
+      console.error('api v1 error',e&&e.message)
+      return fail(500,'服务器错误','server_error')
+    }
+  }
   return createServer(async(req,res)=>{
     const url=req.url.split('?')[0]
     const remote=req.socket.remoteAddress||''
@@ -67,6 +133,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
         return res.end(png)
       }
       if(url==='/api/catalog')return json(store.catalog())
+      if(url.startsWith('/api/v1/'))return await handleApi(req,res,url)
       if(!url.startsWith('/api/')){
         if(url==='/admin.html')return json({},404)
         const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url==='/tools'?'/tools.html':url

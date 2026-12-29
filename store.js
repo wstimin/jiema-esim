@@ -87,6 +87,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('settings','tools_price INTEGER DEFAULT 0')
   db.exec("CREATE TABLE IF NOT EXISTS tools_cards(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,tail TEXT,name TEXT,total INTEGER DEFAULT 1,used INTEGER DEFAULT 0,price INTEGER DEFAULT 0,state TEXT DEFAULT 'active',note TEXT,created INTEGER,last INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS tools_jobs(id INTEGER PRIMARY KEY,hash TEXT,token TEXT,cdk_hash TEXT,cdk_tail TEXT,kind TEXT,status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);CREATE TABLE IF NOT EXISTS tools_accounts(id INTEGER PRIMARY KEY,job_id INTEGER,kind TEXT,email TEXT,password TEXT,secret TEXT,sms_url TEXT,new_email TEXT,new_sms_url TEXT,status TEXT DEFAULT 'pending',step TEXT,result TEXT,created INTEGER,finished INTEGER)")
   db.exec("UPDATE auto_jobs SET token=hash WHERE token IS NULL")
+  db.exec("CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,prefix TEXT,kind TEXT DEFAULT 'client',card_hash TEXT,gid INTEGER,status INTEGER DEFAULT 1,expires_at INTEGER,ip_whitelist TEXT,created INTEGER,last_used INTEGER,calls INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS reseller_cards(id INTEGER PRIMARY KEY,key_id INTEGER,order_no TEXT,card_id INTEGER,tail TEXT,created INTEGER);CREATE UNIQUE INDEX IF NOT EXISTS reseller_order ON reseller_cards(key_id,order_no)")
   db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
   add('phone_orders','order_id INTEGER')
   db.exec('CREATE INDEX IF NOT EXISTS phone_order_order ON phone_orders(order_id)')
@@ -180,7 +181,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           cardCount:list.length,
           cards:list.slice(offset,offset+size),
           toolsCards:all('SELECT id,tail,name,total,used,price,state,created,last FROM tools_cards ORDER BY id DESC LIMIT 500'),
-          toolsJobs:all('SELECT id,cdk_tail,kind,status,total,success,fail,created,finished FROM tools_jobs ORDER BY id DESC LIMIT 100')
+          toolsJobs:all('SELECT id,cdk_tail,kind,status,total,success,fail,created,finished FROM tools_jobs ORDER BY id DESC LIMIT 100'),
+          apiKeys:apiKeyList()
         }
       }
       case 'units':return catalogUnits()
@@ -509,19 +511,30 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         return {ok:true,done}
       }
       case 'resolve':return orders.resolve(id,b)
+      case 'apiKey':return apiKeyCreate(b)
+      case 'apiKeyToggle':{
+        const k=one('SELECT id,status FROM api_keys WHERE id=?',id)
+        check(k,'密钥不存在')
+        run('UPDATE api_keys SET status=1-status WHERE id=?',id)
+        return {ok:true}
+      }
+      case 'apiKeyDelete':{
+        run('DELETE FROM api_keys WHERE id=?',id)
+        return {ok:true}
+      }
       default:throw new Problem('接口不存在')
     }
     return {ok:true}
   }
   let claiming=0
-  async function redeem(b){
+  async function redeemHash(hash,b){
     if(b.claim)claiming++
-    try{return await orders.redeem(codeHash(field(b.code,80)),b)}
+    try{return await orders.redeem(hash,b)}
     finally{if(b.claim)claiming--}
   }
-  async function autoValidate(b){
-    const code=field(b.code,80)
-    const hash=codeHash(code)
+  async function redeem(b){return redeemHash(codeHash(field(b.code,80)),b)}
+  async function autoValidate(b){return autoValidateHash(codeHash(field(b.code,80)))}
+  async function autoValidateHash(hash){
     const card=one(`SELECT c.*,g.name,g.region,g.price,g.mode,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,hash)
     check(card&&card.state!=='void','兑换码无效或已停用')
     const now=Date.now()
@@ -534,9 +547,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const busy=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm')`,hash).n
     return {name:card.name,tail:card.tail,mode:card.mode,used:card.used,total,inflight:busy,expires:until,price:card.price}
   }
-  async function autoSubmit(b){
-    const code=field(b.code,80)
-    const hash=codeHash(code)
+  async function autoSubmit(b){return autoSubmitHash(codeHash(field(b.code,80)),b)}
+  async function autoSubmitHash(hash,b){
     const card=one(`SELECT c.id,c.hash,c.used,c.created,c.firstAt,c.expires,c.extraDays,g.mode,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.hash=?`,hash)
     check(card&&!['void','buying','waiting','review'].includes(card.state),'兑换码无效或已停用')
     check(card.mode==='auto','此 CDK 为手动模式')
@@ -1039,9 +1051,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function toolsInflight(hash){
     return one(`SELECT count(*) n FROM tools_accounts a JOIN tools_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing')`,hash).n
   }
-  async function toolsValidate(b){
+  async function toolsValidate(b){return toolsValidateHash(codeHash(field(b.code,80)))}
+  async function toolsValidateHash(hash){
     check(toolsCfg().enabled,'账号工具暂未开放')
-    const card=toolsCardOf(field(b.code,80))
+    const card=one('SELECT * FROM tools_cards WHERE hash=?',hash)
     check(card&&card.state==='active','兑换码无效或已停用')
     check(card.used<card.total,'次数已用完')
     return {name:card.name,tail:card.tail,used:card.used,total:card.total,inflight:toolsInflight(card.hash),price:card.price}
@@ -1056,7 +1069,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     check(/^[^\s@]+@[^\s@]+$/.test(s)&&s.length<=n,'请填写有效的邮箱地址')
     return s
   }
-  async function toolsSubmit(b){
+  async function toolsSubmit(b,forcedHash){
     const cfg=toolsCfg()
     check(cfg.enabled,'账号工具暂未开放')
     const kind=['email','2fa','change2fa'].includes(b.kind)?b.kind:''
@@ -1080,8 +1093,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     })
     let card=null
     if(cfg.cdk){
-      const code=field(b.code,80)
-      card=toolsCardOf(code)
+      card=forcedHash?one('SELECT * FROM tools_cards WHERE hash=?',forcedHash):toolsCardOf(field(b.code,80))
       check(card&&card.state==='active','兑换码无效或已停用')
       const left=card.total-card.used-toolsInflight(card.hash)
       check(left>=accounts.length,'剩余次数不足，当前剩余 '+Math.max(0,left)+' 次')
@@ -1187,8 +1199,82 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     get:hash=>one('SELECT expires FROM sessions WHERE hash=?',hash)?.expires,
     delete:hash=>run('DELETE FROM sessions WHERE hash=?',hash)
   }
+  // ---------- 对外 API：密钥与发卡 ----------
+  const apiKeyHash=token=>digest('mayu-api:'+String(token||''))
+  function apiKeyCreate(b){
+    const name=field(b.name,40)
+    const kind=b.kind==='reseller'?'reseller':'client'
+    let cardHash=null,gid=null
+    if(kind==='client'){
+      const code=String(b.code||'').trim()
+      check(code,'请填写要绑定的 CDK')
+      const h=codeHash(code)
+      check(one('SELECT 1 FROM cards WHERE hash=?',h)||one('SELECT 1 FROM tools_cards WHERE hash=?',h),'找不到这张 CDK')
+      cardHash=h
+    }else{
+      gid=Number(b.gid)
+      check(gid&&one('SELECT 1 FROM goods WHERE id=?',gid),'请选择要绑定的卡种')
+    }
+    const days=Number(b.expires_days||0)
+    check(!b.expires_days||(Number.isInteger(days)&&days>=1&&days<=3650),'有效天数应为 1 至 3650')
+    const expiresAt=days?Date.now()+days*86400000:null
+    const ips=String(b.ip_whitelist||'').split(/[,\s]+/).map(x=>x.trim()).filter(Boolean)
+    check(ips.length<=50&&ips.every(x=>/^[0-9a-fA-F:.]+$/.test(x)),'IP 白名单格式有误')
+    const key='myk_'+randomBytes(16).toString('hex')
+    const r=run('INSERT INTO api_keys(name,key_hash,prefix,kind,card_hash,gid,status,expires_at,ip_whitelist,created,calls) VALUES(?,?,?,?,?,?,1,?,?,?,0)',name,apiKeyHash(key),key.slice(0,12),kind,cardHash,gid,expiresAt,ips.join(',')||null,Date.now())
+    return {id:Number(r.lastInsertRowid),key}
+  }
+  function apiKeyList(){
+    return all(`SELECT k.id,k.name,k.prefix,k.kind,k.gid,k.status,k.expires_at,k.ip_whitelist,k.created,k.last_used,k.calls,
+      (SELECT tail FROM cards WHERE hash=k.card_hash) AS card_tail,
+      (SELECT tail FROM tools_cards WHERE hash=k.card_hash) AS tools_tail,
+      (SELECT name FROM goods WHERE id=k.gid) AS gname
+      FROM api_keys k ORDER BY k.id DESC`)
+  }
+  function apiKeyAuth(token){
+    const k=one('SELECT * FROM api_keys WHERE key_hash=?',apiKeyHash(token))
+    if(!k)return null
+    if(!k.status)return {error:'密钥已停用'}
+    if(k.expires_at&&k.expires_at<Date.now())return {error:'密钥已过期'}
+    return k
+  }
+  function apiKeyTouch(id){run('UPDATE api_keys SET last_used=?,calls=calls+1 WHERE id=?',Date.now(),id)}
+  function apiKeyInfo(key){
+    const bound=key.kind==='client'?((one('SELECT tail FROM cards WHERE hash=?',key.card_hash)||{}).tail||(one('SELECT tail FROM tools_cards WHERE hash=?',key.card_hash)||{}).tail||''):null
+    return {name:key.name,kind:key.kind,card_tail:bound,gid:key.gid,expires_at:key.expires_at,created:key.created,calls:key.calls,last_used:key.last_used}
+  }
+  function resellerIssue(key,orderNo){
+    const no=String(orderNo||'').trim()
+    check(no&&no.length<=80,'缺少发卡网订单号 order_no')
+    const ex=one('SELECT * FROM reseller_cards WHERE key_id=? AND order_no=?',key.id,no)
+    if(ex){
+      const c=one('SELECT code_enc,tail FROM cards WHERE id=?',ex.card_id)
+      check(c&&c.code_enc,'该订单的卡密已不可用')
+      return {code:decrypt(c.code_enc),tail:c.tail,order_no:no,repeated:true}
+    }
+    const gid=Number(key.gid)
+    check(gid,'该密钥未绑定卡种')
+    db.exec('BEGIN IMMEDIATE')
+    try{
+      let card=one("SELECT id,tail,code_enc FROM cards WHERE gid=? AND state='fresh' AND used=0 AND code_enc IS NOT NULL AND id NOT IN (SELECT card_id FROM reseller_cards) ORDER BY id LIMIT 1",gid)
+      if(!card){
+        const r=admin('issue',{id:gid,count:1},true)
+        const cid=one('SELECT id FROM cards WHERE hash=?',codeHash(r.codes[0])).id
+        card=one('SELECT id,tail,code_enc FROM cards WHERE id=?',cid)
+      }
+      check(card&&card.code_enc,'卡密不可用')
+      run('INSERT INTO reseller_cards(key_id,order_no,card_id,tail,created) VALUES(?,?,?,?,?)',key.id,no,card.id,card.tail,Date.now())
+      db.exec('COMMIT')
+      return {code:decrypt(card.code_enc),tail:card.tail,order_no:no,repeated:false}
+    }catch(e){db.exec('ROLLBACK');throw e}
+  }
+  function resellerStock(key){
+    const gid=Number(key.gid)
+    check(gid,'该密钥未绑定卡种')
+    return {gid,available:one("SELECT count(*) n FROM cards WHERE gid=? AND state='fresh' AND used=0 AND code_enc IS NOT NULL AND id NOT IN (SELECT card_id FROM reseller_cards)",gid).n}
+  }
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")||!!one("SELECT 1 FROM tools_jobs WHERE status IN ('pending','running') LIMIT 1")
-  return {admin,redeem,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),
+  return {admin,redeem,redeemHash,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),apiKeyAuth,apiKeyTouch,apiKeyInfo,resellerIssue,resellerStock,autoValidateHash,autoSubmitHash,toolsValidateHash,
     autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs,adminAutoExport,
     toolsValidate,toolsSubmit,toolsJob,toolsExport}
 }
