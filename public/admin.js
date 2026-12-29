@@ -200,6 +200,7 @@ function toolsAdmin(){
   const cards=d.toolsCards||[],jobs=d.toolsJobs||[]
   const stateTag=c=>c.state==='active'?'<span class="tag done">有效</span>':'<span class="tag closed">已作废</span>'
   const price=((d.tools_price||0)/100).toFixed(2)
+  const loginPrice=((d.tools_login_price||0)/100).toFixed(2)
   return panel('ShieldCheck','账号工具板块',`<form id="toolsSettings"><div class="fields">
     <label class="tick"><input type="checkbox" name="enabled" ${d.tools_enabled?'checked':''}>启用前台「账号工具」入口</label>
     <label class="tick"><input type="checkbox" name="cdk" ${d.tools_cdk?'checked':''}>启用 CDK 收费（关闭后免费用）</label>
@@ -207,6 +208,13 @@ function toolsAdmin(){
     </div>
     <p>关闭入口后前台导航隐藏，直接访问 /tools 也会提示未开放。开启 CDK 收费后，用户必须输入本板块专用 CDK 才能提交，每成功处理 1 个账号扣 1 次，失败不扣次。</p>
     ${submit('保存账号工具设置')}</form>`)
+    +panel('KeyRound','邮箱转换格式',`<form id="toolsLoginSettings"><div class="fields">
+    <label class="tick"><input type="checkbox" name="enabled" ${d.tools_login_enabled?'checked':''}>启用「邮箱转换格式」入口（前台账号工具页显示该类型）</label>
+    <label class="tick"><input type="checkbox" name="cdk" ${d.tools_login_cdk?'checked':''}>启用 CDK 收费（关闭后免费用）</label>
+    ${field('price','默认售价（元 / 张）','例如 9.9',loginPrice,'type="number" step="0.01" min="0"')}
+    </div>
+    <p>关闭入口后前台「账号工具」页不显示「邮箱转换格式」类型。开启 CDK 收费后，提交该类型必须带账号工具 CDK（TK-…），每成功登录导出 1 个账号扣 1 次，失败不扣次；与「账号工具」的 CDK 收费开关互相独立。</p>
+    ${submit('保存邮箱转换格式设置')}</form>`)
     +panel('Ticket','生成账号工具 CDK',`<form id="toolsIssue"><div class="fields">
     ${field('name','卡种名称','账号工具卡','账号工具卡','maxlength="40"')}
     ${field('uses','每张次数','10',10,'type="number" min="1" max="10000"')}
@@ -220,7 +228,7 @@ function toolsAdmin(){
       c.state==='active'?btn('toolsVoid',c.id,'作废'):'—'
     ]),'暂无账号工具 CDK'))
     +panel('ListOrdered','账号工具任务',table('任务|操作|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间',jobs.map(j=>[
-      '#'+j.id,j.kind==='email'?'换绑邮箱':j.kind==='change2fa'?'更换 2FA':'开启 2FA',e(j.cdk_tail||'—'),
+      '#'+j.id,j.kind==='email'?'换绑邮箱':j.kind==='change2fa'?'更换 2FA':j.kind==='login'?'邮箱转换格式':'开启 2FA',e(j.cdk_tail||'—'),
       tag(j.status==='done'?'done':j.status==='running'||j.status==='pending'?'waiting':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败'}[j.status]||j.status),
       j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—'
     ]),'暂无账号工具任务'))
