@@ -11,6 +11,10 @@ async function load(){
   if(buy){buy.hidden=!site.buyUrl;if(site.buyUrl)buy.href=site.buyUrl}
 const toolsEntry=$('#toolsEntry')
 if(toolsEntry&&site.tools?.enabled)toolsEntry.hidden=false
+  const doc=$('#apidoc'),docNav=$('#apiDocNav')
+  if(doc&&docNav){doc.hidden=!site.apiDoc;docNav.hidden=!site.apiDoc}
+  const base=$('#apiBase')
+  if(base)base.textContent=location.origin
   document.title=site.brand+' · 自助接码'
 }
 load().catch(()=>notify('暂时无法连接服务器'))
@@ -239,4 +243,3 @@ $('#price').onclick=async()=>{
   try{await load()}catch{notify('价格更新失败')}
   modal('服务价格',(site?.products.map(g=>'<article><div class="row"><strong>'+esc(g.name)+' · '+countryHtml(g.region)+'</strong><b>'+money(g.price)+'</b></div><p>'+(g.synced?'参考库存 '+g.stock+' · '+time(g.synced):'库存以领取时为准')+'</p></article>').join('')||'<p>暂时没有上架的服务。</p>')+contact())
 }
-$('#faq').onclick=()=>modal('常见问题','<h3>兑换码可以重复使用吗？</h3><p>次数卡可在有效期内多次使用，同一张卡同时只能有一笔进行中的订单。验证后选择项目，批量模式可逐张选择后统一领取。</p><h3>号码能用多久？</h3><p>这是临时号码，请以接收区的倒计时为准。到期后不能继续查收。</p><h3>一直收不到怎么办？</h3><p>取号时冻结 1 次。到达可取消时间后可手动退号。成功收码扣 1 次，确认退款后解冻，超时未确认请联系商家。</p>'+contact())

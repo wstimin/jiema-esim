@@ -6,7 +6,7 @@ const BASE32=/^[A-Z2-7]{16,64}$/i
 const HINTS={
   '2fa':'每行一个账号：<code>邮箱----密码----接码地址</code><br>接码地址用于读取登录与重认证时发到该邮箱的 6 位验证码。账号必须尚未开启 2FA，成功后返回新的 TOTP 密钥。',
   change2fa:'每行一个账号：<code>邮箱----密码----旧2FA密钥----接码地址</code><br>先用旧密钥登录，再注册并激活新密钥，最后禁用旧因子。成功后返回新的 TOTP 密钥，旧密钥立即失效。',
-  email:'每行一个账号：<code>旧邮箱----密码----2FA密钥----旧接码地址</code><br>2FA 密钥可留空（账号未开启 2FA 时）。单行提交时，新邮箱与新邮箱接码地址填在下方输入框；多行提交时，每行末尾追加 <code>----新邮箱----新邮箱接码地址</code>。'
+  email:'每行一个账号：<code>旧邮箱----密码----2FA密钥----旧接码地址</code><br>2FA 密钥可留空（账号未开启 2FA 时）。单行提交时，新邮箱与新邮箱接码地址填在下方输入框；多行提交时，每行末尾追加 <code>----新邮箱----新邮箱接码地址</code>。新邮箱接码地址可留空——留空时处理到「等待新邮箱验证码」会弹窗让你手动输入收到的验证码。'
 }
 function saveJob(){try{sessionStorage.setItem(STORE_KEY,JSON.stringify({jobId,token:jobToken,code:cdk?.code||''}))}catch{}}
 function clearJob(){try{sessionStorage.removeItem(STORE_KEY)}catch{}}
@@ -141,7 +141,7 @@ function parseEmail(raw){
       newEmail=$('#newEmail').value.trim()||newEmail
       newSms=$('#newSms').value.trim()||newSms
     }
-    if(!newEmail||!newEmail.includes('@')||!newSms){invalid.push(idx+1);return}
+    if(!newEmail||!newEmail.includes('@')){invalid.push(idx+1);return}
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -287,6 +287,38 @@ $('#exportCopy').onclick=async()=>{
     await copy(await res.text())
   }catch{notify('复制失败，请检查网络后重试')}
 }
+const codeDlg=$('#codeDlg')
+let dlgFor=null
+const codeDismissed=new Set()
+function openCodeDialog(accId){
+  if(!codeDlg||codeDlg.open)return
+  dlgFor=accId
+  $('#codeInput').value=''
+  codeDlg.showModal()
+  $('#codeInput').focus()
+}
+async function submitCode(accId,code,btn){
+  if(!/^\d{6}$/.test(code))return notify('请输入 6 位数字验证码')
+  if(btn)btn.disabled=true
+  try{
+    await api('tools/code',{job_id:jobId,token:jobToken,account_id:accId,code})
+    notify('已提交验证码')
+    codeDismissed.delete(accId)
+    if(codeDlg&&codeDlg.open)codeDlg.close()
+    poll()
+  }catch(e){notify(e.message||'提交失败')}
+  finally{if(btn)btn.disabled=false}
+}
+if(codeDlg){
+  $('#codeForm').onsubmit=ev=>{ev.preventDefault();submitCode(dlgFor,$('#codeInput').value.trim(),null)}
+  $('#codeCancel').onclick=()=>{if(dlgFor!=null)codeDismissed.add(dlgFor);codeDlg.close()}
+  document.addEventListener('click',ev=>{
+    const b=ev.target.closest('[data-code-send]')
+    if(!b)return
+    const inp=document.querySelector('[data-code-input="'+b.dataset.codeSend+'"]')
+    submitCode(Number(b.dataset.codeSend),(inp&&inp.value||'').trim(),b)
+  })
+}
 async function poll(){
   if(!jobId||isPolling)return
   isPolling=true
@@ -312,10 +344,13 @@ async function poll(){
         ${a.new_email?`<div class="row value"><span>新邮箱</span><b>${esc(a.new_email)}</b></div>`:''}
         ${msHtml(m)}
         ${a.step&&a.status!=='done'&&a.status!=='failed'?`<div class="row value"><span>当前步骤</span><small>${esc(a.step)}</small></div>`:''}
+        ${a.need_code?`<div class="row"><input data-code-input="${a.id}" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="新邮箱收到的验证码"><button class="primary" data-code-send="${a.id}">提交验证码</button></div>`:''}
         ${a.result?`<div class="row value"><span>结果</span><small>${esc(a.result)}</small></div>`:''}
       </article>`
     }).join('')
     paintMs($('#accountList'))
+    const waiting=accounts.find(a=>a.need_code&&!codeDismissed.has(a.id))
+    if(waiting)openCodeDialog(waiting.id)
     $('#jobProgress').value=accounts.length?Math.round(sum/accounts.length):(st==='done'?100:0)
     if(st==='done'||st==='failed'||st==='cancelled'){
       if(phase<4)setPhase(4)

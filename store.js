@@ -47,7 +47,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price FROM settings')
+  const settings=()=>one('SELECT brand,contact,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price,api_doc FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -85,11 +85,13 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('settings','tools_enabled INTEGER DEFAULT 0')
   add('settings','tools_cdk INTEGER DEFAULT 0')
   add('settings','tools_price INTEGER DEFAULT 0')
+  add('settings','api_doc INTEGER DEFAULT 1')
   db.exec("CREATE TABLE IF NOT EXISTS tools_cards(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,tail TEXT,name TEXT,total INTEGER DEFAULT 1,used INTEGER DEFAULT 0,price INTEGER DEFAULT 0,state TEXT DEFAULT 'active',note TEXT,created INTEGER,last INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS tools_jobs(id INTEGER PRIMARY KEY,hash TEXT,token TEXT,cdk_hash TEXT,cdk_tail TEXT,kind TEXT,status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);CREATE TABLE IF NOT EXISTS tools_accounts(id INTEGER PRIMARY KEY,job_id INTEGER,kind TEXT,email TEXT,password TEXT,secret TEXT,sms_url TEXT,new_email TEXT,new_sms_url TEXT,status TEXT DEFAULT 'pending',step TEXT,result TEXT,created INTEGER,finished INTEGER)")
   db.exec("UPDATE auto_jobs SET token=hash WHERE token IS NULL")
   db.exec("CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,prefix TEXT,kind TEXT DEFAULT 'client',card_hash TEXT,gid INTEGER,status INTEGER DEFAULT 1,expires_at INTEGER,ip_whitelist TEXT,created INTEGER,last_used INTEGER,calls INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS reseller_cards(id INTEGER PRIMARY KEY,key_id INTEGER,order_no TEXT,card_id INTEGER,tail TEXT,created INTEGER);CREATE UNIQUE INDEX IF NOT EXISTS reseller_order ON reseller_cards(key_id,order_no)")
   db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
   add('phone_orders','order_id INTEGER')
+  add('tools_accounts','code TEXT')
   db.exec('CREATE INDEX IF NOT EXISTS phone_order_order ON phone_orders(order_id)')
   db.exec(`CREATE TABLE IF NOT EXISTS directories(pid INTEGER PRIMARY KEY,body TEXT,synced INTEGER);
     CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,cid INTEGER REFERENCES cards(id),state TEXT,project TEXT,region TEXT,started INTEGER,finished INTEGER,ref TEXT,cost INTEGER,fx REAL,revenue INTEGER,spend INTEGER,day TEXT,note TEXT);
@@ -130,8 +132,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
-    const {brand,contact,buy_url,tools_enabled,tools_cdk}=settings()
-    return {brand,contact,buyUrl:buy_url||'',tools:{enabled:!!tools_enabled,cdk:!!tools_cdk},products}
+    const {brand,contact,buy_url,tools_enabled,tools_cdk,api_doc}=settings()
+    return {brand,contact,buyUrl:buy_url||'',apiDoc:!!api_doc,tools:{enabled:!!tools_enabled,cdk:!!tools_cdk},products}
   }
   const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
   const cardUntilOf=(c,plan)=>{if(!plan||plan.validity==='forever')return null;const start=plan.validity==='issue'?c.created:c.firstAt;return start==null?null:start+(plan.days+Number(c.extraDays||0))*86400000}
@@ -227,7 +229,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
             try{u=new URL(buyUrl)}catch{throw new Problem('购买链接格式有误，示例 https://example.com/buy')}
             check(['http:','https:'].includes(u.protocol),'购买链接仅支持 http 或 https')
           }
-          run('UPDATE settings SET brand=?,contact=?,fx=?,buy_url=?',field(b.brand,16),b.contact.trim(),fx,buyUrl)
+          run('UPDATE settings SET brand=?,contact=?,fx=?,buy_url=?,api_doc=?',field(b.brand,16),b.contact.trim(),fx,buyUrl,b.api_doc?1:0)
         }
         if(section==='all'||section==='proxy'){
           const proxy=typeof b.auto_proxy==='string'?b.auto_proxy.trim():''
@@ -1048,6 +1050,27 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     return {enabled:!!r.tools_enabled,cdk:!!r.tools_cdk,price:Number(r.tools_price||0)}
   }
   const toolsCardOf=code=>one('SELECT * FROM tools_cards WHERE hash=?',codeHash(String(code||'')))
+  const codeWaiters=new Map()
+  function waitForCode(accId){
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{codeWaiters.delete(accId);reject(new Error('等待新邮箱验证码超时'))},600000)
+      codeWaiters.set(accId,{resolve,reject,timer})
+    })
+  }
+  function toolsCode(b){
+    const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(b.job_id),String(b.token||''))
+    check(job,'作业不存在')
+    const acc=one('SELECT id FROM tools_accounts WHERE id=? AND job_id=?',Number(b.account_id),job.id)
+    check(acc,'账号不存在')
+    const code=String(b.code||'').trim()
+    check(/^\d{6}$/.test(code),'请输入 6 位数字验证码')
+    const w=codeWaiters.get(acc.id)
+    check(w,'该账号当前不需要输入验证码')
+    clearTimeout(w.timer);codeWaiters.delete(acc.id)
+    run('UPDATE tools_accounts SET code=? WHERE id=?',code,acc.id)
+    w.resolve(code)
+    return {ok:true}
+  }
   function toolsInflight(hash){
     return one(`SELECT count(*) n FROM tools_accounts a JOIN tools_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing')`,hash).n
   }
@@ -1087,7 +1110,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       if(kind==='email'){
         row.new_email=toolsEmail(a.new_email)
         check(row.new_email.toLowerCase()!==email.toLowerCase(),'新邮箱不能与原邮箱相同')
-        row.new_sms_url=toolsUrl(a.new_sms_url)
+        row.new_sms_url=String(a.new_sms_url||'').trim()?toolsUrl(a.new_sms_url):''
       }
       return row
     })
@@ -1110,7 +1133,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function toolsJob(id,token){
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(id),String(token||''))
     if(!job)return null
-    const accounts=all('SELECT id,kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
+    const accounts=all('SELECT id,kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>({...a,need_code:codeWaiters.has(a.id)}))
     const {token:_,hash,cdk_hash,...safe}=job
     return {...safe,accounts}
   }
@@ -1137,8 +1160,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     try{
       let result=''
       if(job.kind==='email'){
-        await changeEmail({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,newEmail:acc.new_email,newSmsUrl:acc.new_sms_url,proxy,onStep})
-        result=[acc.new_email,password,secret,acc.new_sms_url].join('----')
+        const getNewCode=acc.new_sms_url?undefined:()=>waitForCode(acc.id)
+        await changeEmail({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,newEmail:acc.new_email,newSmsUrl:acc.new_sms_url||'',proxy,onStep,getNewCode})
+        result=(acc.new_sms_url?[acc.new_email,password,secret,acc.new_sms_url]:[acc.new_email,password,secret]).join('----')
       }else if(job.kind==='change2fa'){
         const out=await change2FA({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,proxy,onStep})
         result=[acc.email,password,out.secret,acc.sms_url].join('----')
@@ -1149,6 +1173,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       run("UPDATE tools_accounts SET status='done',step='完成',result=?,finished=? WHERE id=?",result,Date.now(),acc.id)
       if(job.cdk_hash)run('UPDATE tools_cards SET used=used+1,last=? WHERE hash=? AND used<total',Date.now(),job.cdk_hash)
     }catch(e){
+      const w=codeWaiters.get(acc.id);if(w){clearTimeout(w.timer);codeWaiters.delete(acc.id)}
       run("UPDATE tools_accounts SET status='failed',step='失败',result=?,finished=? WHERE id=?",String(e?.message||e).slice(0,300),Date.now(),acc.id)
     }
   }
@@ -1204,14 +1229,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function apiKeyCreate(b){
     const name=field(b.name,40)
     const kind=b.kind==='reseller'?'reseller':'client'
-    let cardHash=null,gid=null
-    if(kind==='client'){
-      const code=String(b.code||'').trim()
-      check(code,'请填写要绑定的 CDK')
-      const h=codeHash(code)
-      check(one('SELECT 1 FROM cards WHERE hash=?',h)||one('SELECT 1 FROM tools_cards WHERE hash=?',h),'找不到这张 CDK')
-      cardHash=h
-    }else{
+    let gid=null
+    if(kind==='reseller'){
       gid=Number(b.gid)
       check(gid&&one('SELECT 1 FROM goods WHERE id=?',gid),'请选择要绑定的卡种')
     }
@@ -1221,7 +1240,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const ips=String(b.ip_whitelist||'').split(/[,\s]+/).map(x=>x.trim()).filter(Boolean)
     check(ips.length<=50&&ips.every(x=>/^[0-9a-fA-F:.]+$/.test(x)),'IP 白名单格式有误')
     const key='myk_'+randomBytes(16).toString('hex')
-    const r=run('INSERT INTO api_keys(name,key_hash,prefix,kind,card_hash,gid,status,expires_at,ip_whitelist,created,calls) VALUES(?,?,?,?,?,?,1,?,?,?,0)',name,apiKeyHash(key),key.slice(0,12),kind,cardHash,gid,expiresAt,ips.join(',')||null,Date.now())
+    const r=run('INSERT INTO api_keys(name,key_hash,prefix,kind,card_hash,gid,status,expires_at,ip_whitelist,created,calls) VALUES(?,?,?,?,?,?,1,?,?,?,0)',name,apiKeyHash(key),key.slice(0,12),kind,null,gid,expiresAt,ips.join(',')||null,Date.now())
     return {id:Number(r.lastInsertRowid),key}
   }
   function apiKeyList(){
@@ -1240,8 +1259,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   function apiKeyTouch(id){run('UPDATE api_keys SET last_used=?,calls=calls+1 WHERE id=?',Date.now(),id)}
   function apiKeyInfo(key){
-    const bound=key.kind==='client'?((one('SELECT tail FROM cards WHERE hash=?',key.card_hash)||{}).tail||(one('SELECT tail FROM tools_cards WHERE hash=?',key.card_hash)||{}).tail||''):null
-    return {name:key.name,kind:key.kind,card_tail:bound,gid:key.gid,expires_at:key.expires_at,created:key.created,calls:key.calls,last_used:key.last_used}
+    return {name:key.name,kind:key.kind,gid:key.gid,expires_at:key.expires_at,created:key.created,calls:key.calls,last_used:key.last_used}
   }
   function resellerIssue(key,orderNo){
     const no=String(orderNo||'').trim()
@@ -1276,5 +1294,5 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")||!!one("SELECT 1 FROM tools_jobs WHERE status IN ('pending','running') LIMIT 1")
   return {admin,redeem,redeemHash,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),apiKeyAuth,apiKeyTouch,apiKeyInfo,resellerIssue,resellerStock,autoValidateHash,autoSubmitHash,toolsValidateHash,
     autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs,adminAutoExport,
-    toolsValidate,toolsSubmit,toolsJob,toolsExport}
+    toolsValidate,toolsSubmit,toolsJob,toolsExport,toolsCode}
 }

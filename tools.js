@@ -267,12 +267,12 @@ async function changeVerify(s, token, newEmail, code) {
 const REAUTH = /reauth_required|recent login required/i
 
 // 换绑邮箱：登录旧账号 → begin(需要时重新登录) → 新邮箱 OTP → verify → 新邮箱重新登录
-export async function changeEmail({ email, password, totpSecret = '', smsUrl, newEmail, newSmsUrl, proxy = null, onStep = () => {}, timeoutMs = 180000 }) {
+export async function changeEmail({ email, password, totpSecret = '', smsUrl, newEmail, newSmsUrl, proxy = null, onStep = () => {}, timeoutMs = 180000, getNewCode = null }) {
   const step = onStep
   const oldCode = otpReader(smsUrl, { timeoutMs })
-  const newCode = otpReader(newSmsUrl, { timeoutMs })
+  const newCode = newSmsUrl ? otpReader(newSmsUrl, { timeoutMs }) : null
   const getOld = () => oldCode('邮箱验证码')
-  const getNew = () => newCode('新邮箱验证码')
+  const getNew = () => (newCode ? newCode('新邮箱验证码') : getNewCode())
   const s = createSession(proxy)
   step('登录原账号')
   let token = await loginSession(s, { email, password, totpSecret, getCode: getOld, step })

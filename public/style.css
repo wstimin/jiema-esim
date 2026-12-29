@@ -89,6 +89,15 @@ textarea[rows="1"]{resize:none;white-space:nowrap;overflow:hidden}
 .steps>div:nth-child(3) i{background:var(--gold-soft);color:#a3833f}
 .steps b{margin-right:8px;font:700 15px Consolas;color:var(--gold)}
 .steps p{font-size:13px;margin-top:5px}
+.apidoc p,.apidoc li{font-size:13px;line-height:1.75;color:var(--sub)}
+.apidoc h3{font-size:14px;margin:20px 0 8px;color:var(--ink)}
+.apidoc ul{margin:8px 0 0;padding-left:18px}
+.apidoc code{background:rgba(127,182,232,.16);border-radius:5px;padding:1px 6px;font:12px Consolas,monospace;color:#2f6fa8;word-break:break-word}
+.apidoc pre{margin:10px 0 0;padding:12px 14px;border-radius:14px;background:rgba(127,182,232,.12);border:1px solid rgba(127,182,232,.25);overflow:auto;font:12.5px/1.7 Consolas,monospace;color:var(--ink);white-space:pre}
+.apidoc table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+.apidoc th,.apidoc td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.apidoc th{color:var(--ink);font-weight:600;white-space:nowrap}
+.apidoc td:first-child{white-space:nowrap;color:var(--ink)}
 footer{display:flex;padding:25px 0 28px;font-size:12px;gap:14px}
 footer a{white-space:nowrap}
 dialog{color:inherit;border:0;width:min(500px,92%);padding:25px;border-radius:22px;box-shadow:0 24px 100px rgba(20,50,45,.22);background:rgba(255,255,255,.94);backdrop-filter:blur(18px)}

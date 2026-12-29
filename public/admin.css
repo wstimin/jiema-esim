@@ -306,3 +306,6 @@ td [data-action=balance]{margin-left:12px}
 #view .tools select{width:auto;margin:0}
 
 .codeBig{font:600 15px/1.7 Consolas,monospace;word-break:break-all;user-select:all;padding:12px 14px;border-radius:12px;background:var(--mint-soft);color:var(--ink);margin:4px 0 14px}
+
+.apidoc{padding:2px 0 6px;color:var(--sub);font-size:13px;line-height:1.75}
+.apidoc pre{margin:10px 0 0;padding:12px 14px;border-radius:12px;background:rgba(127,182,232,.12);border:1px solid rgba(127,182,232,.25);overflow:auto;font:12.5px/1.7 Consolas,monospace;color:var(--ink);white-space:pre}

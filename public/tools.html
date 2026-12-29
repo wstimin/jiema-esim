@@ -70,7 +70,7 @@
 <textarea id="accountsEmail" rows="4" spellcheck="false" placeholder="old@example.com----登录密码----2FA密钥(可空)----https://example.com/old-code"></textarea>
 <div class="tools-grid">
 <label>新邮箱<input id="newEmail" type="email" maxlength="200" placeholder="new@example.com" autocomplete="off"></label>
-<label>新邮箱接码地址<input id="newSms" maxlength="2000" placeholder="https://example.com/new-code" autocomplete="off"></label>
+<label>新邮箱接码地址（可留空）<input id="newSms" maxlength="2000" placeholder="留空则到时手动输入验证码" autocomplete="off"></label>
 </div>
 <div class="row" id="statsEmail"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
@@ -110,6 +110,7 @@
 
 <footer><span>仅限本人或经授权的账号操作，请勿用于违规用途。</span></footer>
 </div></main>
+<dialog id="codeDlg"><form id="codeForm"><h2>输入新邮箱验证码</h2><p id="codeTip">系统已向新邮箱发送验证码，请查看新邮箱并输入收到的 6 位数字验证码。</p><input id="codeInput" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字验证码"><div class="row"><button type="button" class="outline" id="codeCancel">稍后</button><button type="submit" class="primary">提交验证码</button></div></form></dialog>
 <div id="toast" role="status" hidden></div>
 </body>
 </html>

@@ -99,39 +99,43 @@ docker compose exec app node -e "const db=new (require('node:sqlite').DatabaseSy
 
 后台「API 密钥」页可生成两种密钥，密钥形如 `myk_…`，**只显示一次**，服务端只存哈希。调用时放在请求头 `Authorization: Bearer <key>`，所有接口都在 `/api/v1/` 下，返回统一为 `{"ok":true,"data":…}` 或 `{"ok":false,"error":"…","code":"…"}`。
 
-- **客户端密钥（client）**：绑定一张 CDK（`MY-…` 自动接码卡或 `TK-…` 账号工具卡）。调用时照常扣这张 CDK 的次数，订单/账本与网页端一致。
-- **发卡网密钥（reseller）**：绑定一个卡种。发卡网按订单号来取卡，同一个 `order_no` 重复调用返回同一张卡（幂等）；优先发该卡种下未用的现卡，没有就按卡种即时生成一张。
+- **客户端密钥（client）**：只作通行证，不绑定 CDK。调用自助接码 / 自动接码 / 账号工具时在请求体里带 `code`（任意自动接码 `MY-…`、手动接码或账号工具 `TK-…` CDK 都行），照常扣这张 CDK 的次数，订单/账本与网页端一致。
+- **发卡网密钥（reseller）**：绑定一个卡种。发卡网按订单号来取卡，同一个 `order_no` 重复调用返回同一张卡（幂等）；优先发该卡种下未用的现卡，没有就按卡种即时生成一张。发卡网接口（`/api/v1/reseller/cards`、`/api/v1/reseller/stock`）的对接说明只在后台「API 密钥」页展示。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/me` | 密钥信息（类型、绑定的卡尾号/卡种、调用次数） |
+| GET | `/api/v1/me` | 密钥信息（名称、类型、有效期、调用次数，不返回绑定卡尾号） |
 | GET | `/api/v1/catalog` | 项目/国家/价格目录 |
-| POST | `/api/v1/redeem` | 自助接码：`{"action":"inspect"|"claim"|"cancel","service":"…","country":"…","revision":…}`，与网页端 `POST /api/redeem` 同义（无需传 code） |
-| POST | `/api/v1/auto/validate` | 自动接码：验证绑定的 CDK |
-| POST | `/api/v1/auto/jobs` | 提交自动接码 `{"accounts":[{"account":"…","password":"…","secret":"…","sms_url":"…"}]}` → `job_id`、`token` |
+| POST | `/api/v1/redeem` | 自助接码：`{"code":"MY-…","inspect":true,"service":"…","country":"…"}`；领取传 `"claim":true` 与 `revision`，取消传 `"cancel":true` 与 `revision`（手动接码 CDK 同样走这个接口） |
+| POST | `/api/v1/auto/validate` | 自动接码：校验 CDK `{"code":"MY-…"}` |
+| POST | `/api/v1/auto/jobs` | 提交自动接码 `{"code":"MY-…","accounts":[{"account":"…","password":"…","secret":"…","sms_url":"…"}]}` → `job_id`、`token` |
 | GET | `/api/v1/auto/jobs/{id}?token=` | 查进度 |
 | POST | `/api/v1/auto/jobs/{id}/confirm` | `{"token":"…","account_id":1,"action":"continue"|"cancel"}` |
 | POST | `/api/v1/auto/jobs/{id}/cancel` | `{"token":"…"}` |
 | GET | `/api/v1/auto/jobs/{id}/export?token=&format=` | `format` 为 `csv`/`txt`/`sub2api`/`cpa`/`cpa-text`/`cockpit`；`content` 为 utf8 文本（`cpa` 的 zip 返回 base64） |
-| POST | `/api/v1/tools/validate` | 账号工具：验证绑定的 CDK |
-| POST | `/api/v1/tools/jobs` | `{"kind":"2fa"|"change2fa"|"email","accounts":[…]}` → `job_id`、`token` |
-| GET | `/api/v1/tools/jobs/{id}?token=` | 查进度 |
+| POST | `/api/v1/tools/validate` | 账号工具：校验 CDK `{"code":"TK-…"}` |
+| POST | `/api/v1/tools/jobs` | `{"code":"TK-…","kind":"2fa"|"change2fa"|"email","accounts":[…]}` → `job_id`、`token` |
+| GET | `/api/v1/tools/jobs/{id}?token=` | 查进度；换绑邮箱未提供新邮箱接码地址时，等待验证码的账号带 `need_code:true` |
 | GET | `/api/v1/tools/jobs/{id}/export?token=&format=csv|txt` | 导出（utf8 文本） |
-| POST | `/api/v1/reseller/cards` | 发卡网取卡 `{"order_no":"发卡网订单号"}` → `{"code":"MY-…","tail":"…","repeated":false}` |
-| GET | `/api/v1/reseller/stock` | 绑定卡种当前可售的现卡张数 |
 
 调用示例：
 
 ```sh
+curl -s -X POST https://你的域名/api/v1/auto/validate \
+  -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
+  -d '{"code":"MY-XXXXXXXX"}'
+
 curl -s -X POST https://你的域名/api/v1/auto/jobs \
   -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
-  -d '{"accounts":[{"account":"a@b.com","password":"pw","sms_url":"https://example.com/code"}]}'
+  -d '{"code":"MY-XXXXXXXX","accounts":[{"account":"a@b.com","password":"pw","sms_url":"https://example.com/code"}]}'
 
 curl -s https://你的域名/api/v1/auto/jobs/12?token=作业token -H "Authorization: Bearer myk_xxxxxxxx"
 
-curl -s -X POST https://你的域名/api/v1/reseller/cards \
-  -H "Authorization: Bearer myk_yyyyyyyy" -H "Content-Type: application/json" \
-  -d '{"order_no":"SHOP-20261229-0001"}'
+curl -s -X POST https://你的域名/api/v1/redeem \
+  -H "Authorization: Bearer myk_xxxxxxxx" -H "Content-Type: application/json" \
+  -d '{"code":"MY-XXXXXXXX","inspect":true,"service":"chat"}'
 ```
 
 限制：每个密钥默认 120 次/分钟；客户端密钥不能调发卡接口，发卡密钥不能调客户端接口；可在后台为密钥设置有效期与 IP 白名单，停用后立即失效。请求体上限 256 KB。
+
+前台首页的文档区块（导航「API 对接文档」）只展示客户端公开接口，不含发卡网；后台「站点设置」里的「前台首页显示 API 对接文档」开关可隐藏该区块和导航入口，默认开启。换绑邮箱时新邮箱接码地址可留空，处理到等待新邮箱验证码时在进度页手动输入收到的 6 位验证码（10 分钟未输入自动失败，等待期间占用一个并发槽）。

@@ -44,6 +44,11 @@ test('tools email change requires a different new mailbox and valid urls',async 
   await assert.rejects(s.toolsSubmit({kind:'email',accounts:[{email:'a@b.com',password:'pw',sms_url:'ftp://x',new_email:'n@b.com',new_sms_url:'http://y'}]}),/接码地址/)
   const out=await s.toolsSubmit({kind:'email',accounts:[{email:'a@b.com',password:'pw',sms_url:'http://x',new_email:'n@b.com',new_sms_url:'http://y'}]})
   assert.equal(out.total,1)
+  // new mailbox sms url is optional: wait for the code entered manually on the progress page
+  const manual=await s.toolsSubmit({kind:'email',accounts:[{email:'b@b.com',password:'pw',sms_url:'http://x',new_email:'m@b.com',new_sms_url:''}]})
+  assert.equal(manual.total,1)
+  const manualJob=s.toolsJob(manual.job_id,manual.token)
+  assert.equal(manualJob.accounts[0].need_code,false)
   const job=s.toolsJob(out.job_id,out.token)
   assert.equal(job.kind,'email')
   assert.equal(job.accounts[0].new_email,'n@b.com')

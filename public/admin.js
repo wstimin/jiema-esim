@@ -66,7 +66,7 @@ function cardsTable(list){
   return table((pick?'|':'')+'尾号|卡种|模式|已用 / 总次|售价|状态|操作',list.map(r=>{
     const cells=['<strong>…'+e(r.tail)+'</strong>',e(r.name)+(r.note?'<small>'+e(r.note)+'</small>':''),r.mode==='auto'?'自动':'手动',
       r.used+' / '+cardTotal(r),money(r.price),cardTag(r),btn('card',r.id,'详情')]
-    if(pick)cells.unshift('<input type="checkbox" data-pick="'+r.id+'" aria-label="选择 CDK …'+e(r.tail)+'"'+((r.view==='void'||['buying','waiting','review'].includes(r.view))?' disabled':'')+'>')
+    if(pick)cells.unshift('<input type="checkbox" data-pick="'+r.id+'" aria-label="选择 CDK …'+e(r.tail)+'"'+(['buying','waiting','review'].includes(r.view)?' disabled':'')+'>')
     return cells
   }),'暂无卡密，可直接生成通用卡或指定项目卡')
 }
@@ -127,7 +127,8 @@ function settings(){
   return `<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
     <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings-basic"><input type="hidden" name="section" value="basic"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
     <label>购买 CDK 链接（留空则前台不显示购买按钮）<input name="buy_url" maxlength="500" placeholder="https://example.com/buy" value="${e(d.buy_url||'')}"></label>
-    <label class="full">公开的联系与购买说明<textarea rows="4" name="contact" maxlength="160" placeholder="填写购买方式、客服联系方式和售后规则">${e(d.contact)}</textarea></label></div>
+    <label class="full">公开的联系与购买说明<textarea rows="4" name="contact" maxlength="160" placeholder="填写购买方式、客服联系方式和售后规则">${e(d.contact)}</textarea></label>
+    <label class="tick"><input type="checkbox" name="api_doc" ${d.api_doc?'checked':''}>前台首页显示「API 对接文档」（客户端公开接口）</label></div>
     <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存站点信息')}</form>`)
     +panel('Globe','自助接码代理 IP',`<form id="settings-proxy"><input type="hidden" name="section" value="proxy"><div class="fields">
     <label class="tick"><input type="checkbox" name="auto_proxy_enabled" ${d.auto_proxy_enabled?'checked':''}>开启代理（关闭则直连）</label>
@@ -239,21 +240,34 @@ function apiKeysPage(){
   const goodsOpts='<option value="">不绑定</option>'+d.goods.map(g=>option(g.id,g.name+(g.enabled?'':'（已下架）'))).join('')
   return panel('KeyRound','对外 API 密钥',`<form id="apiKey"><div class="fields">
     ${field('name','备注名称','例如 合作方 A，或 发卡网 X')}
-    ${select('kind','类型',option('client','客户端 · 调用前台功能（扣绑定的 CDK）')+option('reseller','发卡网 · 取卡（按卡种发卡）'))}
-    <label>绑定 CDK（客户端用）<input name="code" maxlength="80" autocomplete="off" placeholder="粘贴完整 CDK，MY-… 或 TK-…"></label>
-    <label>绑定卡种（发卡网用）<select name="gid">${goodsOpts||'<option value="">暂无卡种</option>'}</select></label>
+    ${select('kind','类型',option('client','客户端 · 调用前台功能（请求带 CDK）')+option('reseller','发卡网 · 取卡（按卡种发卡）'))}
+    <label>绑定卡种（仅发卡网密钥用）<select name="gid">${goodsOpts||'<option value="">暂无卡种</option>'}</select></label>
     <label>IP 白名单（可选，逗号分隔）<input name="ip_whitelist" maxlength="400" autocomplete="off" placeholder="留空不限制"></label>
     <label>有效天数（可选）<input name="expires_days" type="number" min="1" max="3650" placeholder="留空永久"></label>
     </div>
-    <p>客户端密钥绑定一张 CDK（MY-… 自动接码卡 或 TK-… 账号工具卡），调用自助取号/自动接码/账号工具时照常扣次数；发卡网密钥绑定卡种，调用 /api/v1/reseller/cards 时按订单号发一张卡密（幂等）。密钥只显示一次。</p>
+    <p>客户端密钥只当通行证：调用接口时在请求里带 CDK 的 code（任意自动接码 / 手动接码 / 账号工具 CDK 都行），照常扣这张 CDK 的次数。发卡网密钥绑定卡种，调用 /api/v1/reseller/cards 时按订单号发一张卡密（幂等）。密钥只显示一次。</p>
     ${submit('生成 API 密钥')}</form>`)
   +panel('List','已生成的密钥',table('名称|前缀|类型|绑定|状态|调用次数|最近调用|操作',keys.map(k=>[
     e(k.name),'<code>'+e(k.prefix)+'…</code>',k.kind==='reseller'?'发卡网':'客户端',
-    k.kind==='reseller'?(e(k.gname||'')+' #'+(k.gid||'')):('…'+e(k.card_tail||k.tools_tail||'—')),
+    k.kind==='reseller'?(e(k.gname||'')+' #'+(k.gid||'')):'按请求 CDK',
     k.status?tag('done','启用'):tag('closed','已停用'),
     k.calls||0,k.last_used?time(k.last_used):'—',
     btn('apiKeyToggle',k.id,k.status?'停用':'启用')+btn('apiKeyDelete',k.id,'删除')
   ]),'暂无 API 密钥'))
+  +panel('Cable','发卡网 API（商家自用，不在前台展示）',`<div class="apidoc">
+    <p>发卡网在它的「自动发货 / API 对接」里填下面这个接口，按订单号来取卡。同一个订单号重复调用返回同一张卡（幂等）；优先发该卡种下未用的现卡，没有就按卡种即时生成一张。</p>
+    <pre>POST /api/v1/reseller/cards
+Authorization: Bearer myk_…
+Content-Type: application/json
+
+{"order_no":"发卡网订单号"}
+
+→ {"ok":true,"data":{"code":"MY-…","tail":"…","order_no":"…","repeated":false}}</pre>
+    <pre>GET /api/v1/reseller/stock
+Authorization: Bearer myk_…
+
+→ {"ok":true,"data":{"gid":1,"available":5}}</pre>
+  </div>`)
 }
 function orders(){
   return batchBar(selectedOrders.size,
