@@ -202,20 +202,24 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const offset=Number.isInteger(+b.page)&&b.page>0&&b.page<=1e7?(b.page-1)*size:0
         const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
         const state=String(b.state||'')
-        const now=Date.now()
-        const {where,args}=cardWhere(b,now)
-        const cardCount=one('SELECT count(*) n'+where,...args).n
-        const cards=all(CARD_COLS+where+' ORDER BY c.id DESC LIMIT ? OFFSET ?',...args,size,offset).map(c=>cardView(c,now))
-        return {...settings(),slug:slug(),strategy:registry.strategy(),
-          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id"),
-          goods:all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)})),
-          ...orders.report(b,{args:['%'+q.slice(-6),'%'+q+'%',state,state],size,offset}),
-          cardCount,
-          cards,
-          toolsCards:all('SELECT id,tail,name,total,used,price,state,created,last FROM tools_cards ORDER BY id DESC LIMIT 500'),
-          toolsJobs:all('SELECT id,cdk_tail,kind,status,total,success,fail,created,finished FROM tools_jobs ORDER BY id DESC LIMIT 100'),
-          apiKeys:apiKeyList()
+        const view=String(b.view||'')
+        const want=(...names)=>!view||names.includes(view)
+        const out={...settings(),slug:slug(),strategy:registry.strategy(),
+          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id")}
+        if(want('goods','api','cards'))out.goods=all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)}))
+        if(want('home','finance','orders'))Object.assign(out,orders.report(b,{args:['%'+q.slice(-6),'%'+q+'%',state,state],size,offset,view}))
+        if(want('home','cards')){
+          const now=Date.now()
+          const {where,args}=cardWhere(b,now)
+          out.cardCount=one('SELECT count(*) n'+where,...args).n
+          out.cards=all(CARD_COLS+where+' ORDER BY c.id DESC LIMIT ? OFFSET ?',...args,size,offset).map(c=>cardView(c,now))
         }
+        if(want('tools')){
+          out.toolsCards=all('SELECT id,tail,name,total,used,price,state,created,last FROM tools_cards ORDER BY id DESC LIMIT 500')
+          out.toolsJobs=all('SELECT id,cdk_tail,kind,status,total,success,fail,created,finished FROM tools_jobs ORDER BY id DESC LIMIT 100')
+        }
+        if(want('api'))out.apiKeys=apiKeyList()
+        return out
       }
       case 'units':return catalogUnits()
       case 'library':return projects.library(b)
@@ -1089,6 +1093,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const r=one('SELECT tools_enabled,tools_cdk,tools_price FROM settings WHERE id=1')||{}
     return {enabled:!!r.tools_enabled,cdk:!!r.tools_cdk,price:Number(r.tools_price||0)}
   }
+  const TOOL_KIND_LABELS={'2fa':'开启2FA',change2fa:'更换2FA',email:'换绑邮箱',login:'邮箱登录'}
   const toolsCardOf=code=>one('SELECT * FROM tools_cards WHERE hash=?',codeHash(String(code||'')))
   const codeWaiters=new Map()
   function waitForCode(accId){
@@ -1195,7 +1200,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }
     if(fmt!=='csv')throw new Problem('不支持的导出格式')
     const header=['操作','邮箱','新邮箱','状态','结果','创建时间','完成时间']
-    const label=k=>k==='email'?'换绑邮箱':k==='change2fa'?'更换2FA':k==='login'?'邮箱登录':'开启2FA'
+    const label=k=>TOOL_KIND_LABELS[k]||TOOL_KIND_LABELS['2fa']
     const lines=rows.map(r=>[label(r.kind),r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
     return '\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'
   }

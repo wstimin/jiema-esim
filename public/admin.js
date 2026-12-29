@@ -1,4 +1,4 @@
-import {$,api,esc as e,icon,icons,copy,notify,money,time,labels} from './common.js'
+import {$,api,esc as e,icon,icons,copy,notify,money,time,labels,toolKindLabel,JOB_STATES,EXPORT_EXT} from './common.js'
 import {pageBar,localPages} from './pager.js'
 import {workbench} from './projects.js'
 import {countryHtml,countryName,countrySearch} from './countries.js'
@@ -42,10 +42,9 @@ function table(titles,rows,empty='暂无记录'){
 }
 const mainButton=(action,s)=>`<button class="primary" type="button" data-action="${action}">${icon('Plus',17)}${s}</button>`
 const filters={on:'已启用',off:'已停用'}
-const CARD_STATES={fresh:'待领取',buying:'分配中',waiting:'等待短信',done:'已接收',usedup:'已用完',expired:'已过期',review:'待核对',void:'已作废',refunded:'已退回次数'}
+const CARD_STATES={fresh:labels.fresh,buying:labels.buying,waiting:labels.waiting,done:labels.done,usedup:'已用完',expired:labels.expired,review:labels.review,void:labels.void,refunded:labels.refunded}
 const cardTag=c=>{const k=c.view===undefined?c.state:c.view;return '<span class="tag '+k+'">'+(CARD_STATES[k]||labels[k]||k)+'</span>'}
 const cardTotal=c=>c.total||JSON.parse(c.plan||'null')?.uses||1
-const pct=used=>Math.round(used*100)/100
 function toolbar(hint,actions='',states=filters){
   return `<div class="barline"><form id="search"><label class="searchbox">${icon('Search',17)}<input type="search" name="q" aria-label="搜索" value="${e(pager.q)}" placeholder="${hint}" maxlength="80"></label>
     <select aria-label="筛选状态" name="state">${option('','全部状态')}${Object.entries(states).map(x=>option(...x)).join('')}</select><button class="outline">搜索</button></form>
@@ -220,19 +219,19 @@ function toolsAdmin(){
       c.state==='active'?btn('toolsVoid',c.id,'作废'):'—'
     ]),'暂无账号工具 CDK'))
     +panel('ListOrdered','账号工具任务',table('任务|操作|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间',jobs.map(j=>[
-      '#'+j.id,j.kind==='email'?'换绑邮箱':j.kind==='change2fa'?'更换 2FA':j.kind==='login'?'邮箱转换格式':'开启 2FA',e(j.cdk_tail||'—'),
-      tag(j.status==='done'?'done':j.status==='running'||j.status==='pending'?'waiting':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败'}[j.status]||j.status),
+      '#'+j.id,toolKindLabel(j.kind),e(j.cdk_tail||'—'),
+      tag(j.status==='done'?'done':j.status==='running'||j.status==='pending'?'waiting':'closed',JOB_STATES[j.status]||j.status),
       j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—'
     ]),'暂无账号工具任务'))
 }
 let autoExportFmt='csv'
-const AUTO_EXPORT_EXT={csv:'.csv',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
+const AUTO_EXPORT_EXT=EXPORT_EXT
 const AUTO_EXPORT_OPTS=[['csv','CSV 表格'],['sub2api','sub2api 数据包'],['cpa','CLIProxyAPI 压缩包'],['cpa-text','CLIProxyAPI 文本'],['cockpit','cockpit-tools']]
 function autoJobsPage(){
   const jobs=d.autoJobs||[]
   const fmtSelect='<select id="autoExportFmt" aria-label="导出格式">'+AUTO_EXPORT_OPTS.map(([k,v])=>'<option value="'+k+'"'+(k===autoExportFmt?' selected':'')+'>'+v+'</option>').join('')+'</select>'
   return block(toolbar('账号、CDK 尾号',fmtSelect,{})+table('任务|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间|导出',jobs.map(j=>[
-    '#'+j.id,e(j.cdk_tail||j.tail||'—'),tag(j.status==='done'?'done':j.status==='running'?'waiting':j.status==='cancelled'?'closed':'closed',{pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}[j.status]||j.status),
+    '#'+j.id,e(j.cdk_tail||j.tail||'—'),tag(j.status==='done'?'done':j.status==='running'?'waiting':j.status==='cancelled'?'closed':'closed',JOB_STATES[j.status]||j.status),
     j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—',
     btn('autoExport',j.id,'下载')+btn('autoCopy',j.id,'复制')]),'暂无自动接码任务'))
 }
@@ -537,7 +536,7 @@ async function refresh(){
     window.scrollTo(0,0)
   }
   const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:next==='auto'?{q:pager.q}:{}
-  const [data,list,library,phoneList,autoJobs]=await Promise.all([post('overview',filters),
+  const [data,list,library,phoneList,autoJobs]=await Promise.all([post('overview',{...filters,view:next}),
     ['projects','library','countries','goods','cards'].includes(next)?post('units'):[],
     next==='library'?post('library',{...pager,page:pager.number}):null,
     next==='phone'?post('phones'):null,
@@ -643,17 +642,6 @@ document.onsubmit=ev=>{
       return
     }
     else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1,pid:b.pid||''})
-    else if(id==='extend'){
-      const days=Number(b.days)
-      const ids=b.ids?String(b.ids).split(',').map(Number).filter(Boolean):[Number(b.id)]
-      let done=0
-      for(const cid of ids){try{await post('extend',{id:cid,days});done++}catch(e){}}
-      notify('已为 '+done+' / '+ids.length+' 张 CDK 延期 '+days+' 天')
-      if(b.ids)selectedCards.clear()
-      editorModal.close()
-      await refresh()
-      return
-    }
     else{
       let action=id
       if(id.startsWith('settings-'))action='settings'

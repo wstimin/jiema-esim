@@ -1,5 +1,5 @@
 /* Compact navigation, quiet data surfaces, and explicit keyboard states. */
-:root{--ink:#243330;--sub:#5c6b69;--muted:#8a9a98;--line:rgba(36,51,48,.08);--line-2:rgba(36,51,48,.14);--violet:#1fa98c;--soft:#e4f7f1;--mint:#1fa98c;--mint-2:#35d2ac;--mint-dark:#17947c;--mint-soft:#e4f7f1;--fog:#7fb6e8;--fog-soft:#e8f2fb;--gold:#c9a96a;--gold-soft:#f3e9d2;--coral:#e0796a;--coral-soft:#fcedea;--accent:linear-gradient(135deg,#35d2ac,#1fa98c);--card:rgba(255,255,255,.72);--shadow:0 18px 40px rgba(30,70,70,.08),0 2px 6px rgba(30,70,70,.04);background:transparent;font:14px/1.55 "IBM Plex Sans","Segoe UI","Microsoft YaHei",sans-serif}
+:root{--accent:linear-gradient(135deg,#35d2ac,#1fa98c);background:transparent;font:14px/1.55 "IBM Plex Sans","Segoe UI","Microsoft YaHei",sans-serif}
 body{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-height:100vh;background:radial-gradient(ellipse 55% 420px at 8% 0,rgba(120,214,190,.22),transparent),radial-gradient(ellipse 50% 420px at 96% 100%,rgba(140,180,240,.20),transparent),linear-gradient(155deg,#eaf7f2 0%,#e9f3f7 48%,#e6eefa 100%);background-attachment:fixed}
 body:has(dialog[open]){overflow:hidden}
 *{min-width:0}

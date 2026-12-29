@@ -61,3 +61,43 @@ test('static assets are gzip + ETag cached, HTML and API stay no-store', async t
   const cat304 = await fetch(base + '/api/catalog', {headers: {'if-none-match': etag}})
   assert.equal(cat304.status, 304)
 })
+
+test('overview returns only the sections a page needs', async t => {
+  const s = openStore(':memory:', randomBytes(32))
+  t.after(() => s.close())
+  const g = plan(s, '测试卡')
+  const [code] = s.admin('issue', {id: g.id, count: 1}).codes
+  s.admin('toolsSettings', {enabled: 'on', price: '0'})
+  s.admin('toolsIssue', {name: '工具卡', uses: 3, price: '1', count: 1})
+  s.admin('apiKey', {name: 'k', kind: 'client'})
+  // legacy full overview (no view) keeps everything
+  const full = s.admin('overview', {})
+  for (const k of ['cards', 'ledger', 'summary', 'breakdown', 'expenses', 'totals', 'goods', 'toolsCards', 'toolsJobs', 'apiKeys', 'sources', 'slug', 'strategy']) assert.ok(k in full, 'full missing ' + k)
+  // settings page: only settings + slug + sources
+  const st = s.admin('overview', {view: 'settings'})
+  assert.equal('cards' in st, false); assert.equal('ledger' in st, false); assert.equal('summary' in st, false)
+  assert.equal('goods' in st, false); assert.equal('toolsCards' in st, false); assert.equal('apiKeys' in st, false)
+  assert.ok(st.slug && st.brand !== undefined)
+  // tools page: tools cards/jobs only
+  const tl = s.admin('overview', {view: 'tools'})
+  assert.equal(tl.toolsCards.length, 1); assert.equal(tl.toolsJobs.length, 0)
+  assert.equal('cards' in tl, false); assert.equal('ledger' in tl, false); assert.equal('apiKeys' in tl, false)
+  // api page: goods + apiKeys
+  const ap = s.admin('overview', {view: 'api'})
+  assert.equal(ap.apiKeys.length, 1); assert.equal(ap.goods.length, 1); assert.equal('toolsCards' in ap, false)
+  // home: summary + cards, no ledger/breakdown/totals
+  const home = s.admin('overview', {view: 'home'})
+  assert.ok(Array.isArray(home.summary)); assert.equal(home.cards.length, 1)
+  assert.equal('ledger' in home, false); assert.equal('breakdown' in home, false); assert.equal('totals' in home, false)
+  // finance: summary + breakdown + expenses, no cards/ledger/totals
+  const fin = s.admin('overview', {view: 'finance'})
+  assert.ok(Array.isArray(fin.summary)); assert.ok(Array.isArray(fin.breakdown)); assert.ok(Array.isArray(fin.expenses))
+  assert.equal('cards' in fin, false); assert.equal('ledger' in fin, false); assert.equal('totals' in fin, false)
+  // orders: ledger + orderCount only
+  const od = s.admin('overview', {view: 'orders'})
+  assert.equal(od.orderCount, 0); assert.equal(od.ledger.length, 0); assert.equal('summary' in od, false); assert.equal('cards' in od, false)
+  // cards page: cards + goods (for 按卡种发卡) but no ledger
+  const cd = s.admin('overview', {view: 'cards'})
+  assert.equal(cd.cards.length, 1); assert.equal(cd.cardCount, 1); assert.equal(cd.goods.length, 1); assert.equal('ledger' in cd, false)
+  assert.equal(cd.cards[0].tail, code.slice(-6))
+})

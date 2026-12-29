@@ -21,3 +21,8 @@ export async function copy(s){
 }
 export function icons(){for(const e of document.querySelectorAll('[data-i]'))e.innerHTML=icon(e.dataset.i,e.dataset.size||18)}
 export const labels={fresh:'待领取',buying:'分配中',waiting:'等待短信',done:'已接收',review:'待核对',closed:'已取消',expired:'号码到期',void:'已作废',refunded:'已退回次数',declined:'未取到号',charged:'已扣次未通过',cost:'失败支出'}
+
+export const TOOL_KINDS={'2fa':'开启 2FA',change2fa:'更换 2FA',email:'换绑邮箱',login:'邮箱转换格式'}
+export const toolKindLabel=k=>TOOL_KINDS[k]||TOOL_KINDS['2fa']
+export const JOB_STATES={pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}
+export const EXPORT_EXT={csv:'.csv',txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}

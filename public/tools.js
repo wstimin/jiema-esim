@@ -1,4 +1,4 @@
-import {$,icons,api,esc,notify,time,copy} from './common.js'
+import {$,icons,api,esc,notify,time,copy,toolKindLabel,EXPORT_EXT} from './common.js'
 icons()
 let site=null,cdk=null,kind='2fa',jobId=null,jobToken='',busy=false,phase=1
 const STORE_KEY='mayu.tools.job'
@@ -301,7 +301,7 @@ function paintMs(root){
     for(const node of ms.querySelectorAll('.ms-node'))node.style.left=((Number(node.dataset.i)+0.5)/n*100).toFixed(2)+'%'
   }
 }
-const TOOLS_EXPORT_EXT={csv:'.csv',txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl'}
+const TOOLS_EXPORT_EXT=EXPORT_EXT
 const EXTRA_EXPORT=['sub2api','cpa','cpa-text']
 let jobKind=''
 function syncExportOptions(){
@@ -374,7 +374,7 @@ async function poll(){
     $('#accountList').innerHTML=accounts.map(a=>{
       const m=msState(a);sum+=m.pct
       const stLabel={pending:'待处理',processing:'处理中',done:'已完成',failed:'失败'}[a.status]||a.status
-      const label=a.kind==='email'?'换绑邮箱':a.kind==='change2fa'?'更换 2FA':a.kind==='login'?'邮箱转换格式':'开启 2FA'
+      const label=toolKindLabel(a.kind)
       return `<article class="${a.status==='done'?'success':''}">
         <div class="row"><strong>${esc(a.email)}</strong><span class="tag ${a.status==='done'?'done':a.status==='failed'?'closed':'running'}">${stLabel}</span><small>${label}</small></div>
         ${a.new_email?`<div class="row value"><span>新邮箱</span><b>${esc(a.new_email)}</b></div>`:''}
