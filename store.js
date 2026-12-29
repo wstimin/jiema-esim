@@ -112,6 +112,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('sources','checked INTEGER')
   add('orders','pid INTEGER REFERENCES sources(id)')
   add('orders','provider TEXT')
+  add('orders','card_tail TEXT')
+  add('cards','code_enc TEXT')
+  db.exec("UPDATE orders SET card_tail=(SELECT tail FROM cards WHERE cards.id=orders.cid) WHERE card_tail IS NULL AND cid IS NOT NULL")
   db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
     UPDATE orders SET provider=(SELECT name FROM sources WHERE id=orders.pid) WHERE provider IS NULL;`)
   const registry=openDirectory({db,one,all,run})
@@ -329,6 +332,26 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         registry.invalidate()
         break
       }
+      case 'deleteGoods':{
+        const ids=Array.isArray(b.ids)?[...new Set(b.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]:[Number(b.id)].filter(n=>Number.isSafeInteger(n)&&n>0)
+        check(ids.length>0&&ids.length<=500,'请选择要删除的卡种')
+        let deleted=0;const blocked=[]
+        db.exec('BEGIN IMMEDIATE')
+        try{
+          for(const gid of ids){
+            const g=one('SELECT id,name,enabled FROM goods WHERE id=?',gid)
+            if(!g){blocked.push({id:gid,reason:'记录不存在'});continue}
+            if(g.enabled){blocked.push({id:gid,name:g.name,reason:'请先下架该卡种'});continue}
+            const n=one('SELECT count(*) n FROM cards WHERE gid=?',gid).n
+            if(n){blocked.push({id:gid,name:g.name,reason:'仍有 '+n+' 张 CDK，请先处理'});continue}
+            run('DELETE FROM goods WHERE id=?',gid)
+            deleted++
+          }
+          db.exec('COMMIT')
+        }catch(e){db.exec('ROLLBACK');throw e}
+        registry.invalidate()
+        return {ok:true,deleted,blocked}
+      }
       case 'issue':{
         check(one("SELECT g.id FROM goods g LEFT JOIN sources p ON p.id=g.pid WHERE g.id=? AND g.enabled=1 AND (g.pid IS NULL OR g.plan IS NOT NULL OR p.enabled=1)",id),'该商品或供应商已停用')
         const count=Number(b.count)
@@ -341,7 +364,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         try{
           for(let i=0;i<count;i++){
             const code='MY-'+randomBytes(15).toString('hex').toUpperCase().match(/.{6}/g).join('-')
-            run('INSERT INTO cards(hash,tail,gid,created,sale,mode) VALUES(?,?,?,?,?,?)',codeHash(code),code.slice(-6),id,Date.now(),sale,g.mode)
+            run('INSERT INTO cards(hash,tail,gid,created,sale,mode,code_enc) VALUES(?,?,?,?,?,?,?)',codeHash(code),code.slice(-6),id,Date.now(),sale,g.mode,encrypt(code))
             codes.push(code)
           }
           if(!nested)db.exec('COMMIT')
@@ -384,12 +407,14 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           for(const cid of ids){
             const c=one('SELECT c.id,c.tail,c.state,c.hash,c.used FROM cards c WHERE c.id=?',cid)
             if(!c){blocked.push({id:cid,reason:'记录不存在'});continue}
-            if(c.used>0||one('SELECT 1 FROM orders WHERE cid=? LIMIT 1',cid))
+            const voided=c.state==='void'
+            if(!voided&&(c.used>0||one('SELECT 1 FROM orders WHERE cid=? LIMIT 1',cid)))
               {blocked.push({id:cid,tail:c.tail,reason:'已有核销记录，只能作废'});continue}
             if(['buying','waiting','review'].includes(c.state))
               {blocked.push({id:cid,tail:c.tail,reason:'订单进行中，不能删除'});continue}
             if(one("SELECT 1 FROM auto_jobs WHERE cdk_hash=? AND status IN ('pending','running') LIMIT 1",c.hash))
               {blocked.push({id:cid,tail:c.tail,reason:'有自动接码任务进行中，不能删除'});continue}
+            if(voided)run('UPDATE orders SET cid=NULL,card_tail=coalesce(card_tail,?) WHERE cid=?',c.tail,cid)
             run('DELETE FROM cards WHERE id=?',cid)
             deleted++
           }
@@ -434,6 +459,21 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const header=['尾号','卡种','模式','已用次数','总次数','状态','售价（元）','生成时间','首次取号','到期时间','备注']
         const lines=rows.map(c=>[c.tail,c.name,c.mode==='auto'?'自动':'手动',c.used,c.total,CARD_VIEW[c.view]||c.view,(c.price/100).toFixed(2),beijing(c.created),c.firstAt?beijing(c.firstAt):'',c.until?beijing(c.until):'永久',c.note||''].map(csvCell).join(','))
         return {count:rows.length,csv:'\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'}
+      }
+      case 'cardCode':{
+        const c=one('SELECT code_enc,tail FROM cards WHERE id=?',id)
+        check(c,'记录不存在')
+        check(c.code_enc,'旧卡无法还原完整卡密（仅存哈希）')
+        return {code:decrypt(c.code_enc)}
+      }
+      case 'exportCodes':{
+        const rows=cardQuery(b).filter(c=>!b.state||c.view===b.state).slice(0,5000)
+        const lines=[];let skipped=0
+        for(const c of rows){
+          const r=one('SELECT code_enc FROM cards WHERE id=?',c.id)
+          if(r&&r.code_enc)lines.push(decrypt(r.code_enc));else skipped++
+        }
+        return {count:lines.length,skipped,txt:lines.join('\n')+(lines.length?'\n':'')}
       }
       case 'toolsSettings':{
         const enabled=b.enabled?1:0,cdk=b.cdk?1:0

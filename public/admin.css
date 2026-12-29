@@ -304,3 +304,5 @@ td [data-action=balance]{margin-left:12px}
 }
 
 #view .tools select{width:auto;margin:0}
+
+.codeBig{font:600 15px/1.7 Consolas,monospace;word-break:break-all;user-select:all;padding:12px 14px;border-radius:12px;background:var(--mint-soft);color:var(--ink);margin:4px 0 14px}

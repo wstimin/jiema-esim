@@ -170,7 +170,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today
     check([from,to].every(s=>/^\d{4}-\d\d-\d\d$/.test(s))&&from<=to&&Date.parse(to)-Date.parse(from)<=365*day,'日期范围须在一年以内')
     // 计入财务的订单：done=收码成功（手动/自动），charged=自动接码已扣次但验证未通过，cost=自动接码失败但已产生号码成本（只计支出，不计次数与收入）。
-    const join=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid WHERE (p.kind IS NULL OR p.kind!='demo') AND o.state IN ('done','charged','cost') `
+    const join=` FROM orders o LEFT JOIN cards c ON c.id=o.cid LEFT JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid WHERE (p.kind IS NULL OR p.kind!='demo') AND o.state IN ('done','charged','cost') `
     const sold="CASE WHEN o.state IN ('done','charged') THEN 1 ELSE 0 END"
     const totals=one('SELECT coalesce(sum('+sold+'),0) count,coalesce(sum(o.revenue),0) sales,coalesce(sum(o.spend),0) spend'+join)
     const daily=all('SELECT o.day,sum('+sold+') count,sum(o.revenue) sales,sum(o.spend) spend'+join+' AND o.day BETWEEN ? AND ? GROUP BY o.day',from,to)
@@ -184,24 +184,24 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     }
     const breakdown=all('SELECT o.provider,o.project,o.region,sum('+sold+') count,sum(o.revenue) sales,sum(o.spend) spend'+join+
       ' AND o.day BETWEEN ? AND ? GROUP BY p.id,o.provider,o.project,o.region ORDER BY count DESC',from,to)
-    const where=` FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid
-      WHERE (p.kind IS NULL OR p.kind!='demo') AND (c.tail LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?)`
+    const where=` FROM orders o LEFT JOIN cards c ON c.id=o.cid LEFT JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid
+      WHERE (p.kind IS NULL OR p.kind!='demo') AND (coalesce(c.tail,o.card_tail) LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?)`
     const params=[args[0],args[1],args[1],args[1],args[2],args[3]]
     const orderCount=one('SELECT count(*) n'+where,...params).n
-    const ledger=all('SELECT o.*,c.tail,g.name'+where+' ORDER BY o.id DESC LIMIT ? OFFSET ?',...params,size,offset)
+    const ledger=all('SELECT o.*,coalesce(c.tail,o.card_tail) AS tail,g.name'+where+' ORDER BY o.id DESC LIMIT ? OFFSET ?',...params,size,offset)
     return {orderCount,totals,summary,expenses,breakdown,ledger,today,from,to}
   }
   function exportRows(b){
     const ids=Array.isArray(b.ids)?[...new Set(b.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0))]:[]
-    const base=" FROM orders o JOIN cards c ON c.id=o.cid JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid WHERE (p.kind IS NULL OR p.kind!='demo')"
+    const base=" FROM orders o LEFT JOIN cards c ON c.id=o.cid LEFT JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid WHERE (p.kind IS NULL OR p.kind!='demo')"
     if(ids.length){
       if(ids.length>500)throw new Problem('一次最多导出 500 条订单')
-      return all('SELECT o.*,c.tail,g.name'+base+' AND o.id IN ('+ids.map(()=>'?').join(',')+') ORDER BY o.id DESC',...ids)
+      return all('SELECT o.*,coalesce(c.tail,o.card_tail) AS tail,g.name'+base+' AND o.id IN ('+ids.map(()=>'?').join(',')+') ORDER BY o.id DESC',...ids)
     }
     const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
     const state=String(b.state||'')
     const args=['%'+q.slice(-6),'%'+q+'%','%'+q+'%','%'+q+'%',state,state]
-    return all('SELECT o.*,c.tail,g.name'+base+" AND (c.tail LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?) ORDER BY o.id DESC LIMIT 5000",...args)
+    return all('SELECT o.*,coalesce(c.tail,o.card_tail) AS tail,g.name'+base+" AND (coalesce(c.tail,o.card_tail) LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?) ORDER BY o.id DESC LIMIT 5000",...args)
   }
   return {resolve,redeem,tick,report,exportRows}
 }

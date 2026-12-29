@@ -177,7 +177,8 @@ const ceiling=g=>(g.plan?.currency==='CNY'?'¥':'$')+(g.plan?.amount||g.cap)/1e6
 function goods(){
   return batchBar(selectedGoods.size,
     '<button type="button" class="outline" data-action="batchGoodsUp">批量上架</button>'+
-    '<button type="button" class="outline danger" data-action="batchGoodsDown">批量下架</button>')+
+    '<button type="button" class="outline danger" data-action="batchGoodsDown">批量下架</button>'+
+    '<button type="button" class="outline danger" data-action="batchDeleteGoods">批量删除卡种</button>')+
     block(toolbar('搜索卡种名称',mainButton('newPlan','新增卡种'))+
     directoryList(d.goods,r=>r.name,'|卡种|次数|售价|单次上限|上架状态|操作',g=>[
     '<input type="checkbox" data-pick="'+g.id+'" aria-label="选择卡种 '+e(g.name)+'">',
@@ -187,6 +188,7 @@ function goods(){
 function cards(){
   return batchBar(selectedCards.size,
     '<button type="button" class="outline" data-action="exportCards">导出当前筛选 CSV</button>'+
+    '<button type="button" class="outline" data-action="exportCodes">导出明文 TXT</button>'+
     '<button type="button" class="outline" data-action="batchExtend">批量延期</button>'+
     '<button type="button" class="outline danger" data-action="batchDelete">批量删除</button>'+
     '<button type="button" class="outline danger" data-action="batchVoid">批量作废</button>')+
@@ -428,8 +430,9 @@ function product(id){
   const names=k=>p[k].map(code=>units.find(u=>u.kind===k&&(g.pid?u.links.some(x=>x.pid===g.pid&&x.local===code):u.code===code))?.name||code).join('、')||'全部'
   openSheet(g.name,details([['类型',scopeLabel(g)],['每卡次数',p?.uses||1],['每张售价',money(g.price)],['单次上限',ceiling(g)],
     ['有效期',validity(p)],['项目',p?names('services'):g.service],['国家',p?names('countries'):g.region,v=>v.split('、').map(countryHtml).join('、')],['手选国家',p?.manual?'允许':'关闭']])+
-    '<p>下架后不可继续发卡，已发的卡仍可使用。</p><div class="tools">'+btn('goods',id,g.enabled?'下架':'上架')+
-    (p?btn('manual',id,p.manual?'关闭手选':'开启手选'):btn('sync',id,'同步库存'))+(g.enabled?btn('issue',id,'继续发卡'):'')+'</div>')
+    '<p>下架后不可继续发卡，已发的卡仍可使用；已下架且名下没有 CDK 的卡种可以删除。</p><div class="tools">'+btn('goods',id,g.enabled?'下架':'上架')+
+    (p?btn('manual',id,p.manual?'关闭手选':'开启手选'):btn('sync',id,'同步库存'))+(g.enabled?btn('issue',id,'继续发卡'):'')+
+    (!g.enabled?btn('deleteGoods',id,'删除卡种'):'')+'</div>')
 }
 function cardDetail(id){
   const r=d.cards.find(x=>x.id===+id),p=JSON.parse(r.plan),total=cardTotal(r)
@@ -437,9 +440,9 @@ function cardDetail(id){
   openSheet('CDK · …'+r.tail,details([['卡种',r.name],['模式',r.mode==='auto'?'自动接码':'手动接码'],['状态',cardTag(r)],['核销次数',r.used+' / '+total],
     ['整卡售价',money(r.price)],['生成时间',time(r.created)],['有效期',validity(p)+(r.extraDays?'（已延期 '+r.extraDays+' 天）':'')],
     ['到期时间',r.until?time(r.until):'永久'],['首次取号',time(r.firstAt)],['上游单号',r.ref],['记录状态',labels[r.state]||r.state],['备注',r.note]])+
-    '<div class="tools">'+btn('history',r.id,'查看订单')+(extendable?btn('extendCard',r.id,'延期'):'')+(r.state==='review'?btn('fresh',r.id,'已确认退款')+
+    '<div class="tools">'+btn('cardCode',r.id,'查看 CDK')+btn('history',r.id,'查看订单')+(extendable?btn('extendCard',r.id,'延期'):'')+(r.state==='review'?btn('fresh',r.id,'已确认退款')+
     btn('void',r.id,'作废此卡'):r.used<total&&!['waiting','buying','void'].includes(r.state)?btn('void',r.id,'作废此卡'):'')+
-    (r.used===0&&r.state!=='buying'&&r.state!=='waiting'&&r.state!=='review'?btn('deleteCard',r.id,'删除此卡'):'')+'</div>')
+    ((r.used===0||r.state==='void')&&r.state!=='buying'&&r.state!=='waiting'&&r.state!=='review'?btn('deleteCard',r.id,'删除此卡'):'')+'</div>')
 }
 function extendCard(id){
   const r=d.cards.find(x=>x.id===+id)
@@ -663,6 +666,18 @@ document.addEventListener('click',ev=>{
       saveText('CDK-'+new Date().toISOString().slice(0,10)+'.csv',r.csv)
       return notify('已导出 '+r.count+' 张 CDK')
     }
+    if(action==='exportCodes'){
+      const r=await post('exportCodes',{...pager,q:pager.q,state:pager.state})
+      if(!r.count)return notify(r.skipped?'所选卡均为旧卡，无法还原明文':'没有可导出的卡')
+      saveText('CDK明文-'+new Date().toISOString().slice(0,10)+'.txt',r.txt)
+      return notify('已导出 '+r.count+' 张完整 CDK'+(r.skipped?'，跳过 '+r.skipped+' 张旧卡':''))
+    }
+    if(action==='cardCode'){
+      const r=await post('cardCode',{id:+id})
+      openSheet('完整 CDK',`<div class="codeBig">${e(r.code)}</div><div class="tools"><button class="outline" type="button" id="copyCode">${icon('Copy',16)}复制</button></div>`)
+      $('#copyCode').onclick=()=>copy(r.code)
+      return
+    }
     if(action==='autoExport'||action==='autoCopy'){
       const fmt=autoExportFmt,use=action==='autoCopy'&&fmt==='cpa'?'cpa-text':fmt
       const url='/api/admin/autoExport?job_id='+encodeURIComponent(id)+'&format='+encodeURIComponent(use)
@@ -684,6 +699,16 @@ document.addEventListener('click',ev=>{
       selectedSources.clear()
       return refresh()
     }
+    if(action==='deleteGoods'||action==='batchDeleteGoods'){
+      const ids=action==='batchDeleteGoods'?[...selectedGoods]:[+id]
+      if(action==='batchDeleteGoods'&&!ids.length)return notify('请先勾选要删除的卡种')
+      if(!confirm('确定永久删除选中的 '+ids.length+' 个卡种？仅已下架且名下没有 CDK 的卡种可删除，删除后不可恢复。'))return
+      const r=await post('deleteGoods',{ids})
+      if(r.deleted)notify('已删除 '+r.deleted+' 个卡种'+(r.blocked.length?'，'+r.blocked.length+' 个未删除：'+r.blocked[0].reason:''))
+      else notify(r.blocked.length?'未删除：'+r.blocked[0].reason:'没有可删除的卡种')
+      selectedGoods.clear()
+      return refresh()
+    }
     if(action==='batchGoodsUp'||action==='batchGoodsDown'){
       if(!selectedGoods.size)return notify('请先勾选卡种')
       const on=action==='batchGoodsUp'
@@ -702,7 +727,7 @@ document.addEventListener('click',ev=>{
     }
     if(action==='batchDelete'){
       if(!selectedCards.size)return notify('请先勾选要删除的 CDK')
-      if(confirm('确定永久删除选中的 '+selectedCards.size+' 张 CDK？仅未核销过的卡会被删除，已核销的只能作废。删除后不可恢复。')){
+      if(confirm('确定永久删除选中的 '+selectedCards.size+' 张 CDK？未核销过的卡和已作废的卡可删除（作废卡删除后财务记录保留），其余只能作废。删除后不可恢复。')){
         const r=await post('deleteCards',{ids:[...selectedCards]})
         notify('已删除 '+r.deleted+' 张'+(r.blocked.length?'，'+r.blocked.length+' 张未删除：'+r.blocked[0].reason:''))
         selectedCards.clear()
@@ -711,7 +736,7 @@ document.addEventListener('click',ev=>{
       return
     }
     if(action==='deleteCard'){
-      if(!confirm('确定永久删除这张 CDK？仅未核销过的卡可删除，删除后不可恢复。'))return
+      if(!confirm('确定永久删除这张 CDK？未核销过的卡和已作废的卡可删除（作废卡删除后财务记录保留），删除后不可恢复。'))return
       const r=await post('deleteCards',{ids:[+id]})
       if(r.blocked.length)return notify('未删除：'+r.blocked[0].reason)
       notify('已删除 1 张 CDK');selectedCards.delete(+id)
