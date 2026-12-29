@@ -114,7 +114,7 @@ docker compose exec app node -e "const db=new (require('node:sqlite').DatabaseSy
 | POST | `/api/v1/auto/jobs/{id}/cancel` | `{"token":"…"}` |
 | GET | `/api/v1/auto/jobs/{id}/export?token=&format=` | `format` 为 `csv`/`txt`/`sub2api`/`cpa`/`cpa-text`/`cockpit`；`content` 为 utf8 文本（`cpa` 的 zip 返回 base64） |
 | POST | `/api/v1/tools/validate` | 账号工具：校验 CDK `{"code":"TK-…"}` |
-| POST | `/api/v1/tools/jobs` | `{"code":"TK-…","kind":"2fa"|"change2fa"|"email"|"login","accounts":[…]}` → `job_id`、`token`；`login` 为邮箱转换格式（邮箱登录导出 sub2api/cpa） |
+| POST | `/api/v1/tools/jobs` | `{"code":"TK-…","kind":"2fa"|"change2fa"|"email"|"login","accounts":[…]}` → `job_id`、`token`；`login` 为邮箱转换格式（邮箱登录导出 sub2api/cpa）；后台关闭 CDK 收费时 `code` 可省略 |
 | GET | `/api/v1/tools/jobs/{id}?token=` | 查进度；换绑邮箱未提供新邮箱接码地址时，等待验证码的账号带 `need_code:true` |
 | GET | `/api/v1/tools/jobs/{id}/export?token=&format=csv|txt|sub2api|cpa|cpa-text` | 导出；`sub2api`/`cpa-text` 为 utf8 文本，`cpa` 的 zip 返回 base64 |
 

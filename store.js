@@ -1137,7 +1137,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     check(/^[^\s@]+@[^\s@]+$/.test(s)&&s.length<=n,'请填写有效的邮箱地址')
     return s
   }
-  async function toolsSubmit(b,forcedHash){
+  async function toolsSubmit(b){
     const cfg=toolsCfg()
     check(cfg.enabled,'账号工具暂未开放')
     const kind=['email','2fa','change2fa','login'].includes(b.kind)?b.kind:''
@@ -1161,7 +1161,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     })
     let card=null
     if(cfg.cdk){
-      card=forcedHash?one('SELECT * FROM tools_cards WHERE hash=?',forcedHash):toolsCardOf(field(b.code,80))
+      card=toolsCardOf(field(b.code,80))
       check(card&&card.state==='active','兑换码无效或已停用')
       const left=card.total-card.used-toolsInflight(card.hash)
       check(left>=accounts.length,'剩余次数不足，当前剩余 '+Math.max(0,left)+' 次')
@@ -1269,10 +1269,11 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     tickBusy=true
     try{
       listings.sync().catch(()=>{})
-      await orders.tick()
+      // 自动接码/账号工具/退款重试各有自己的并发保护，先启动，避免被等待中的上游 poll 拖住
       autoProcess().catch(()=>{})
       phoneRefundProcess().catch(()=>{})
       toolsProcess().catch(()=>{})
+      await orders.tick()
       if(++tickCount%100===0){try{db.exec('PRAGMA wal_checkpoint(PASSIVE)')}catch{}}
     }finally{tickBusy=false}
   }
@@ -1314,8 +1315,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   function apiKeyList(){
     return all(`SELECT k.id,k.name,k.prefix,k.kind,k.gid,k.status,k.expires_at,k.ip_whitelist,k.created,k.last_used,k.calls,
-      (SELECT tail FROM cards WHERE hash=k.card_hash) AS card_tail,
-      (SELECT tail FROM tools_cards WHERE hash=k.card_hash) AS tools_tail,
       (SELECT name FROM goods WHERE id=k.gid) AS gname
       FROM api_keys k ORDER BY k.id DESC`)
   }

@@ -53,7 +53,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
   async function handleApi(req,res,url){
     const out=(status,payload)=>{
       const body=Buffer.from(JSON.stringify(payload))
-      const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store'}
+      const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','Vary':'Accept-Encoding'}
       if(body.length>1024&&wantsGzip(req)){const gz=gzipSync(body);headers['Content-Encoding']='gzip';headers['Vary']='Accept-Encoding';headers['Content-Length']=gz.length;res.writeHead(status,headers);return res.end(gz)}
       headers['Content-Length']=body.length
       res.writeHead(status,headers);res.end(body)
@@ -133,7 +133,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
     res.setHeader('Referrer-Policy','no-referrer')
     function json(data,status=200){
       const body=Buffer.from(JSON.stringify(data))
-      const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store'}
+      const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','Vary':'Accept-Encoding'}
       if(body.length>1024&&wantsGzip(req)){const gz=gzipSync(body);headers['Content-Encoding']='gzip';headers['Vary']='Accept-Encoding';headers['Content-Length']=gz.length;res.writeHead(status,headers);return res.end(gz)}
       headers['Content-Length']=body.length
       res.writeHead(status,headers);res.end(body)

@@ -35,7 +35,7 @@ test('api v1: client key is not bound to a CDK and calls carry code in the body'
   const k=s.admin('apiKey',{name:'合作方A',kind:'client'})
   assert.match(k.key,/^myk_[a-f0-9]{32}$/)
   const list=s.admin('overview',{}).apiKeys
-  assert.equal(list.length,1); assert.equal(list[0].kind,'client'); assert.equal(list[0].card_tail,null)
+  assert.equal(list.length,1); assert.equal(list[0].kind,'client'); assert.equal('card_tail' in list[0],false)
   // no key / bad key
   assert.equal((await call('GET','/api/v1/me')).status,401)
   assert.equal((await call('GET','/api/v1/me',{key:'myk_bad'})).status,401)

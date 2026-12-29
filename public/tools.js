@@ -332,8 +332,11 @@ function openCodeDialog(accId){
   codeDlg.showModal()
   $('#codeInput').focus()
 }
+let codeBusy=false
 async function submitCode(accId,code,btn){
+  if(codeBusy)return
   if(!/^\d{6}$/.test(code))return notify('请输入 6 位数字验证码')
+  codeBusy=true
   if(btn)btn.disabled=true
   try{
     await api('tools/code',{job_id:jobId,token:jobToken,account_id:accId,code})
@@ -342,10 +345,10 @@ async function submitCode(accId,code,btn){
     if(codeDlg&&codeDlg.open)codeDlg.close()
     poll()
   }catch(e){notify(e.message||'提交失败')}
-  finally{if(btn)btn.disabled=false}
+  finally{codeBusy=false;if(btn)btn.disabled=false}
 }
 if(codeDlg){
-  $('#codeForm').onsubmit=ev=>{ev.preventDefault();submitCode(dlgFor,$('#codeInput').value.trim(),null)}
+  $('#codeForm').onsubmit=ev=>{ev.preventDefault();submitCode(dlgFor,$('#codeInput').value.trim(),$('#codeForm button[type=submit]'))}
   $('#codeCancel').onclick=()=>{if(dlgFor!=null)codeDismissed.add(dlgFor);codeDlg.close()}
   document.addEventListener('click',ev=>{
     const b=ev.target.closest('[data-code-send]')

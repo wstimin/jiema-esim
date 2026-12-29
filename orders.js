@@ -111,7 +111,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       check(!cancel,'正在查询上游，请稍后再试')
       return
     }
-    const {id:orderId,pid}=last(r.id)
+    const order=last(r.id)
+    if(!order){if(cancel)throw new Problem('订单不存在，请稍后重试');return}
+    const {id:orderId,pid}=order
     run('UPDATE cards SET last=? WHERE id=?',now,r.id)
     polling.add(r.id)
     try{

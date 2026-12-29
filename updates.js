@@ -82,13 +82,15 @@ export function writeState(root,state){
 }
 
 export function updater({root,activate,check=findRelease,prepare=stage,active}){
-  let cached,checking
+  let cached,checking,failedAt=0
   let job=null
   const running=()=>job?.state==='running'
   const status=()=>({current:version,enabled:!!activate,job:job||(root?readState(root).job:null),available:cached?compare(cached.version,version)>0:false,latest:cached?.version,sha:cached?.sha,checked:cached?.checked})
   async function inspect(force){
     if(running()||cached&&Date.now()-cached.checked<(force?10000:900000))return status()
-    if(!checking)checking=check().then(t=>{cached={...t,checked:Date.now()}}).finally(()=>{checking=null})
+    // 失败也冷却 60 秒，避免 GitHub 不通时每次进后台都重发一次 15 秒超时的请求
+    if(!force&&failedAt&&Date.now()-failedAt<60000)return status()
+    if(!checking)checking=check().then(t=>{cached={...t,checked:Date.now()};failedAt=0},e=>{failedAt=Date.now();throw e}).finally(()=>{checking=null})
     try{await checking}catch(e){throw e instanceof Problem?e:new Problem('版本检测失败，请稍后重试')}
     return status()
   }
