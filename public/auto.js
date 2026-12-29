@@ -247,7 +247,7 @@ async function storeFetchJob(id){
   if(!res.ok)return null
   return res.json()
 }
-const EXPORT_EXT={csv:'.csv',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
+const EXPORT_EXT={csv:'.csv',txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
 const exportFmt=()=>{const s=$('#exportFmt');return s&&EXPORT_EXT[s.value]?s.value:'csv'}
 const exportUrl=fmt=>'/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)+'&format='+encodeURIComponent(fmt)
 $('#export').onclick=()=>{
@@ -255,9 +255,8 @@ $('#export').onclick=()=>{
   const a=document.createElement('a');a.href=exportUrl(fmt);a.download='auto-job-'+jobId+EXPORT_EXT[fmt];a.click()
 }
 $('#exportCopy').onclick=async()=>{
-  const fmt=exportFmt(),use=fmt==='cpa'?'cpa-text':fmt
   try{
-    const res=await fetch(exportUrl(use))
+    const res=await fetch(exportUrl('txt'))
     if(!res.ok){let m='导出失败';try{m=(await res.json()).error||m}catch{}return notify(m)}
     await copy(await res.text())
   }catch{notify('复制失败，请检查网络后重试')}

@@ -1,4 +1,4 @@
-import {$,icons,api,esc,notify,time} from './common.js'
+import {$,icons,api,esc,notify,time,copy} from './common.js'
 icons()
 let site=null,cdk=null,kind='2fa',jobId=null,jobToken='',busy=false,phase=1
 const STORE_KEY='mayu.tools.job'
@@ -273,9 +273,19 @@ function paintMs(root){
     for(const node of ms.querySelectorAll('.ms-node'))node.style.left=((Number(node.dataset.i)+0.5)/n*100).toFixed(2)+'%'
   }
 }
+const TOOLS_EXPORT_EXT={csv:'.csv',txt:'.txt'}
+const toolsExportFmt=()=>{const s=$('#exportFmt');return s&&TOOLS_EXPORT_EXT[s.value]?s.value:'csv'}
+const toolsExportUrl=fmt=>'/api/tools/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)+'&format='+encodeURIComponent(fmt)
 $('#export').onclick=()=>{
-  const url='/api/tools/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)
-  const a=document.createElement('a');a.href=url;a.download='tools-job-'+jobId+'.csv';a.click()
+  const fmt=toolsExportFmt()
+  const a=document.createElement('a');a.href=toolsExportUrl(fmt);a.download='tools-job-'+jobId+TOOLS_EXPORT_EXT[fmt];a.click()
+}
+$('#exportCopy').onclick=async()=>{
+  try{
+    const res=await fetch(toolsExportUrl('txt'))
+    if(!res.ok){let m='导出失败';try{m=(await res.json()).error||m}catch{}return notify(m)}
+    await copy(await res.text())
+  }catch{notify('复制失败，请检查网络后重试')}
 }
 async function poll(){
   if(!jobId||isPolling)return

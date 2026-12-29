@@ -944,8 +944,18 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     eocd.writeUInt32LE(cdSize,12);eocd.writeUInt32LE(offset,16);eocd.writeUInt16LE(0,20)
     return Buffer.concat([...parts,...central,eocd])
   }
+  function autoAccountLines(jobId){
+    const rows=all("SELECT account,password,secret,sms_url FROM auto_accounts WHERE job_id=? AND status='done' ORDER BY id",jobId)
+    return rows.map(r=>{
+      let pw='',secret=''
+      try{pw=r.password?decrypt(r.password):''}catch{}
+      try{secret=r.secret?decrypt(r.secret):''}catch{}
+      return [r.account,pw,secret,r.sms_url||''].filter(v=>v!==''&&v!=null).join('----')
+    }).join('\n')+(rows.length?'\n':'')
+  }
   function autoExportFile(job,format){
     const records=exportRecords(job.id),base='auto-job-'+job.id
+    if(format==='txt')return {filename:base+'.txt',type:'text/plain;charset=utf-8',body:autoAccountLines(job.id)}
     if(format==='sub2api')return {filename:base+'-sub2api.json',type:'application/json;charset=utf-8',body:JSON.stringify(sub2apiExport(records),null,2)+'\n'}
     if(format==='cockpit')return {filename:base+'-cockpit.json',type:'application/json;charset=utf-8',body:JSON.stringify(cockpitExport(records),null,2)+'\n'}
     if(format==='cpa'||format==='cpa-text'){
@@ -1052,10 +1062,16 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const {token:_,hash,cdk_hash,...safe}=job
     return {...safe,accounts}
   }
-  async function toolsExport(jobId,token){
+  async function toolsExport(jobId,token,format){
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
     check(job,'任务不存在')
     const rows=all('SELECT kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
+    const fmt=String(format||'csv').toLowerCase()
+    if(fmt==='txt'){
+      const lines=rows.filter(r=>r.status==='done'&&r.result).map(r=>r.result)
+      return lines.join('\n')+(lines.length?'\n':'')
+    }
+    if(fmt!=='csv')throw new Problem('不支持的导出格式')
     const header=['操作','邮箱','新邮箱','状态','结果','创建时间','完成时间']
     const lines=rows.map(r=>[r.kind==='email'?'换绑邮箱':r.kind==='change2fa'?'更换2FA':'开启2FA',r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
     return '\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'

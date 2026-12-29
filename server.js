@@ -85,9 +85,11 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
       if(url==='/api/tools/export'){
         const q=new URL(req.url,'http://x').searchParams
-        const csv=await store.toolsExport(Number(q.get('job_id')),q.get('token'))
+        const fmt=String(q.get('format')||'csv').toLowerCase()
+        const body=await store.toolsExport(Number(q.get('job_id')),q.get('token'),fmt)
+        if(fmt==='txt'){res.writeHead(200,{'Content-Type':'text/plain;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.txt"'});return res.end(body)}
         res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.csv"'})
-        return res.end(csv)
+        return res.end(body)
       }
       const toolsJobMatch=url.match(/^\/api\/tools\/job\/(\d+)$/)
       if(toolsJobMatch)return json(store.toolsJob(Number(toolsJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))

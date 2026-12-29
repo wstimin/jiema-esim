@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomBytes,createHash} from 'node:crypto'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {DatabaseSync} from 'node:sqlite'
 import {once} from 'node:events'
 import {openStore} from '../store.js'
 import {createApp} from '../server.js'
@@ -127,4 +131,29 @@ test('auto export: http routes for user and admin',async t=>{
   assert.equal(r7.status,200);assert.match(r7.headers.get('content-type'),/text\/csv/)
   const admin=await s.adminAutoExport(job.job_id,'csv')
   assert.match(admin.body,/账号,类型,手机号/)
+})
+test('auto export: txt lines in original submission format',async t=>{
+  const tokens=sampleTokens()
+  const {s,job}=await setup(t,tokens)
+  const txt=await s.autoExport(job.job_id,job.token,'txt')
+  assert.equal(txt.filename,'auto-job-'+job.job_id+'.txt')
+  assert.match(txt.type,/text\/plain/)
+  assert.equal(txt.body,'a@b.com----pw----http://example.com/sms\n')
+})
+
+test('tools export: csv default and txt lines in submission format',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'mayu-tools-export-'))
+  const file=join(dir,'t.sqlite')
+  const s=openStore(file,randomBytes(32))
+  t.after(()=>{try{s.close()}catch{};try{rmSync(dir,{recursive:true,force:true})}catch{}})
+  s.admin('toolsSettings',{enabled:'on',price:'0'})
+  const out=await s.toolsSubmit({kind:'2fa',accounts:[{email:'a@b.com',password:'pw',sms_url:'http://example.com/code'}]})
+  const db=new DatabaseSync(file)
+  db.prepare("UPDATE tools_accounts SET status='done', result=? WHERE job_id=?").run('a@b.com----pw----NEWSECRET----http://example.com/code',out.job_id)
+  db.close()
+  const txt=await s.toolsExport(out.job_id,out.token,'txt')
+  assert.equal(txt,'a@b.com----pw----NEWSECRET----http://example.com/code\n')
+  const csv=await s.toolsExport(out.job_id,out.token)
+  assert.match(csv,/操作/)
+  await assert.rejects(s.toolsExport(out.job_id,out.token,'nope'),/不支持的导出格式/)
 })
