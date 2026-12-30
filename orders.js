@@ -64,7 +64,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
   async function claim(r,b){
     const fx=r.plan?settings().fx:r.fx
     let choice={pid:r.pid,provider:r.provider,localService:r.service,localCountry:r.country,project:{name:r.name},region:{name:r.region}}
-    let cap=r.cap
+    let cap=r.cap,min=0
     if(r.plan){
       check(b.revision===r.revision,'卡片状态有变化，请重新验证')
       check(!b.country||r.plan.manual,'当前套餐仅支持自动分配')
@@ -72,6 +72,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       choice=rows.find(x=>x.service===b.service&&(!b.country||x.country===b.country))
       check(choice,'该项目或地区暂不可用，请重新选择')
       cap=choice.cap||cap
+      min=choice.min||0
     }
     const now=Date.now()
     // Recheck after awaiting quotes, then reserve one slot before any paid operation.
@@ -91,7 +92,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     })
     if(!orderId)return
     try{
-      const a=await source(choice.pid).buy({service:choice.localService,country:choice.localCountry,cap})
+      const a=await source(choice.pid).buy({service:choice.localService,country:choice.localCountry,cap,min})
       transaction(()=>{
         run(`UPDATE orders SET state='waiting',ref=?,cost=? WHERE id=?`,a.ref,a.cost,orderId)
         const received=Date.now()

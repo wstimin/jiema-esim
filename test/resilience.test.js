@@ -68,16 +68,16 @@ test('上游网络异常自动再问一次，买号不重发只放宽等待',asy
   const a=adapter({kind:'grizzly',url:grizzly,secret:'k'},async (u,timeout)=>{
     const act=u.searchParams.get('action')
     calls.push({act,timeout})
-    if(act==='getPrices'){
+    if(act==='getPricesV2'){
       if(fail){fail=false;const e=new Error('timeout');e.name='TimeoutError';throw e}
-      return '{"12":{"chat":{"count":"5","cost":"0.2"}}}'
+      return '{"12":{"chat":{"0.2000":5}}}'
     }
     if(act==='getNumberV2'){const e=new Error('timeout');e.name='TimeoutError';throw e}
     return 'STATUS_WAIT'
   })
   const rows=await a.prices('chat')
   assert.equal(rows.length,1)
-  assert.deepEqual(calls.map(c=>c.act),['getPrices','getPrices'])
+  assert.deepEqual(calls.map(c=>c.act),['getPricesV2','getPricesV2'])
   assert.equal(calls[0].timeout,12000)
 
   calls.length=0

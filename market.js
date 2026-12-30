@@ -113,7 +113,7 @@ export function market({source,all,run,one,registry,projects}){
         // 全局手动接码价格区间：低于下限或高于上限的档位不选
         if(range.min&&item.cost<range.min)continue
         result.push({pid:p.id,priority:p.priority,provider:p.name,localService:item.service,localCountry:item.country,
-          service:project.code,country:region.code,stock:item.stock,cost:item.cost,cap,project,region,revision})
+          service:project.code,country:region.code,stock:item.stock,cost:item.cost,cap,min:range.min,project,region,revision})
       }
       return result
     }))

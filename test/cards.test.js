@@ -42,15 +42,17 @@ test('directory and price parsing, upstream cancellation time and cancel request
     actions.push(act)
     if(act==='getServicesList')return '{"status":"success","services":[{"code":"test","name":"测试"}]}'
     if(act==='getCountries')return '{"0":{"id":0,"eng":"Test","chn":"国家"}}'
-    if(act==='getPrices')return '{"0":{"test":{"cost":"0.2","count":5}}}'
-    if(act==='getNumberV2')return JSON.stringify({activationId:11,phoneNumber:12025550100,activationTime:'2026-01-01 12:00:00',activationCancel:'2026-01-01 12:05:00',activationCost:.2,currency:840})
+    if(act==='getPricesV2')return '{"0":{"test":{"0.0580":3074,"0.2000":5,"0.0000":9}}}'
+    if(act==='getNumberV2'){assert.equal(q.get('maxPrice'),'0.2');assert.equal(q.get('minPrice'),'0.1');return JSON.stringify({activationId:11,phoneNumber:12025550100,activationTime:'2026-01-01 12:00:00',activationCancel:'2026-01-01 12:05:00',activationCost:.2,currency:840})}
     if(act==='setStatus'){assert.equal(q.get('status'),'8');assert.equal(q.get('id'),'11');return 'ACCESS_CANCEL'}
   })
   const dir=await a.directory()
   assert.equal(dir.countries[0].code,'0')
   assert.equal(dir.services[0].code,'test')
-  assert.equal((await a.prices('test'))[0].stock,5)
-  const order=await a.buy({service:'test',country:'0',cap:200000})
+  // getPricesV2 分档解析：0 价格档被丢弃，每档一条记录
+  const tiers=await a.prices('test')
+  assert.deepEqual(tiers.map(x=>[x.cost,x.stock]),[[58000,3074],[200000,5]])
+  const order=await a.buy({service:'test',country:'0',cap:200000,min:100000})
   assert.equal(order.cancelDelay,300000)
   assert.equal((await a.cancel(order.ref)).state,'refunded')
   assert.equal(actions.length,5)

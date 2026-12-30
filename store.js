@@ -761,7 +761,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }
     const tier=tiersByCountry.get(countries[ci])[ti]
     const pick=tier.items[0]
-    const r=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:pick.cap||cfg.cap})
+    const r=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:pick.cap||cfg.cap,min:cfg.min||0})
     const now=Date.now()
     const res=run('INSERT INTO phone_orders(job_id,account_id,pid,ref,phone,country,service,cost,cancel_at,state,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
       jobId,accountId,pick.pid,r.ref,r.phone,pick.localCountry,pick.localService,r.cost,now+(r.cancelDelay??0),'waiting',now)

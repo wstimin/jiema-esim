@@ -96,6 +96,28 @@ export function adapter(p,send=request) {
       return result
     },
     async prices(service){
+      // 灰熊 getPricesV2 返回分档价格：{country:{service:{price:count}}}，每档一条记录
+      if(p.kind==='grizzly'){
+        try{
+          const json=parse(await call('getPricesV2',service?{service}:{}))
+          const rows=[]
+          for(const [country,items] of Object.entries(json||{})){
+            if(!/^\d+$/.test(country))continue
+            for(const [key,tiers] of Object.entries(items||{})){
+              if(service&&key!==service)continue
+              if(!tiers||typeof tiers!=='object')continue
+              for(const [price,count] of Object.entries(tiers)){
+                if(!/^\d+$/.test(String(count)))continue
+                try{
+                  const cost=dollars(price)
+                  if(cost>0&&Number(count)>0)rows.push({country,service:key,cost,stock:Number(count)})
+                }catch{}
+              }
+            }
+          }
+          if(rows.length)return rows
+        }catch{}
+      }
       const json=parse(await call('getPrices',service?{service}:{}))
       const rows=[]
       for(const [country,items] of Object.entries(json||{})){
@@ -123,12 +145,15 @@ export function adapter(p,send=request) {
       if(!item || !/^\d+$/.test(String(item.count))) throw new Problem('无匹配报价，请核对服务和国家代码')
       return {stock:Number(item.count),cost:dollars(item.cost)}
     },
-    async buy({service,country,cap}){
+    async buy({service,country,cap,min=0}){
       // 买号不重发（上游可能已开号扣费），只把等待时间放宽到 25 秒
-      const res=parse(await call('getNumberV2',{service,country,maxPrice:String(cap/1e6)},p.url,{retries:0,timeout:25000}))
+      // 灰熊支持 minPrice：价格区间下限会传给上游，只分配区间内的档位
+      const params={service,country,maxPrice:String(cap/1e6)}
+      if(p.kind==='grizzly'&&min>0)params.minPrice=String(min/1e6)
+      const res=parse(await call('getNumberV2',params,p.url,{retries:0,timeout:25000}))
       const cost=dollars(res?.activationCost)
       const ref=String(res.activationId)
-      if(Number(res.currency)!==840 || cost>cap || !/^\d{1,24}$/.test(ref) || !/^\+?\d{5,16}$/.test(String(res.phoneNumber)))
+      if(Number(res.currency)!==840 || cost>cap || (min>0&&cost<min) || !/^\d{1,24}$/.test(ref) || !/^\+?\d{5,16}$/.test(String(res.phoneNumber)))
         throw new Problem('订单币种、成本或号码信息不符')
       const duration=Date.parse(res.activationEnd)-Date.parse(res.activationTime)
       const delay=Date.parse(res.activationCancel)-Date.parse(res.activationTime)
