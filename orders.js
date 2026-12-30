@@ -3,6 +3,8 @@ import {chinaDay} from './market.js'
 
 const day=86400000
 const POLL_MS=3000
+// 手动接码「换号」缓冲：点换号后 10 秒内仍等验证码，到码立即核销；10 秒无码才退次数并换新号
+const SWITCH_BUFFER=10000
 const frozen=state=>['buying','waiting','review'].includes(state)
 const deadline=r=>{
   if(!r.plan||r.plan.validity==='forever')return null
@@ -39,7 +41,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       const spend=done?Math.round(order.cost*order.fx/10000):null
       run('UPDATE orders SET state=?,note=?,finished=?,day=?,revenue=?,spend=? WHERE id=?',
         state,note||null,t,done?chinaDay(t):null,revenue,spend,order.id)
-      run(`UPDATE cards SET state=?,used=used+?,note=?,sms=?,phone=CASE WHEN ? THEN phone ELSE NULL END
+      run(`UPDATE cards SET state=?,used=used+?,note=?,sms=?,phone=CASE WHEN ? THEN phone ELSE NULL END,switchAt=NULL
         WHERE id=?`,state==='declined'?'fresh':state,Number(done),note||null,done?encrypt(sms):null,Number(done),row.id)
     })
   }
@@ -86,9 +88,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       check(!r.plan||settings().fx===fx,'汇率已变化，请重新验证')
       check(!r.plan||!b.country||current.plan.manual,'当前套餐仅支持自动分配')
       run(`UPDATE cards SET state='buying',revision=revision+1,started=?,note=NULL,ref=NULL,phone=NULL,sms=NULL,
-           expires=NULL,cost=NULL,last=0 WHERE id=?`,now,r.id)
-      return run(`INSERT INTO orders(cid,state,project,region,started,fx,pid,provider) VALUES(?,'buying',?,?,?,?,?,?)`,
-        r.id,choice.project.name,choice.region.name,now,fx,choice.pid,choice.provider).lastInsertRowid
+           expires=NULL,cost=NULL,last=0,switchAt=NULL WHERE id=?`,now,r.id)
+      return run(`INSERT INTO orders(cid,state,project,region,started,fx,pid,provider,svc,ctry) VALUES(?,'buying',?,?,?,?,?,?,?,?)`,
+        r.id,choice.project.name,choice.region.name,now,fx,choice.pid,choice.provider,b.service||'',b.country||'').lastInsertRowid
     })
     if(!orderId)return
     try{
@@ -106,9 +108,68 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     }
   }
   const polling=new Set()
-  async function update(r,cancel=false){
+  // 换号：旧号立刻释放冻结（本地退次数），旧号进后台待退号队列到点自动退；随即用同一张卡领新号
+  async function switchNumber(r){
     const now=Date.now()
-    if(r.state!=='waiting'||!cancel&&now-r.last<POLL_MS)return
+    const order=last(r.id)
+    if(!order||order.state!=='waiting')return
+    let refunded=false
+    try{
+      const c=await source(order.pid).cancel(r.ref)
+      if(c&&c.state==='refunded')refunded=true
+    }catch{}
+    const done=transaction(()=>{
+      const cur=find(r.hash)
+      if(cur.state!=='waiting'||cur.revision!==r.revision)return false
+      if(refunded){
+        run("UPDATE orders SET state='refunded',finished=?,note='换号退号成功' WHERE id=?",now,order.id)
+      }else{
+        run("UPDATE orders SET state='to_refund',finished=?,cancel_at=?,tries=0,last=0,note='换号待退号' WHERE id=?",now,r.cancelAt||now,order.id)
+      }
+      run("UPDATE cards SET state='refunded',phone=NULL,sms=NULL,ref=NULL,cost=NULL,expires=NULL,cancelAt=NULL,switchAt=NULL,note='换号' WHERE id=?",r.id)
+      return true
+    })
+    if(!done)return
+    try{
+      const again=find(r.hash)
+      if(again.state==='void'||frozen(again.state))return
+      if(!again.enabled||again.used>=again.total)return
+      if(again.until&&again.until<=Date.now())return
+      const svc=order.svc||''
+      const ctry=again.plan?.manual?(order.ctry||''):''
+      await claim(again,{service:svc,country:ctry,revision:again.revision})
+    }catch(e){
+      run('UPDATE cards SET note=? WHERE id=?',String(e&&e.message||'换号失败').slice(0,120),r.id)
+    }
+  }
+  // 后台待退号队列：到上游允许取消的时间后自动退号，确认退款即结束；长期失败记成本
+  let refundBusy=false
+  async function processRefunds(){
+    if(refundBusy)return
+    refundBusy=true
+    try{
+      const now=Date.now()
+      const rows=all("SELECT * FROM orders WHERE state='to_refund' AND coalesce(last,0)<=? AND coalesce(cancel_at,0)<=? ORDER BY id LIMIT 20",now-10000,now)
+      for(const o of rows){
+        run('UPDATE orders SET last=? WHERE id=?',now,o.id)
+        try{
+          const c=await source(o.pid).cancel(o.ref)
+          if(c&&c.state==='refunded'){run("UPDATE orders SET state='refunded',finished=?,note='换号退号成功' WHERE id=?",Date.now(),o.id);continue}
+          const tries=Number(o.tries||0)+1
+          run('UPDATE orders SET tries=? WHERE id=?',tries,o.id)
+          if(tries>=60)run("UPDATE orders SET state='cost',finished=?,day=?,spend=round(cost*fx/10000),note='换号后退号失败，成本计入' WHERE id=?",Date.now(),chinaDay(now),o.id)
+        }catch(e){
+          const tries=Number(o.tries||0)+1
+          run('UPDATE orders SET tries=?,note=? WHERE id=?',tries,String(e&&e.message||'退号失败').slice(0,120),o.id)
+          if(tries>=60)run("UPDATE orders SET state='cost',finished=?,day=?,spend=round(cost*fx/10000),note='换号后退号失败，成本计入' WHERE id=?",Date.now(),chinaDay(now),o.id)
+        }
+      }
+    }finally{refundBusy=false}
+  }
+  async function update(r,cancel=false,force=false){
+    const now=Date.now()
+    const gap=r.switchAt?2000:POLL_MS
+    if(r.state!=='waiting'||!cancel&&!force&&now-r.last<gap)return
     if(polling.has(r.id)){
       check(!cancel,'正在查询上游，请稍后再试')
       return
@@ -130,7 +191,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       if(result.state==='done'&&!result.sms)result={state:'waiting'}
       if(result.state==='waiting'&&now>=r.expires+120000)result={state:'review'}
       if(['closed','review'].includes(result.state))result={state:'review',note:'请核对上游订单是否已退款'}
-      if(result.state!=='waiting')settle({...r,orderId},result)
+      if(result.state!=='waiting'){settle({...r,orderId},result);return}
+      // 换号缓冲到期仍未到码：退次数并换新号
+      if(r.switchAt&&now-r.switchAt>=SWITCH_BUFFER&&now<r.expires&&!cancel)await switchNumber(r)
     }finally{polling.delete(r.id)}
   }
   async function redeem(hash,b){
@@ -139,6 +202,11 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       check(r.state==='waiting'&&b.revision===r.revision,'订单状态已变化，请重新查询')
       check(Date.now()>=(r.cancelAt||0)&&Date.now()<r.expires,'当前不在可取消时段')
       await update(r,true)
+    }else if(b.switch){
+      check(r.state==='waiting'&&b.revision===r.revision,'订单状态已变化，请重新查询')
+      check(Date.now()<r.expires,'号码已过期')
+      if(!r.switchAt)run('UPDATE cards SET switchAt=? WHERE id=?',Date.now(),r.id)
+      await update(find(hash),false,true)
     }else if(frozen(r.state))await update(r)
     else if(b.claim===true&&r.used<r.total){
       check(r.enabled,'供应商暂不可用，请联系商家')
@@ -151,7 +219,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     const visible=['waiting','done'].includes(state)&&expires>now
     const history=all('SELECT id,project,region,state,started FROM orders WHERE cid=? ORDER BY id DESC LIMIT 20',id)
     const canUse=!!card.enabled&&!locked&&used<total&&(!until||until>now)
-    const result={name,tail,id,expires,revision,used,total,until,history,canUse,cancelAt:card.cancelAt,
+    const result={name,tail,id,expires,revision,used,total,until,history,canUse,cancelAt:card.cancelAt,switchAt:card.switchAt||null,
       region:history[0]?.region||card.region,project:history[0]?.project,
       firstDays:plan?.validity==='first'&&!until?plan.days:0,
       manual:!!plan?.manual,custom:!!plan,locked,
@@ -167,8 +235,10 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
   }
   async function tick(){
     run('UPDATE cards SET phone=NULL,sms=NULL WHERE expires<=? AND (phone IS NOT NULL OR sms IS NOT NULL)',Date.now())
-    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND last<=? ORDER BY last LIMIT 50",Date.now()-POLL_MS)
+    const now=Date.now()
+    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND (last<=? OR (switchAt IS NOT NULL AND last<=?)) ORDER BY last LIMIT 50",now-POLL_MS,now-2000)
     await Promise.all(rows.map(r=>update(find(r.hash))))
+    await processRefunds()
   }
   function report(b,{args,size,offset,view=''}){
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today

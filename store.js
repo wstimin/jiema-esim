@@ -129,6 +129,12 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('orders','pid INTEGER REFERENCES sources(id)')
   add('orders','provider TEXT')
   add('orders','card_tail TEXT')
+  add('orders','svc TEXT')
+  add('orders','ctry TEXT')
+  add('orders','cancel_at INTEGER')
+  add('orders','tries INTEGER DEFAULT 0')
+  add('orders','last INTEGER DEFAULT 0')
+  add('cards','switchAt INTEGER')
   add('cards','code_enc TEXT')
   db.exec("UPDATE orders SET card_tail=(SELECT tail FROM cards WHERE cards.id=orders.cid) WHERE card_tail IS NULL AND cid IS NOT NULL")
   db.exec(`UPDATE orders SET pid=(SELECT g.pid FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=orders.cid) WHERE pid IS NULL;
