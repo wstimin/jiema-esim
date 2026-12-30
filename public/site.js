@@ -61,17 +61,29 @@ function clocks(){
       return
     }
     node.textContent='号码有效期 '+countdown(sec)
-    const button=$('[data-cancel="'+i+'"]')
-    if(button){
-      const wait=Math.ceil((r.cancelAt-now)/1000)
-      button.textContent=wait>0?countdown(wait)+' 后可取消':'取消并退号'
-      button.disabled=wait>0||pending.has(r)
-    }
     const sw=$('[data-switch="'+i+'"]')
-    if(sw){
-      const left=r.switchAt?Math.ceil((r.switchAt+10000-now)/1000):0
-      sw.textContent=left>0?'正在申请… '+left+'s':'取消并换号'
-      sw.disabled=left>0||pending.has(r)
+    if(!sw)continue
+    const wt=$('[data-wait="'+i+'"]'),cn=$('[data-cancel="'+i+'"]'),busy=pending.has(r)
+    // 每个新号到手后先倒计时 10 秒（不再显示上游可取消时间），倒计时结束才出现「取消并换号」
+    const started=Number(r.history?.[0]?.started)||0
+    const wait=started?Math.max(0,Math.ceil((started+10000-now)/1000)):0
+    const left=r.switchAt?Math.max(0,Math.ceil((r.switchAt+10000-now)/1000)):0
+    if(r.switchAt){
+      if(wt)wt.hidden=true
+      if(cn)cn.hidden=true
+      sw.hidden=false
+      sw.textContent=left>0?'正在申请… '+left+'s':'正在申请…'
+      sw.disabled=true
+    }else if(wait>0){
+      if(wt){wt.hidden=false;wt.textContent=wait+'s 后可取消并换号'}
+      sw.hidden=true
+      if(cn)cn.hidden=true
+    }else{
+      if(wt)wt.hidden=true
+      sw.hidden=false
+      sw.textContent='取消并换号'
+      sw.disabled=busy
+      if(cn){cn.hidden=now<(r.cancelAt||0);cn.disabled=busy}
     }
   }
 }
@@ -85,7 +97,7 @@ function renderMessages(){
     if(!r.error&&!r.locked&&!r.canUse&&r.name)info=r.used>=r.total?'次数已用完。':r.until&&r.until<=r.serverTime?'卡片已过期。':'当前通道暂停服务。'
     const switching=r.state==='waiting'&&r.switchAt
     const body=r.phone?`<p>${countryHtml(r.region)}</p>${switching?'<p class="await"><span></span>正在申请取消并换号…</p>':line('phone','号码')}${r.sms?line('sms','短信'):switching?'':'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
-      <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<button class="link" data-switch="'+i+'">取消并换号</button><button class="link cancel" data-cancel="'+i+'">取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
+      <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<small data-wait="'+i+'" hidden></small><button class="link" data-switch="'+i+'">取消并换号</button><button class="link cancel" data-cancel="'+i+'" hidden>取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
     return `<article class="${r.sms?'success':''}">${head}${body}${items.length>1?'<button class="link" data-select="'+i+'">查看此卡</button>':''}</article>`
   }).join('')||empty
   clocks()

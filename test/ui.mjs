@@ -7,7 +7,12 @@ import {openStore} from '../store.js'
 import {createApp} from '../server.js'
 const {chromium}=createRequire(import.meta.url)('playwright')
 import {fakeVendor} from './vendor.mjs'
-const store=openStore(':memory:',randomBytes(32),fakeVendor)
+// 单卡退号步骤要在 10 秒倒计时结束前保持等待，批量步骤再恢复 8.5 秒收码
+let smsDelay=120000
+const fake={...fakeVendor(),
+  poll:async ref=>Date.now()-Number(ref)>smsDelay?{state:'done',sms:'628 451'}:{state:'waiting'},
+  cancel:async ref=>Date.now()-Number(ref)>smsDelay?{state:'done',sms:'628 451'}:{state:'refunded'}}
+const store=openStore(':memory:',randomBytes(32),()=>fake)
 const pw=randomBytes(20).toString('hex')
 let available='1.2.0'
 const app=createApp(store,pw,false,{
@@ -272,9 +277,12 @@ try{
   await snap('pass')
   await page.click('#take')
   await page.waitForSelector('.value')
+  await page.waitForSelector('[data-wait]')
+  assert.equal(await page.locator('[data-switch]').isVisible(),false)
   page.on('dialog',dialog=>dialog.accept())
-  await page.click('[data-cancel]',{timeout:7500})
+  await page.click('[data-cancel]',{timeout:15000})
   await page.waitForSelector('[data-project=chat]')
+  smsDelay=8500
   await page.click('#many')
   await page.fill('#code',codes)
   await page.click('#go')
@@ -284,7 +292,7 @@ try{
   await page.click('[data-project=mail]')
   await page.click('[data-region="16"]')
   await page.click('#claimAll')
-  await page.waitForSelector('[data-cancel="1"]')
+  await page.waitForSelector('[data-wait="1"]')
   await snap('batch')
   await page.waitForSelector('[data-k=sms]',{timeout:23000})
   await page.waitForSelector('[data-copy="1"][data-k=sms]',{timeout:23000})
