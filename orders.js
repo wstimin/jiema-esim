@@ -2,6 +2,7 @@ import {Problem,Declined} from './providers.js'
 import {chinaDay,limitUSD} from './market.js'
 
 const day=86400000
+const POLL_MS=3000
 const frozen=state=>['buying','waiting','review'].includes(state)
 const deadline=r=>{
   if(!r.plan||r.plan.validity==='forever')return null
@@ -71,6 +72,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       choice=rows.find(x=>x.service===b.service&&(!b.country||x.country===b.country))
       check(choice,'该项目或地区暂不可用，请重新选择')
       cap=limitUSD(r.plan.amount,r.plan.currency,fx)
+      if(choice.cap)cap=Math.min(cap,choice.cap)
     }
     const now=Date.now()
     // Recheck after awaiting quotes, then reserve one slot before any paid operation.
@@ -106,7 +108,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
   const polling=new Set()
   async function update(r,cancel=false){
     const now=Date.now()
-    if(r.state!=='waiting'||!cancel&&now-r.last<9500)return
+    if(r.state!=='waiting'||!cancel&&now-r.last<POLL_MS)return
     if(polling.has(r.id)){
       check(!cancel,'正在查询上游，请稍后再试')
       return
@@ -120,7 +122,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       const vendor=source(pid)
       let result
       try{result=await vendor.poll(r.ref)}
-      catch{if(cancel)throw new Problem('无法确认短信状态，请稍后重试');result={state:'waiting'}}
+      catch{if(cancel)throw new Problem('无法确认短信状态，请稍后重试');result={state:'waiting'};run('UPDATE cards SET last=? WHERE id=?',now+6000,r.id)}
       if(cancel&&result.state==='waiting'){
         try{result=await vendor.cancel(r.ref)}
         catch{throw new Problem('上游尚未确认取消，请稍后再试。次数仍冻结。')}
@@ -165,7 +167,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
   }
   async function tick(){
     run('UPDATE cards SET phone=NULL,sms=NULL WHERE expires<=? AND (phone IS NOT NULL OR sms IS NOT NULL)',Date.now())
-    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND last<=? ORDER BY last LIMIT 50",Date.now()-9500)
+    const rows=all("SELECT hash FROM cards WHERE state='waiting' AND last<=? ORDER BY last LIMIT 50",Date.now()-POLL_MS)
     await Promise.all(rows.map(r=>update(find(r.hash))))
   }
   function report(b,{args,size,offset,view=''}){

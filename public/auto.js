@@ -69,8 +69,8 @@ $('#paste').onclick=async()=>{
 $('#code').oninput=reset
 const BASE32=/^[A-Z2-7]{16,64}$/i
 const FMT_HINTS={
- auto:'<code>邮箱----密码----2FA密钥----接码地址</code>，一行一个；密码、密钥、地址都可省略，系统自动识别。分隔符 <code>----</code>、<code>|</code>、Tab 均可',
- '2fa':'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>',
+ auto:'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>，一行一个。密码必填；账号有 2FA 密钥就要加上；接码地址可选，留空则到时弹窗手填验证码',
+ '2fa':'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>。密码必填；账号有 2FA 密钥就要加上',
  link:'<code>邮箱----密码----接码地址</code>，或 <code>邮箱----接码地址</code>（免密码）'
 }
 function showFmt(kind){
@@ -124,7 +124,7 @@ async function checkCode(code,silent){
       <div class="row"><strong>…${esc(r.tail)}</strong><span>模式：${r.mode==='auto'?'自动接码':'手动接码'}</span></div>
       <div class="counters"><span>剩余次数<b>${r.total-r.used-(r.inflight||0)}</b></span><span>已使用<b>${r.used}</b></span>${r.inflight?'<span>处理中<b>'+r.inflight+'</b></span>':''}<span>总次数<b>${r.total}</b></span></div>
       <progress value="${r.total-r.used}" max="${r.total}"></progress>
-      <small>有效期 ${r.expires?time(r.expires):'永久有效'} · 自动接码后扣 1 次</small>
+      <small>有效期 ${r.expires?time(r.expires):'永久有效'} · 自动接码后扣 1 次${r.stats?' · 并发 '+r.stats.resources+' · 空闲 '+r.stats.free:''}</small>
     </div>`
     if(phase<2)setPhase(2)
     if(!silent)notify('CDK 验证成功，可提交账号')
@@ -212,6 +212,7 @@ async function poll(){
     $('#cntTotal').textContent=r.total||0
     $('#cntSuccess').textContent=r.success||0
     $('#cntFail').textContent=r.fail||0
+    if(r.stats){const s=r.stats;$('#poolStats small').textContent='资源 '+s.resources+' · 进行中 '+s.inUse+' · 空闲 '+s.free+' · 排队 '+s.queued+(s.needCode?' · 待填码 '+s.needCode:'')+(s.confirm?' · 待确认 '+s.confirm:'')}
     st=r.status
     $('#jobStatus').textContent={pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}[st]||st
     $('#jobStatus').className='tag '+(st==='done'?'done':st==='running'||st==='pending'?'running':'closed')

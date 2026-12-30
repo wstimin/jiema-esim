@@ -14,6 +14,10 @@ const codeHash=s=>digest(s.toUpperCase().replace(/[-\s]/g,''))
 function check(ok,msg='输入有误') {if(!ok)throw new Problem(msg)}
 function field(s,n=40) {check(typeof s==='string' && s.trim() && s.trim().length<=n,'请检查必填字段和长度');return s.trim()}
 function decimal(n,max) {check(/^\d+(\.\d{1,4})?$/.test(String(n)) && Number(n)<=max,'请检查金额或倍率');return Number(n)}
+function clampConc(v,dflt) {
+  const n=Math.round(Number(v))
+  return Number.isFinite(n)&&n>=1?Math.min(20,n):dflt
+}
 function serviceOf(b) {
   const service=field(b.service,24),country=field(b.country,6)
   check(/^[a-zA-Z0-9_-]+$/.test(service) && /^\d+$/.test(country),'请填写服务代码及数字国家代码')
@@ -47,7 +51,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,buy_url,tools_enabled,tools_cdk,tools_price,api_doc FROM settings')
+  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,auto_concurrency,tools_concurrency,buy_url,tools_enabled,tools_cdk,tools_price,api_doc FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -74,6 +78,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('settings','phone_cap TEXT')
   add('settings','phone_wait INTEGER DEFAULT 60')
   add('settings','phone_max INTEGER DEFAULT 5')
+  add('settings','auto_concurrency INTEGER DEFAULT 3')
+  add('settings','tools_concurrency INTEGER DEFAULT 3')
   add('settings','buy_url TEXT')
   add('auto_accounts','password TEXT')
   add('auto_accounts','secret TEXT')
@@ -253,7 +259,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
       case 'settings':{
         const section=String(b.section||'all')
-        check(['all','basic','proxy','phone','apiDoc'].includes(section),'设置分类无效')
+        check(['all','basic','proxy','phone','concurrency','apiDoc'].includes(section),'设置分类无效')
         if(section==='apiDoc'){
           run('UPDATE settings SET api_doc=? WHERE id=1',b.api_doc?1:0)
         }
@@ -291,6 +297,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           const phoneMax=Math.max(1,Math.min(200,Math.round(Number(b.phone_max)||5)))
           run('UPDATE settings SET phone_verify=?,phone_service=?,phone_cap=?,phone_wait=?,phone_max=?',phoneVerify,phoneService,phoneCap,phoneWait,phoneMax)
         }
+          if(section==='all'||section==='concurrency'){
+            run('UPDATE settings SET auto_concurrency=?,tools_concurrency=?',clampConc(b.auto_concurrency,3),clampConc(b.tools_concurrency,3))
+          }
         break
       }
       case 'phones':{
@@ -587,7 +596,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     check(until==null||until>now,'卡片已过期')
     check(card.used<total,'次数已用完')
     const busy=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code')`,hash).n
-    return {name:card.name,tail:card.tail,mode:card.mode,used:card.used,total,inflight:busy,expires:until,price:card.price}
+    return {name:card.name,tail:card.tail,mode:card.mode,used:card.used,total,inflight:busy,expires:until,price:card.price,stats:autoStats(null)}
   }
   async function autoSubmit(b){return autoSubmitHash(codeHash(field(b.code,80)),b)}
   async function autoSubmitHash(hash,b){
@@ -619,19 +628,25 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }
     return {job_id:jobId,token,total:accounts.length}
   }
+  function autoStats(jobId){
+    const count=st=>jobId==null?one("SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.status IN ('pending','running') AND a.status=?",st).n:one('SELECT count(*) n FROM auto_accounts WHERE job_id=? AND status=?',jobId,st).n
+    const conc=autoConcurrency()
+    return {resources:conc,inUse:autoActive,free:Math.max(0,conc-autoActive),queued:count('pending'),running:count('processing'),needCode:count('need_code'),confirm:count('confirm')}
+  }
   function autoJob(id,token){
     const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(id),String(token||''))
     if(!job)return null
     const accounts=all('SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>({...a,need_code:autoCodeWaiters.has(a.id)}))
+    const stats=autoStats(job.id)
     const {token:_,hash,cdk_hash,...safe}=job
-    return {...safe,accounts}
+    return {...safe,accounts,stats}
   }
   function autoList(code){
     const hash=codeHash(field(code,80))
     const jobs=all('SELECT id,token,status,total,success,fail,created,finished FROM auto_jobs WHERE cdk_hash=? ORDER BY id DESC LIMIT 50',hash)
     return jobs
   }
-  const AUTO_CONCURRENCY = 3
+  const autoConcurrency=()=>clampConc(one('SELECT auto_concurrency FROM settings WHERE id=1')?.auto_concurrency,3)
   let autoActive = 0
   const autoCodeWaiters = new Map()
   const AUTO_CODE_WAIT_MS = 600000
@@ -694,11 +709,23 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         if(!r||r.service!==cfg.service)continue
         if(!(r.stock>0))continue
         if(!(r.cost>0&&r.cost<=cfg.cap))continue
+        let unit=null
         if(allowed){
-          const unit=registry.lookup(s.id,'countries',String(r.country))
+          unit=registry.lookup(s.id,'countries',String(r.country))
           if(!unit||!allowed.has(unit.code))continue
         }
-        cands.push({pid:s.id,localService:r.service,localCountry:String(r.country),cost:r.cost,stock:r.stock})
+        // 项目里按国家设的价格区间：低于下限或高于上限的档位不买
+        let bandCap=cfg.cap
+        if(proj&&unit){
+          const band=proj.bands&&proj.bands[unit.code]
+          if(band){
+            const lo=Math.round(Number(band.min||0)*1e6),hi=Math.round(Number(band.max||0)*1e6)
+            if(lo&&r.cost<lo)continue
+            if(hi&&r.cost>hi)continue
+            if(hi)bandCap=Math.min(bandCap,hi)
+          }
+        }
+        cands.push({pid:s.id,localService:r.service,localCountry:String(r.country),cost:r.cost,stock:r.stock,cap:bandCap})
       }
     }
     check(cands.length,'手机号库存不足或超过采购上限')
@@ -723,7 +750,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }
     const tier=tiersByCountry.get(countries[ci])[ti]
     const pick=tier.items[0]
-    const r=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:cfg.cap})
+    const r=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:pick.cap||cfg.cap})
     const now=Date.now()
     const res=run('INSERT INTO phone_orders(job_id,account_id,pid,ref,phone,country,service,cost,cancel_at,state,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
       jobId,accountId,pick.pid,r.ref,r.phone,pick.localCountry,pick.localService,r.cost,now+(r.cancelDelay??0),'waiting',now)
@@ -828,10 +855,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }finally{phoneRefundBusy=false}
   }
   async function autoProcess(){
-    if(autoActive >= AUTO_CONCURRENCY)return
+    if(autoActive >= autoConcurrency())return
     const jobs=all("SELECT id FROM auto_jobs WHERE status IN ('pending','running')")
     for(const job of jobs){
-      if(autoActive >= AUTO_CONCURRENCY)break
+      if(autoActive >= autoConcurrency())break
       const pending=all(`SELECT a.id,a.account,a.sms_url,a.password,a.secret,a.phone_attempts FROM auto_accounts a
         WHERE a.job_id=? AND a.status='pending' LIMIT 5`,job.id)
       if(!pending.length){
@@ -848,7 +875,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       const planUses=card?.plan?(JSON.parse(card.plan)?.uses||1):1
       run('UPDATE auto_jobs SET status=? WHERE id=? AND status=?','running',job.id,'pending')
       for(const acc of pending){
-        if(autoActive >= AUTO_CONCURRENCY)break
+        if(autoActive >= autoConcurrency())break
         autoActive++
         run('UPDATE auto_accounts SET status=? WHERE id=?','processing',acc.id)
         const smsUrl=acc.sms_url
@@ -1130,7 +1157,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     return {jobs}
   }
   // ---------- 账号工具（开启 2FA / 邮箱换绑） ----------
-  const TOOLS_CONCURRENCY=3
+  const toolsConcurrency=()=>clampConc(one('SELECT tools_concurrency FROM settings WHERE id=1')?.tools_concurrency,3)
   let toolsActive=0
   const toolsCfg=()=>{
     const r=one('SELECT tools_enabled,tools_cdk,tools_price FROM settings WHERE id=1')||{}
@@ -1168,7 +1195,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const card=one('SELECT * FROM tools_cards WHERE hash=?',hash)
     check(card&&card.state==='active','兑换码无效或已停用')
     check(card.used<card.total,'次数已用完')
-    return {name:card.name,tail:card.tail,used:card.used,total:card.total,inflight:toolsInflight(card.hash),price:card.price}
+    return {name:card.name,tail:card.tail,used:card.used,total:card.total,inflight:toolsInflight(card.hash),price:card.price,stats:toolsStats(null)}
   }
   function toolsUrl(v,n=2000){
     const s=String(v||'').trim()
@@ -1218,12 +1245,18 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }
     return {job_id:jobId,token,total:accounts.length}
   }
+  function toolsStats(jobId){
+    const count=st=>jobId==null?one("SELECT count(*) n FROM tools_accounts a JOIN tools_jobs j ON j.id=a.job_id WHERE j.status IN ('pending','running') AND a.status=?",st).n:one('SELECT count(*) n FROM tools_accounts WHERE job_id=? AND status=?',jobId,st).n
+    const conc=toolsConcurrency()
+    return {resources:conc,inUse:toolsActive,free:Math.max(0,conc-toolsActive),queued:count('pending'),running:count('processing'),needCode:codeWaiters.size,confirm:0}
+  }
   function toolsJob(id,token){
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(id),String(token||''))
     if(!job)return null
     const accounts=all('SELECT id,kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>({...a,need_code:codeWaiters.has(a.id),code_label:codeWaiters.get(a.id)?.label||''}))
+    const stats=toolsStats(job.id)
     const {token:_,hash,cdk_hash,...safe}=job
-    return {...safe,accounts}
+    return {...safe,accounts,stats}
   }
   async function toolsExport(jobId,token,format){
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
@@ -1289,10 +1322,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     }
   }
   async function toolsProcess(){
-    if(toolsActive>=TOOLS_CONCURRENCY)return
+    if(toolsActive>=toolsConcurrency())return
     const jobs=all("SELECT id,kind,cdk_hash FROM tools_jobs WHERE status IN ('pending','running')")
     for(const job of jobs){
-      if(toolsActive>=TOOLS_CONCURRENCY)break
+      if(toolsActive>=toolsConcurrency())break
       const pending=all("SELECT * FROM tools_accounts WHERE job_id=? AND status='pending' ORDER BY id LIMIT 5",job.id)
       if(!pending.length){
         const remaining=one("SELECT count(*) n FROM tools_accounts WHERE job_id=? AND status IN ('pending','processing')",job.id).n
@@ -1305,7 +1338,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
       run("UPDATE tools_jobs SET status='running' WHERE id=?",job.id)
       for(const acc of pending){
-        if(toolsActive>=TOOLS_CONCURRENCY)break
+        if(toolsActive>=toolsConcurrency())break
         toolsActive++
         run("UPDATE tools_accounts SET status='processing' WHERE id=?",acc.id)
         toolsRunAccount(job,acc).catch(()=>{}).finally(()=>{toolsActive--})
@@ -1329,7 +1362,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   // 服务重启后收尾上次中断时停在“处理中”的账号：自动接码带等待中号码的直接失败并转退款，其余回到队列；账号工具直接失败
   function recoverInterrupted(){
     const now=Date.now()
-    const stuck=all("SELECT a.id,a.account,a.phone_attempts,j.cdk_hash FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE a.status='processing'")
+    const stuck=all("SELECT a.id,a.account,a.phone_attempts,j.cdk_hash FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE a.status IN ('processing','need_code')")
     for(const acc of stuck){
       const waiting=one("SELECT 1 x FROM phone_orders WHERE account_id=? AND state='waiting' LIMIT 1",acc.id)
       if(waiting){

@@ -154,6 +154,7 @@ async function request(r,action){
     if(inspect&&!serviceOf(r)){r.service='';r.country=''}
     if(r.country&&!r.countries?.some(c=>c.code===r.country))r.country=''
     if(cancel)notify(r.state==='done'?'短信已经到达，已核销 1 次':r.state==='refunded'?'退号成功，已恢复次数':'已提交，请等待确认')
+    if(action==='poll'&&before==='waiting'&&r.state==='done')notify('已收到验证码，本次已使用 1 次')
     if(r.canUse&&(!inspect&&before!==r.state||cancel)){
       r.service='';r.country='';r.filter=''
       const opts=await api('redeem',{code:r.code,inspect:true})
@@ -226,7 +227,7 @@ $('#claim').onsubmit=e=>{e.preventDefault();query(true)}
 $('#code').onkeydown=e=>{if(!bulk&&e.key==='Enter'&&!e.isComposing){e.preventDefault();$('#claim').requestSubmit()}}
 $('#refresh').onclick=()=>query(false)
 $('#auto').onchange=()=>$('.bottom span').innerHTML=icon('Clock3',15)+($('#auto').checked?'每 10 秒自动查询':'已暂停页面刷新')
-setInterval(()=>{if($('#auto').checked&&!$('#refresh').disabled)query(false)},10000)
+setInterval(()=>{if($('#auto').checked&&!$('#refresh').disabled)query(false)},3000)
 setInterval(clocks,1000)
 function modal(title,html){
   $('#title').textContent=title

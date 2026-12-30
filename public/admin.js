@@ -144,6 +144,11 @@ function settings(){
     ${field('phone_max','最多购买号码数','5',d.phone_max||5,'type="number" min="1" max="200"')}
     </div>
     <p>仅用于 GPT 自动接码的手机号验证；同一国家内接不到码会按价格从低到高升档（不超过采购上限），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
+    +panel('Zap','资源与并发',`<form id="settings-concurrency"><input type="hidden" name="section" value="concurrency"><div class="fields">
+    ${field('auto_concurrency','自动接码并发数（资源数）','默认 3',d.auto_concurrency??3,'type="number" min="1" max="20"')}
+    ${field('tools_concurrency','账号工具并发数（资源数）','默认 3',d.tools_concurrency??3,'type="number" min="1" max="20"')}
+    </div>
+    <p>资源数就是并发数：进行中 = 正在占名额处理的账号，空闲 = 资源数 − 进行中，排队 = 等待名额的账号。修改后下一次轮询生效，调小不打断正在跑的账号。</p>${submit('保存并发设置')}</form>`)
 }
 
 

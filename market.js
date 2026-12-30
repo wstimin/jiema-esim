@@ -103,8 +103,17 @@ export function market({source,all,run,one,registry,projects}){
         const project=sm.get(item.service),region=cm.get(item.country)
         if(!project||!region||item.stock<=0||item.cost>cap)continue
         if(project.regions.length&&!project.regions.includes(region.code))continue
+        // 项目里按国家设的接码价区间：低于下限或高于上限的档位不选
+        let capFor=cap
+        const band=project.bands&&project.bands[region.code]
+        if(band){
+          const lo=Math.round((band.min||0)*1e6),hi=Math.round((band.max||0)*1e6)
+          if(lo&&item.cost<lo)continue
+          if(hi&&item.cost>hi)continue
+          if(hi)capFor=Math.min(capFor,hi)
+        }
         result.push({pid:p.id,priority:p.priority,provider:p.name,localService:item.service,localCountry:item.country,
-          service:project.code,country:region.code,stock:item.stock,cost:item.cost,project,region,revision})
+          service:project.code,country:region.code,stock:item.stock,cost:item.cost,cap:capFor,project,region,revision})
       }
       return result
     }))

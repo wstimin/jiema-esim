@@ -5,6 +5,36 @@ const key=(pid,local)=>pid+':'+local
 const check=(ok,message)=>{if(!ok)throw new Problem(message)}
 const normalized=s=>s.trim().normalize('NFKC').toLowerCase()
 
+// 国家接码价区间：{"US":{min:0.1,max:0.25}}，min 0 表示不限下限，max 0 表示不限上限
+function parseBands(raw){
+  let data={}
+  try{data=JSON.parse(raw||'{}')}catch{return {}}
+  if(!data||typeof data!=='object'||Array.isArray(data))return {}
+  const out={}
+  for(const [code,v] of Object.entries(data)){
+    if(!v||typeof v!=='object')continue
+    const min=Number(v.min)||0,max=Number(v.max)||0
+    if(min<0||max<0||(min&&max&&min>max))continue
+    if(!min&&!max)continue
+    out[code]={min,max}
+  }
+  return out
+}
+function normalizeBands(input){
+  if(input==null)return {ok:true,value:{}}
+  if(typeof input!=='object'||Array.isArray(input))return {ok:false,message:'请检查接码价区间'}
+  const value={}
+  for(const [code,v] of Object.entries(input)){
+    if(!v||typeof v!=='object')return {ok:false,message:'请检查接码价区间'}
+    const min=Number(v.min||0),max=Number(v.max||0)
+    if(!Number.isFinite(min)||!Number.isFinite(max)||min<0||max<0)return {ok:false,message:'接码价须为非负数字'}
+    if(min>0&&max>0&&min>max)return {ok:false,message:'接码价下限不能高于上限'}
+    if(!min&&!max)continue
+    if(min>99999||max>99999)return {ok:false,message:'接码价过大'}
+    value[String(code)]={min:Math.round(min*1e6)/1e6,max:Math.round(max*1e6)/1e6}
+  }
+  return {ok:true,value}
+}
 // The upstream index may grow on each sync. Only explicit project links enter the storefront.
 export function openProjects({db,one,all,run,registry}){
   const existing=one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projects'")
@@ -13,8 +43,9 @@ export function openProjects({db,one,all,run,registry}){
     try{const result=fn();db.exec('COMMIT');registry.invalidate();return result}
     catch(e){db.exec('ROLLBACK');throw e}
   }
+  if(existing&&!all('PRAGMA table_info(projects)').some(c=>c.name==='bands'))db.exec("ALTER TABLE projects ADD COLUMN bands TEXT DEFAULT '{}'")
   if(!existing)transaction(()=>{
-    db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY,code TEXT UNIQUE,name TEXT,category TEXT DEFAULT '',
+    db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY,code TEXT UNIQUE,name TEXT,category TEXT DEFAULT '',bands TEXT DEFAULT '{}',
       enabled INTEGER,regions TEXT DEFAULT '[]',icon BLOB,version INTEGER DEFAULT 1);
       CREATE TABLE project_links(pid INTEGER REFERENCES sources(id),local TEXT,
       project INTEGER REFERENCES projects(id),active INTEGER DEFAULT 1,PRIMARY KEY(pid,local));
@@ -37,10 +68,10 @@ export function openProjects({db,one,all,run,registry}){
   let cached,rev
   function index(){
     if(cached&&rev===registry.revision())return cached
-    const list=all('SELECT id,code,name,category,enabled,regions,version,icon IS NOT NULL hasIcon FROM projects ORDER BY id DESC')
+    const list=all('SELECT id,code,name,category,enabled,regions,bands,version,icon IS NOT NULL hasIcon FROM projects ORDER BY id DESC')
     const byId=new Map(),routes=new Map()
     for(const p of list){
-      p.regions=JSON.parse(p.regions);p.links=[];p.kind='services';p.alias=p.category
+      p.regions=JSON.parse(p.regions);p.bands=parseBands(p.bands);p.links=[];p.kind='services';p.alias=p.category
       byId.set(p.id,p)
     }
     for(const link of all(`SELECT b.pid,b.local,b.project,b.active,l.name,l.listed,s.enabled AS available
@@ -78,6 +109,8 @@ export function openProjects({db,one,all,run,registry}){
     check(name&&name.length<=100&&category.length<=32,'请检查项目名称和分类')
     check(!index().list.some(p=>p.id!==current?.id&&normalized(p.name)===normalized(name)),'前台项目名称已存在，请编辑已有项目')
     check(Array.isArray(b.regions)&&b.regions.length<=500,'请检查国家范围')
+    const bands=normalizeBands(b.bands)
+    check(bands.ok,bands.message)
     for(const code of b.regions)check(typeof code==='string'&&one("SELECT 1 FROM units WHERE kind='countries' AND code=?",code),'国家目录有变化，请重新选择')
     check(Array.isArray(b.links)&&b.links.length<=500,'请检查关联数量')
     const seen=new Set()
@@ -103,14 +136,15 @@ export function openProjects({db,one,all,run,registry}){
         icon.readUInt32BE(16)===64&&icon.readUInt32BE(20)===64&&icon.subarray(-8).toString('hex')==='49454e44ae426082','请重新选择有效图片')
     }
     const regions=JSON.stringify([...new Set(b.regions)])
+    const bandJson=JSON.stringify(bands.value)
     return transaction(()=>{
       let id=current?.id
       if(id){
-        run('UPDATE projects SET name=?,category=?,enabled=?,regions=?,version=version+1 WHERE id=?',name,category,enabled,regions,id)
+        run('UPDATE projects SET name=?,category=?,enabled=?,regions=?,bands=?,version=version+1 WHERE id=?',name,category,enabled,regions,bandJson,id)
         run('DELETE FROM project_links WHERE project=?',id)
       }else{
         const code=suggested&&!one('SELECT 1 FROM projects WHERE code=?',suggested)?suggested:'p'+randomBytes(8).toString('hex')
-        id=run('INSERT INTO projects(code,name,category,enabled,regions) VALUES(?,?,?,?,?)',code,name,category,enabled,regions).lastInsertRowid
+        id=run('INSERT INTO projects(code,name,category,enabled,regions,bands) VALUES(?,?,?,?,?,?)',code,name,category,enabled,regions,bandJson).lastInsertRowid
       }
       if(icon!==undefined)run('UPDATE projects SET icon=? WHERE id=?',icon,id)
       for(const x of b.links)run('INSERT INTO project_links VALUES(?,?,?,?)',x.pid,x.local,id,Number(x.active))

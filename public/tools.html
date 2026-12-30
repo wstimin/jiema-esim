@@ -67,7 +67,7 @@
 </div>
 
 <div id="paneEmail" hidden>
-<textarea id="accountsEmail" rows="4" spellcheck="false" placeholder="old@example.com----登录密码----2FA密钥(可空)----接码地址(可空)"></textarea>
+<textarea id="accountsEmail" rows="4" spellcheck="false" placeholder="old@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
 <div class="tools-grid">
 <label>新邮箱<input id="newEmail" type="email" maxlength="200" placeholder="new@example.com" autocomplete="off"></label>
 <label>新邮箱接码地址（可留空）<input id="newSms" maxlength="2000" placeholder="留空则到时手动输入验证码" autocomplete="off"></label>
@@ -76,7 +76,7 @@
 </div>
 
 <div id="paneLogin" hidden>
-<textarea id="accountsLogin" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----2FA密钥(可空)----接码地址(可空)"></textarea>
+<textarea id="accountsLogin" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
 <div class="row" id="statsLogin"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
@@ -90,6 +90,7 @@
 <section class="panel step-card" id="card3" data-state="locked">
 <div class="step-head"><span class="step-no">03</span><h2><i data-i="ListOrdered" data-size="20"></i>处理进度</h2><span id="jobStatus" class="tag pending" hidden>待处理</span><span class="state-chip" data-chip>未解锁</span></div>
 <div class="step-body">
+<div class="row" id="poolStats"><small>资源 — · 进行中 — · 空闲 — · 排队 —</small></div>
 <div class="stat-grid"><div class="stat"><small>总数</small><b id="cntTotal">0</b></div><div class="stat"><small>成功</small><b id="cntSuccess">0</b></div><div class="stat"><small>失败</small><b id="cntFail">0</b></div></div>
 <progress id="jobProgress" value="0" max="100"></progress>
 <div id="accountList"><div class="placeholder">提交账号后，这里显示每个账号的实时进度</div></div>
