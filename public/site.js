@@ -173,7 +173,6 @@ async function request(r,action){
     if(inspect&&!serviceOf(r)){r.service='';r.country=''}
     if(r.country&&!r.countries?.some(c=>c.code===r.country))r.country=''
     if(cancel)notify(r.state==='done'?'短信已经到达，已核销 1 次':r.state==='refunded'?'退号成功，已恢复次数':'已提交，请等待确认')
-    if(sw)notify('已申请取消并换号，10 秒内收到验证码仍会正常核销，旧号退款系统自动处理')
     if(action==='poll'&&before==='waiting'&&r.state==='done')notify('已收到验证码，本次已使用 1 次')
     if(r.canUse&&(!inspect&&before!==r.state||cancel)){
       r.service='';r.country='';r.filter=''
