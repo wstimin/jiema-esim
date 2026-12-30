@@ -70,7 +70,7 @@ function clocks(){
     const sw=$('[data-switch="'+i+'"]')
     if(sw){
       const left=r.switchAt?Math.ceil((r.switchAt+10000-now)/1000):0
-      sw.textContent=left>0?'正在申请… '+left+'s':'换号'
+      sw.textContent=left>0?'正在申请… '+left+'s':'取消并换号'
       sw.disabled=left>0||pending.has(r)
     }
   }
@@ -84,7 +84,7 @@ function renderMessages(){
     let info=r.error||({fresh:'请确认项目后领取号码。',review:'正在核对退款，冻结 1 次。请保留兑换码并联系商家。',expired:'号码有效期已结束。',buying:'正在分配号码…',refunded:'已确认退款，冻结次数已释放。',waiting:'正在核对最终状态，暂时冻结 1 次。',closed:'订单已取消。'})[r.state]||''
     if(!r.error&&!r.locked&&!r.canUse&&r.name)info=r.used>=r.total?'次数已用完。':r.until&&r.until<=r.serverTime?'卡片已过期。':'当前通道暂停服务。'
     const body=r.phone?`<p>${countryHtml(r.region)}</p>${line('phone','号码')}${r.sms?line('sms','短信'):'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
-      <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<button class="link" data-switch="'+i+'">换号</button><button class="link cancel" data-cancel="'+i+'">取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
+      <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<button class="link" data-switch="'+i+'">取消并换号</button><button class="link cancel" data-cancel="'+i+'">取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
     return `<article class="${r.sms?'success':''}">${head}${body}${items.length>1?'<button class="link" data-select="'+i+'">查看此卡</button>':''}</article>`
   }).join('')||empty
   clocks()
@@ -151,7 +151,7 @@ async function request(r,action){
   pending.add(r)
   const claim=action==='claim',cancel=action==='cancel',sw=action==='switch',inspect=['inspect','project'].includes(action)
   const before=r.state
-  if(claim||cancel||sw){r.pendingText=sw?'正在申请换号':cancel?'确认退号中':'正在取号';renderMessages();wallet()}
+  if(claim||cancel||sw){r.pendingText=sw?'正在申请取消并换号':cancel?'确认退号中':'正在取号';renderMessages();wallet()}
   try{
     const data=await api('redeem',{code:r.code,inspect,claim,cancel,switch:sw,service:r.service,country:r.country,revision:r.revision})
     if(!items.includes(r))return
@@ -160,7 +160,7 @@ async function request(r,action){
     if(inspect&&!serviceOf(r)){r.service='';r.country=''}
     if(r.country&&!r.countries?.some(c=>c.code===r.country))r.country=''
     if(cancel)notify(r.state==='done'?'短信已经到达，已核销 1 次':r.state==='refunded'?'退号成功，已恢复次数':'已提交，请等待确认')
-    if(sw)notify('已申请换号，10 秒内收到验证码仍会正常核销')
+    if(sw)notify('已申请取消并换号，10 秒内收到验证码仍会正常核销，旧号退款系统自动处理')
     if(action==='poll'&&before==='waiting'&&r.state==='done')notify('已收到验证码，本次已使用 1 次')
     if(r.canUse&&(!inspect&&before!==r.state||cancel)){
       r.service='';r.country='';r.filter=''
