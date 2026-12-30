@@ -6,10 +6,10 @@ import {openStore} from '../store.js'
 function setup(t){
   let now=Date.parse('2026-01-01T15:59:45Z')
   t.mock.method(Date,'now',()=>now)
-  const buys=[],cancels=[],refs=new Map()
+  const buys=[],cancels=[],refs=new Map(),ctl={hold:null}
   const store=openStore(':memory:',randomBytes(32),()=>({
     directory:async()=>({services:[{code:'chat',name:'聊天'}],countries:[{code:'12',name:'美国'}]}),
-    prices:async()=>[{service:'chat',country:'12',stock:50,cost:200000}],
+    prices:async()=>{if(ctl.hold)await ctl.hold();return [{service:'chat',country:'12',stock:50,cost:200000}]},
     buy:async b=>{const ref='R'+(buys.length+1);buys.push({ref,...b,at:now});refs.set(ref,{smsAt:null,at:now});return {ref,phone:'+1202555010'+buys.length,cost:200000,ttl:1200000,cancelDelay:60000}},
     poll:async ref=>{const r=refs.get(ref);return r&&r.smsAt!=null&&now>=r.smsAt?{state:'done',sms:'123456'}:{state:'waiting'}},
     // 模拟灰熊：到达 activationCancel（购买后 60 秒）之前取消会被拒
@@ -18,7 +18,7 @@ function setup(t){
   }))
   t.after(()=>store.close())
   store.admin('source',{name:'测试通道',kind:'grizzly',secret:'Test-secret-12345678'})
-  return {store,buys,cancels,refs,advance:ms=>now+=ms,now:()=>now}
+  return {store,buys,cancels,refs,advance:ms=>now+=ms,now:()=>now,hold:fn=>{ctl.hold=fn}}
 }
 async function prep(t,uses=3){
   const s=setup(t)
@@ -95,4 +95,49 @@ test('1 次卡也能换号，新号到码后立即核销',async t=>{
   assert.equal(done.state,'done')
   assert.equal(done.sms,'123456')
   assert.equal(done.used,1)
+})
+
+test('换号查库存期间卡片保持冻结，不会短暂变成已退款/可领取',async t=>{
+  const a=await prep(t)
+  const r=await a.store.redeem({code:a.code})
+  await a.store.redeem({code:a.code,switch:true,revision:r.revision})
+  // 超过 60 秒价格缓存后再换号，需要重新向上游查价
+  a.advance(61000)
+  let open
+  a.hold(()=>new Promise(res=>{open=res}))
+  const pending=a.store.tick()
+  await new Promise(res=>setImmediate(res))
+  const mid=await a.store.redeem({code:a.code})
+  assert.equal(mid.state,'waiting','查价期间仍是等待短信')
+  assert.equal(mid.locked,true)
+  assert.equal(mid.canUse,false,'换号中途不能出现可领取/已退款')
+  assert.ok(mid.switchAt>0)
+  open()
+  await pending
+  a.hold(null)
+  const after=await a.store.redeem({code:a.code})
+  assert.equal(after.state,'waiting')
+  assert.equal(after.phone,'+12025550102','已直接换成新号')
+  assert.equal(after.used,0)
+  assert.equal(after.switchAt,null)
+  assert.equal(a.buys.length,2)
+})
+
+test('换号领不到新号（查价失败）才退回空闲并释放次数',async t=>{
+  const a=await prep(t)
+  const r=await a.store.redeem({code:a.code})
+  await a.store.redeem({code:a.code,switch:true,revision:r.revision})
+  a.advance(61000)
+  a.hold(()=>Promise.reject(new Error('上游报价超时')))
+  await a.store.tick()
+  a.hold(null)
+  const after=await a.store.redeem({code:a.code})
+  assert.equal(after.state,'refunded','确实领不到新号才退回空闲')
+  assert.equal(after.used,0,'次数已退回')
+  assert.equal(after.canUse,true)
+  assert.equal(a.buys.length,1)
+  // 次数已退回，可以重新领取
+  const again=await a.store.redeem({code:a.code,claim:true,revision:after.revision,service:'chat',country:''})
+  assert.equal(again.state,'waiting')
+  assert.equal(a.buys.length,2)
 })

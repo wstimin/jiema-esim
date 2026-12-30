@@ -63,7 +63,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     try{return await listings.choices(r,r.plan,fx)}
     catch{throw new Problem('暂时无法获取可用库存，请稍后刷新')}
   }
-  async function claim(r,b){
+  async function claim(r,b,swap=null){
     const fx=r.plan?settings().fx:r.fx
     let choice={pid:r.pid,provider:r.provider,localService:r.service,localCountry:r.country,project:{name:r.name},region:{name:r.region}}
     let cap=r.cap,min=0
@@ -80,7 +80,13 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     // Recheck after awaiting quotes, then reserve one slot before any paid operation.
     const orderId=transaction(()=>{
       const current=find(r.hash)
-      if(current.revision!==r.revision||frozen(current.state))return null
+      if(swap){
+        // 换号：旧号退号与卡片转入「分配中」在同一事务完成，中途不暴露已退款/空闲状态
+        const old=last(r.id)
+        if(current.state!=='waiting'||current.revision!==r.revision||!old||old.state!=='waiting'||old.id!==swap.order.id)return null
+        if(swap.refunded)run("UPDATE orders SET state='refunded',finished=?,note='换号退号成功' WHERE id=?",now,old.id)
+        else run("UPDATE orders SET state='to_refund',finished=?,cancel_at=?,tries=0,last=0,note='换号待退号' WHERE id=?",now,r.cancelAt||now,old.id)
+      }else if(current.revision!==r.revision||frozen(current.state))return null
       check(!current.until||now<current.until,'卡片已过期')
       check(current.enabled&&current.used<current.total,'卡片或供应商不可用')
       check(one("SELECT 1 FROM sources WHERE id=? AND enabled=1 AND kind!='demo'",choice.pid),'供应商已停用，请重新选择')
@@ -108,9 +114,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     }
   }
   const polling=new Set()
-  // 换号：旧号立刻释放冻结（本地退次数），旧号进后台待退号队列到点自动退；随即用同一张卡领新号
+  // 换号：旧号退号与新号下单在同一个事务里衔接，全程卡片保持冻结（等待短信→分配中），
+  // 只有确实领不到新号时才退回空闲并释放次数；旧号进后台待退号队列到点自动退
   async function switchNumber(r){
-    const now=Date.now()
     const order=last(r.id)
     if(!order||order.state!=='waiting')return
     let refunded=false
@@ -118,28 +124,23 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       const c=await source(order.pid).cancel(r.ref)
       if(c&&c.state==='refunded')refunded=true
     }catch{}
-    const done=transaction(()=>{
-      const cur=find(r.hash)
-      if(cur.state!=='waiting'||cur.revision!==r.revision)return false
-      if(refunded){
-        run("UPDATE orders SET state='refunded',finished=?,note='换号退号成功' WHERE id=?",now,order.id)
-      }else{
-        run("UPDATE orders SET state='to_refund',finished=?,cancel_at=?,tries=0,last=0,note='换号待退号' WHERE id=?",now,r.cancelAt||now,order.id)
-      }
-      run("UPDATE cards SET state='refunded',phone=NULL,sms=NULL,ref=NULL,cost=NULL,expires=NULL,cancelAt=NULL,switchAt=NULL,note='换号' WHERE id=?",r.id)
-      return true
+    // 领不到新号时的兜底：释放旧号订单并让卡片回到空闲（次数已退回）
+    const release=note=>transaction(()=>{
+      const cur=one('SELECT state,revision FROM cards WHERE id=?',r.id)
+      const old=last(r.id)
+      if(!cur||cur.state!=='waiting'||cur.revision!==r.revision||!old||old.state!=='waiting'||old.id!==order.id)return
+      const now=Date.now()
+      if(refunded)run("UPDATE orders SET state='refunded',finished=?,note='换号退号成功' WHERE id=?",now,old.id)
+      else run("UPDATE orders SET state='to_refund',finished=?,cancel_at=?,tries=0,last=0,note='换号待退号' WHERE id=?",now,r.cancelAt||now,old.id)
+      run("UPDATE cards SET state='refunded',revision=revision+1,phone=NULL,sms=NULL,ref=NULL,cost=NULL,expires=NULL,cancelAt=NULL,switchAt=NULL,last=0,note=? WHERE id=?",String(note||'换号失败').slice(0,120),r.id)
     })
-    if(!done)return
     try{
-      const again=find(r.hash)
-      if(again.state==='void'||frozen(again.state))return
-      if(!again.enabled||again.used>=again.total)return
-      if(again.until&&again.until<=Date.now())return
-      const svc=order.svc||''
-      const ctry=again.plan?.manual?(order.ctry||''):''
-      await claim(again,{service:svc,country:ctry,revision:again.revision})
+      const ctry=r.plan?.manual?(order.ctry||''):''
+      await claim(r,{service:order.svc||'',country:ctry,revision:r.revision},{order,refunded})
+      const cur=one('SELECT state,revision FROM cards WHERE id=?',r.id)
+      if(cur&&cur.state==='waiting'&&cur.revision===r.revision)release('换号失败，请重新领取')
     }catch(e){
-      run('UPDATE cards SET note=? WHERE id=?',String(e&&e.message||'换号失败').slice(0,120),r.id)
+      release(e&&e.message||'换号失败')
     }
   }
   // 后台待退号队列：到上游允许取消的时间后自动退号，确认退款即结束；长期失败记成本

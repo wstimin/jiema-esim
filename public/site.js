@@ -145,7 +145,7 @@ function wallet(){
       <div class="selection">${esc(serviceOf(r)?.name||'待选项目')} · ${countryHtml(region)} · 成功后扣 1 次</div>`:
       `<p>固定项目 · ${countryHtml(r.region)}，成功后扣 1 次</p>`)+
       `<button id="take" class="primary wide" ${eligible(r)?'':'disabled'}>${icon('Smartphone')}${pending.has(r)?'正在处理…':'获取手机号码'}</button>`:
-      '<p>'+(r.locked?'冻结期间无法重复领取，请查看短信接收区。':r.used===r.total?'此卡已用完。':r.until&&r.until<=r.serverTime?'此卡已过期。':'通道已暂停。')+'</p>')+batchButton
+      '<p>'+(r.locked?(r.state==='buying'?'正在分配号码，请稍候…':'冻结期间无法重复领取，请查看短信接收区。'):r.used===r.total?'此卡已用完。':r.until&&r.until<=r.serverTime?'此卡已过期。':'通道已暂停。')+'</p>')+batchButton
   if(!r.canUse||!r.custom)return
   $('#serviceSearch').value=r.filter||''
   $('#serviceSearch').oninput=ev=>{r.filter=ev.target.value;chooseProjects(r,true)}
