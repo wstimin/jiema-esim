@@ -18,20 +18,28 @@ export function endpoint(input) {
     !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname)) throw new Problem('接口仅支持公网 HTTPS 域名，请去掉查询参数和端口')
   return u.href
 }
-function request(url) {
+const RETRY_CODES=new Set(['ECONNRESET','ECONNREFUSED','ETIMEDOUT','EPIPE','ECONNABORTED','EAI_AGAIN','ENETUNREACH','EHOSTUNREACH'])
+function networkError(e){
+  if(!e)return false
+  if(e.name==='TimeoutError'||e.name==='AbortError')return true
+  return RETRY_CODES.has(e.code)
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+function request(url,timeout=12000) {
   return new Promise((resolve,reject)=>{
-    const req=https.get(url,{agent:false,family:4,signal:AbortSignal.timeout(12000),
+    const req=https.get(url,{agent:false,family:4,signal:AbortSignal.timeout(timeout),
       lookup(host,opts,cb) {
         lookup(host,{family:4},(err,ip)=>{
-          if(err || blocked.check(ip)) return cb(new Error('address'))
+          if(err || blocked.check(ip)){const e=new Error('address');e.noRetry=true;return cb(e)}
           cb(null,ip,4)
         })
       }
     },res=>{
-      let body=''
+      let body='',aborted=false
       res.setEncoding('utf8')
-      res.on('data',s=>{body+=s;if(body.length>24*1024*1024)req.destroy(new Error('size'))})
+      res.on('data',s=>{body+=s;if(body.length>24*1024*1024){aborted=true;const e=new Error('size');e.noRetry=true;req.destroy(e)}})
       res.on('error',reject)
+      res.on('close',()=>{if(!res.complete&&!aborted){const e=new Error('响应中断');e.code='ECONNRESET';reject(e)}})
       res.on('end',()=>res.statusCode===200?resolve(body.trim()):reject(new Error('status')))
     })
     req.on('error',reject)
@@ -48,11 +56,18 @@ export function dollars(value) {
   return Math.round(Number(value)*1e6)
 }
 export function adapter(p,send=request) {
-  async function call(action,params={},url=p.url) {
+  async function call(action,params={},url=p.url,{retries=1,timeout=12000}={}) {
     const u=new URL(url)
     u.search=new URLSearchParams({api_key:p.secret,action,...params})
     let raw
-    try {raw=await send(u)} catch {throw new Problem('供应商连接异常，请检查地址或网络')}
+    for(let attempt=0;;attempt++){
+      try{raw=await send(u,timeout);break}
+      catch(e){
+        // 网络类异常（超时、断连）自动再问一次；响应类错误（address/size/status）不重试
+        if(attempt<retries&&networkError(e)){await sleep(400);continue}
+        throw new Problem('供应商连接异常，请检查地址或网络')
+      }
+    }
     if(Object.hasOwn(errors,raw)) throw new Declined(errors[raw])
     return raw
   }
@@ -109,7 +124,8 @@ export function adapter(p,send=request) {
       return {stock:Number(item.count),cost:dollars(item.cost)}
     },
     async buy({service,country,cap}){
-      const res=parse(await call('getNumberV2',{service,country,maxPrice:String(cap/1e6)}))
+      // 买号不重发（上游可能已开号扣费），只把等待时间放宽到 25 秒
+      const res=parse(await call('getNumberV2',{service,country,maxPrice:String(cap/1e6)},p.url,{retries:0,timeout:25000}))
       const cost=dollars(res?.activationCost)
       const ref=String(res.activationId)
       if(Number(res.currency)!==840 || cost>cap || !/^\d{1,24}$/.test(ref) || !/^\+?\d{5,16}$/.test(String(res.phoneNumber)))

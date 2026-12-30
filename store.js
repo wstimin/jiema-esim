@@ -1277,6 +1277,25 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       if(++tickCount%100===0){try{db.exec('PRAGMA wal_checkpoint(PASSIVE)')}catch{}}
     }finally{tickBusy=false}
   }
+  // 服务重启后收尾上次中断时停在“处理中”的账号：自动接码带等待中号码的直接失败并转退款，其余回到队列；账号工具直接失败
+  function recoverInterrupted(){
+    const now=Date.now()
+    const stuck=all("SELECT a.id,a.account,a.phone_attempts,j.cdk_hash FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE a.status='processing'")
+    for(const acc of stuck){
+      const waiting=one("SELECT 1 x FROM phone_orders WHERE account_id=? AND state='waiting' LIMIT 1",acc.id)
+      if(waiting){
+        const note='服务重启中断，号码转退款'
+        const card=acc.cdk_hash?one('SELECT id FROM cards WHERE hash=?',acc.cdk_hash):null
+        run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed',note,now,acc.id)
+        if(card)bookFailedCost(card.id,acc.id,'自动接码失败：'+note,now)
+        else run("UPDATE phone_orders SET state='to_refund',note=coalesce(note,?) WHERE account_id=? AND state='waiting'",note,acc.id)
+      }else{
+        run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','服务重启后重新排队',acc.id)
+      }
+    }
+    run("UPDATE tools_accounts SET status='failed',step='失败',result='服务重启中断，请重新提交',finished=? WHERE status='processing'",now)
+  }
+  recoverInterrupted()
   db.exec('CREATE TABLE IF NOT EXISTS admin_password(id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash BLOB NOT NULL)')
   const sessions={
     password:()=>one('SELECT salt,hash FROM admin_password WHERE id=1'),

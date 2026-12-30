@@ -122,7 +122,7 @@ function socks5Tunnel(proxy, host, port, timeout) {
   })
 }
 
-function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = null, timeout = 30000 } = {}) {
+function rawRequestOnce(url, { method = 'GET', headers = {}, body = null, proxy = null, timeout = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
     const isHttps = u.protocol === 'https:'
@@ -130,8 +130,18 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = nu
     const payload = body == null ? null : Buffer.from(body)
     const h = { ...headers, host: u.host }
     if (payload && !Object.keys(h).some(k => k.toLowerCase() === 'content-length')) h['content-length'] = String(payload.length)
-    let done = false
-    const fail = e => { if (!done) { done = true; reject(e) } }
+    let done = false, tunneled = false
+    // 只有代理隧道尚未建立时的失败才可重拨：此时请求还没发出，重发不会造成重复提交
+    const fail = e => {
+      if (done) return
+      done = true
+      if (proxy && !tunneled) {
+        const err = e instanceof Error ? e : new Error(String(e))
+        err.proxyConnect = true
+        return reject(err)
+      }
+      reject(e)
+    }
     const respond = res => {
       const chunks = []
       res.on('data', c => chunks.push(c))
@@ -148,6 +158,14 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = nu
         resolve({ status: res.statusCode, headers: res.headers, body: buf.toString('utf8') })
       })
       res.on('error', fail)
+      // 响应传到一半连接断开时立即报错，不必干等套接字超时
+      res.on('close', () => {
+        if (!res.complete) {
+          const err = new Error('响应中断')
+          err.code = 'ECONNRESET'
+          fail(err)
+        }
+      })
     }
     const send = socket => mod({
       hostname: u.hostname, port: Number(u.port || (isHttps ? 443 : 80)),
@@ -156,6 +174,7 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = nu
     }, respond)
     if (proxy && /^socks/i.test(String(proxy).trim())) {
       socks5Tunnel(proxy, u.hostname, Number(u.port || (isHttps ? 443 : 80)), timeout).then(socket => {
+        tunneled = true
         const req = send(socket)
         req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
         req.on('error', fail)
@@ -172,6 +191,7 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = nu
       tunnel.setTimeout(timeout, () => tunnel.destroy(new Error('proxy timeout')))
       tunnel.on('connect', (res, socket) => {
         if (res.statusCode !== 200) { socket.destroy(); fail(new Error('代理连接失败 ' + res.statusCode)); return }
+        tunneled = true
         const req = send(socket)
         req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
         req.on('error', fail)
@@ -186,6 +206,21 @@ function rawRequest(url, { method = 'GET', headers = {}, body = null, proxy = nu
       req.end(payload || undefined)
     }
   })
+}
+
+const PROXY_RETRY_DELAYS = [500, 1500]
+
+// 走代理的请求在代理连接阶段失败时自动重拨（最多 2 次）；直连请求保持单次
+async function rawRequest(url, opts = {}) {
+  const delays = opts.proxy ? PROXY_RETRY_DELAYS : []
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rawRequestOnce(url, opts)
+    } catch (e) {
+      if (!e || !e.proxyConnect || attempt >= delays.length) throw e
+      await new Promise(r => setTimeout(r, delays[attempt]))
+    }
+  }
 }
 
 function createSession(proxy) {
@@ -616,7 +651,7 @@ export async function gptLogin({ email, password, secret, proxy, getCode, onStep
 
 // 供账号工具（tools.js）复用的底层会话与认证步骤
 export {
-  createSession, req, follow, commonHeaders, authHeaders, navHeaders, sentinelHeaders,
+  createSession, req, rawRequest, follow, commonHeaders, authHeaders, navHeaders, sentinelHeaders,
   pageType, continueUrl, factorId, isPasswordStep, isEmailOtpStep, isMfaStep, isPhoneStep,
   submitEmail, passwordVerify, mfaIssue, mfaVerify, emailOtpValidate, tryParse
 }
