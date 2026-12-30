@@ -134,6 +134,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('orders','cancel_at INTEGER')
   add('orders','tries INTEGER DEFAULT 0')
   add('orders','last INTEGER DEFAULT 0')
+  add('orders','phone TEXT')
   add('cards','switchAt INTEGER')
   add('cards','code_enc TEXT')
   db.exec("UPDATE orders SET card_tail=(SELECT tail FROM cards WHERE cards.id=orders.cid) WHERE card_tail IS NULL AND cid IS NOT NULL")
@@ -525,9 +526,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
       case 'exportOrders':{
         const rows=orders.exportRows(b)
-        const header=['订单号','CDK 尾号','卡种','状态','项目','地区','供应商','上游单号','开始时间','结束时间','上游报价（美元）','汇率','核销收入（元）','采购成本（元）','备注']
+        const header=['订单号','CDK 尾号','卡种','状态','项目','地区','供应商','号码','上游单号','开始时间','结束时间','上游报价（美元）','汇率','核销收入（元）','采购成本（元）','备注']
         const lines=rows.map(r=>[
-          r.id,r.tail||'',r.name||'',r.state||'',r.project||'',r.region||'',r.provider||'',r.ref||'',
+          r.id,r.tail||'',r.name||'',r.state||'',r.project||'',r.region||'',r.provider||'',r.phone?(()=>{try{return decrypt(r.phone)}catch{return ''}})():'',r.ref||'',
           r.started?beijing(r.started):'',r.finished?beijing(r.finished):'',
           r.cost==null?'':(r.cost/1e6).toFixed(4),r.fx??'',r.revenue==null?'':(r.revenue/100).toFixed(2),
           r.spend==null?'':(r.spend/100).toFixed(2),r.note||''

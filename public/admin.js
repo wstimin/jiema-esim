@@ -516,7 +516,7 @@ function batchExtendSheet(){
 function orderDetail(id){
   const r=d.ledger.find(x=>x.id===+id)
   openSheet('订单 #'+id,details([['CDK 尾号',r.tail],['状态',labels[r.state]],['项目',r.project],['地区',r.region,countryHtml],['供应商',r.provider],
-    ['上游单号',r.ref],['开始时间',time(r.started)],['结束时间',time(r.finished)],['上游报价',r.cost==null?null:usd(r.cost)],['汇率',r.fx],
+    ['号码',r.phone],['上游单号',r.ref],['开始时间',time(r.started)],['结束时间',time(r.finished)],['上游报价',r.cost==null?null:usd(r.cost)],['汇率',r.fx],
     ['核销收入',r.revenue==null?null:money(r.revenue)],['采购成本',r.spend==null?null:money(r.spend)],['备注',r.note]])+
     btn('lookup',id,'查看关联卡片'))
 }

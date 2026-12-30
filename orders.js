@@ -96,7 +96,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     try{
       const a=await source(choice.pid).buy({service:choice.localService,country:choice.localCountry,cap,min})
       transaction(()=>{
-        run(`UPDATE orders SET state='waiting',ref=?,cost=? WHERE id=?`,a.ref,a.cost,orderId)
+        run(`UPDATE orders SET state='waiting',ref=?,cost=?,phone=? WHERE id=?`,a.ref,a.cost,encrypt(a.phone),orderId)
         const received=Date.now()
         run(`UPDATE cards SET state='waiting',firstAt=coalesce(firstAt,?),ref=?,phone=?,cost=?,expires=?,last=?,cancelAt=? WHERE id=?`,
           received,a.ref,encrypt(a.phone),a.cost,now+a.ttl,received,received+(a.cancelDelay??0),r.id)
@@ -273,6 +273,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       const params=[args[0],args[1],args[1],args[1],args[2],args[3]]
       out.orderCount=one('SELECT count(*) n'+where,...params).n
       out.ledger=all('SELECT o.*,coalesce(c.tail,o.card_tail) AS tail,g.name'+where+' ORDER BY o.id DESC LIMIT ? OFFSET ?',...params,size,offset)
+        .map(r=>({...r,phone:r.phone?(()=>{try{return decrypt(r.phone)}catch{return ''}})():''}))
     }
     return out
   }

@@ -83,7 +83,8 @@ function renderMessages(){
     const line=(k,title)=>`<div class="row value"><span>${title}</span><b>${esc(r[k])}</b><button class="link" data-copy="${i}" data-k="${k}" aria-label="复制${title}">${icon('Copy')}</button></div>`
     let info=r.error||({fresh:'请确认项目后领取号码。',review:'正在核对退款，冻结 1 次。请保留兑换码并联系商家。',expired:'号码有效期已结束。',buying:'正在分配号码…',refunded:'已确认退款，冻结次数已释放。',waiting:'正在核对最终状态，暂时冻结 1 次。',closed:'订单已取消。'})[r.state]||''
     if(!r.error&&!r.locked&&!r.canUse&&r.name)info=r.used>=r.total?'次数已用完。':r.until&&r.until<=r.serverTime?'卡片已过期。':'当前通道暂停服务。'
-    const body=r.phone?`<p>${countryHtml(r.region)}</p>${line('phone','号码')}${r.sms?line('sms','短信'):'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
+    const switching=r.state==='waiting'&&r.switchAt
+    const body=r.phone?`<p>${countryHtml(r.region)}</p>${switching?'<p class="await"><span></span>正在申请取消并换号…</p>':line('phone','号码')}${r.sms?line('sms','短信'):switching?'':'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
       <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<button class="link" data-switch="'+i+'">取消并换号</button><button class="link cancel" data-cancel="'+i+'">取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
     return `<article class="${r.sms?'success':''}">${head}${body}${items.length>1?'<button class="link" data-select="'+i+'">查看此卡</button>':''}</article>`
   }).join('')||empty

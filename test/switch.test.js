@@ -71,6 +71,11 @@ test('换号 10 秒无码：立刻退回次数并换新号，旧号进待退号�
   assert.deepEqual(a.cancels,['R1'])
   const ledger=db.admin('overview',{view:'orders'}).ledger
   assert.equal(ledger.find(o=>o.ref==='R1').state,'refunded')
+  // 旧号码只保留在后台订单记录里（前台只展示新号）
+  assert.equal(ledger.find(o=>o.ref==='R1').phone,'+12025550101')
+  assert.equal(ledger.find(o=>o.ref==='R2').phone,'+12025550102')
+  assert.equal(after.phone,'+12025550102')
+  assert.ok(!JSON.stringify(after.history).includes('12025550101'),'前台历史不出现旧号码')
 })
 
 test('1 次卡也能换号，新号到码后立即核销',async t=>{
