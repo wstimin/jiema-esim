@@ -1,5 +1,5 @@
 import {Problem,Declined} from './providers.js'
-import {chinaDay,limitUSD} from './market.js'
+import {chinaDay} from './market.js'
 
 const day=86400000
 const POLL_MS=3000
@@ -71,8 +71,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       const rows=await availability(r,fx)
       choice=rows.find(x=>x.service===b.service&&(!b.country||x.country===b.country))
       check(choice,'该项目或地区暂不可用，请重新选择')
-      cap=limitUSD(r.plan.amount,r.plan.currency,fx)
-      if(choice.cap)cap=Math.min(cap,choice.cap)
+      cap=choice.cap||cap
     }
     const now=Date.now()
     // Recheck after awaiting quotes, then reserve one slot before any paid operation.

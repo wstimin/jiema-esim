@@ -80,9 +80,10 @@ test('concurrent claims reserve a single use, client cannot bypass restrictions'
   await a.claim(1)
   await assert.rejects(a.cancel(1),/变化/)
 })
-test('CNY cap and manual country selection are enforced server side',async t=>{
+test('global manual price range and manual country selection are enforced server side',async t=>{
   assert.equal(limitUSD(1800000,'CNY',7.2),250000)
-  const a=await setup(t,{plan:{manual:true,currency:'CNY',cap:'1.80'}})
+  const a=await setup(t,{plan:{manual:true}})
+  a.s.admin('settings',{section:'price',price_manual_max:'0.25'})
   assert.deepEqual((await a.view()).countries.map(c=>c.code),['12','16'])
   await assert.rejects(a.claim(0,'36'))
   await a.claim(0,'16')

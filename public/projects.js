@@ -92,32 +92,13 @@ export function workbench({sources,units,library,pager,option,post,btn,mainButto
         </div>
       </section>
       <details id="scopePanel"><summary>国家与地区 <span id="scopeCount"></span></summary>
-        ${picker('countries','允许的国家或地区')}<div id="bands" hidden></div><p>留空允许全部已启用地区。实际可选范围还受卡片、库存和采购上限约束。选中国家后可单独设置该国的接码价下限到上限（美元，留空不限）。</p></details>
+        ${picker('countries','允许的国家或地区')}<p>留空允许全部已启用地区。实际可选范围还受库存和全局价格区间约束（站点设置 → 价格区间）。</p></details>
       <div class="row publishLine"><div><strong>前台上架</strong><p>关闭后暂停新领取，已取号订单不受影响。</p></div>
         <label class="projectSwitch"><input type="checkbox" name="enabled" role="switch" aria-label="前台上架" ${project&&!project.enabled?'':'checked'}><span></span></label></div>
       <div class="sheetActions"><small id="routeHint" role="status"></small><button class="primary" type="submit"></button></div>
     </form>`)
     const f=$('#project'),{name,category,enabled}=f.elements
     const regions=initPicker(f.querySelector('.pick'),project?.regions||[])
-    const bands=JSON.parse(JSON.stringify(project?.bands||{}))
-    const bandBox=$('#bands')
-    const countryName=code=>units.find(x=>x.kind==='countries'&&x.code===code)?.name||code
-    function renderBands(){
-      const list=[...regions]
-      bandBox.hidden=!list.length
-      bandBox.innerHTML=list.length?'<h3>按国家设置接码价区间（美元）</h3>'+list.map(code=>{
-        const b=bands[code]||{}
-        return '<div class="bandRow" data-code="'+e(code)+'"><span>'+e(countryName(code))+'</span><label>下限<input type="number" min="0" step="0.000001" data-band="min" value="'+(b.min??'')+'" placeholder="不限"></label><label>上限<input type="number" min="0" step="0.000001" data-band="max" value="'+(b.max??'')+'" placeholder="不限"></label></div>'
-      }).join(''):''
-    }
-    bandBox.oninput=ev=>{
-      const row=ev.target.closest('.bandRow')
-      if(!row||!ev.target.dataset.band)return
-      const code=row.dataset.code,b=bands[code]||(bands[code]={})
-      const v=ev.target.value.trim()
-      b[ev.target.dataset.band]=v===''?'':Number(v)
-    }
-    renderBands()
     const photo=$('#picture'),apply=f.querySelector('.primary'),finder=$('#finder')
     const input=$('#findService'),select=$('#providerFilter'),results=$('#results')
     let changed=!!extra,src=picture(project),upload,query='',page=1,request=0,data,timer,reading=false
@@ -153,7 +134,7 @@ export function workbench({sources,units,library,pager,option,post,btn,mainButto
     function showScope(){
       $('#scopeCount').textContent=regions.size?'已选 '+regions.size+' 个':'全部已启用'
     }
-    f.querySelector('.pick').addEventListener('selection',()=>{changedState();showScope();renderBands()})
+    f.querySelector('.pick').addEventListener('selection',()=>{changedState();showScope()})
     showScope()
     function update(){
       const count=new Set(links.filter(x=>x.active&&x.listed&&x.available).map(x=>x.pid)).size
@@ -228,7 +209,7 @@ export function workbench({sources,units,library,pager,option,post,btn,mainButto
         throw Error('请至少启用一条有效关联，或关闭上架保存草稿')
       }
       return {id:project?.id,version:project?.version,name:name.value,category:category.value,enabled:enabled.checked,
-        icon:upload,regions:[...regions],bands:Object.fromEntries([...regions].map(code=>{const b=bands[code]||{};const min=b.min===''||b.min==null?0:Number(b.min),max=b.max===''||b.max==null?0:Number(b.max);return [code,{min:Number.isFinite(min)?min:0,max:Number.isFinite(max)?max:0}]}).filter(([,b])=>b.min>0||b.max>0)),links:links.map(({pid,local,active})=>({pid,local,active}))}
+        icon:upload,regions:[...regions],links:links.map(({pid,local,active})=>({pid,local,active}))}
     }
   }
   async function publish(id){

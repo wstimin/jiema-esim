@@ -136,14 +136,20 @@ function settings(){
     ${field('auto_proxy','代理地址（支持 http:// 或 socks5://）','http://user:pass@ip:port 或 socks5://user:pass@ip:port',d.auto_proxy||'')}
     </div>
     <p>仅用于自助接码读取验证码时走代理，不影响供应商取号通道。支持 cliproxy 动态或静态 IP。</p>${submit('保存代理设置')}</form>`)
+    +panel('BadgeDollarSign','价格区间（全局）',`<form id="settings-price"><input type="hidden" name="section" value="price"><div class="fields">
+    <label>手动接码最低价（美元，留空不限）<input name="price_manual_min" type="number" min="0" step="0.000001" placeholder="留空不限" value="${e(d.price_manual_min||'')}"></label>
+    <label>手动接码最高价（美元，留空不限）<input name="price_manual_max" type="number" min="0" step="0.000001" placeholder="留空不限" value="${e(d.price_manual_max||'')}"></label>
+    <label>自动接码最低价（美元，留空不限）<input name="price_auto_min" type="number" min="0" step="0.000001" placeholder="留空不限" value="${e(d.price_auto_min||'')}"></label>
+    <label>自动接码最高价（美元，留空默认 0.5）<input name="price_auto_max" type="number" min="0" step="0.000001" placeholder="留空按 0.5 美元" value="${e(d.price_auto_max||'')}"></label>
+    </div>
+    <p>全局生效，对所有前台项目和国家统一按区间筛选上游报价：低于最低价或高于最高价的号码不采购。手动接码用于接码工作台，自动接码用于 GPT 手机号验证（最高价留空时按默认 0.5 美元兜底）。</p>${submit('保存价格区间')}</form>`)
     +panel('Smartphone','GPT 手机号验证',`<form id="settings-phone"><input type="hidden" name="section" value="phone"><div class="fields">
     <label class="tick"><input type="checkbox" name="phone_verify" ${d.phone_verify?'checked':''}>开启手机号验证自动接码</label>
     ${field('phone_service','服务代码','例如 dr（灰熊 OpenAI 项目代码）',d.phone_service||'')}
-    ${field('phone_cap','采购上限（美元）','例如 0.5',d.phone_cap||'')}
     ${field('phone_wait','单号等待秒数','60',d.phone_wait??60,'type="number" min="10" max="600"')}
     ${field('phone_max','最多购买号码数','5',d.phone_max||5,'type="number" min="1" max="200"')}
     </div>
-    <p>仅用于 GPT 自动接码的手机号验证；同一国家内接不到码会按价格从低到高升档（不超过采购上限），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
+    <p>仅用于 GPT 自动接码的手机号验证；采购价按「价格区间（全局）→ 自动接码」筛选。同一国家内接不到码会按价格从低到高升档（不超过自动接码最高价），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
     +panel('Zap','资源与并发',`<form id="settings-concurrency"><input type="hidden" name="section" value="concurrency"><div class="fields">
     ${field('auto_concurrency','自动接码并发数（资源数）','默认 3',d.auto_concurrency??3,'type="number" min="1" max="20"')}
     ${field('tools_concurrency','账号工具并发数（资源数）','默认 3',d.tools_concurrency??3,'type="number" min="1" max="20"')}
@@ -156,7 +162,7 @@ const unitKind=()=>['projects','library'].includes(page)?'services':'countries'
 const getUnit=id=>units.find(x=>x.id===+id&&x.kind===unitKind())
 function sources(){
   const active=d.sources.filter(x=>x.enabled).length
-  return `<div class="route row"><i>${icon('Radio',21)}</i><div><strong>新订单分配</strong><p>${active} 个通道已启用 · 库存与采购上限始终生效</p></div>
+  return `<div class="route row"><i>${icon('Radio',21)}</i><div><strong>新订单分配</strong><p>${active} 个通道已启用 · 库存与全局价格区间始终生效</p></div>
   <div class="choice">${[['cost','最低价优先'],['priority','按优先级']].map(([k,v])=>`<button data-action="strategy" data-id="${k}" aria-pressed="${d.strategy===k}">${v}</button>`).join('')}</div></div>`+
   batchBar(selectedSources.size,
     '<button type="button" class="outline" data-action="batchSourcesUp">批量启用</button>'+
@@ -179,14 +185,21 @@ function directoryPage(){
       },'请先在供应商管理中添加通道并同步目录'))
 }
 const scopeLabel=g=>!g.plan?'旧版单次':g.plan.services.length?'指定项目':'通用'
-const ceiling=g=>(g.plan?.currency==='CNY'?'¥':'$')+(g.plan?.amount||g.cap)/1e6
+// 采购价区间取「站点设置 → 价格区间（全局）」，自动最高价留空按 0.5 美元兜底
+const priceRangeText=mode=>{
+  const auto=mode==='auto'
+  const lo=auto?d.price_auto_min:d.price_manual_min
+  const hi=auto?(d.price_auto_max||'0.5'):d.price_manual_max
+  return (lo?'$'+lo:'$0')+' ~ '+(hi?'$'+hi:'不限')
+}
+const ceiling=g=>priceRangeText(g.mode==='auto'?'auto':'manual')
 function goods(){
   return batchBar(selectedGoods.size,
     '<button type="button" class="outline" data-action="batchGoodsUp">批量上架</button>'+
     '<button type="button" class="outline danger" data-action="batchGoodsDown">批量下架</button>'+
     '<button type="button" class="outline danger" data-action="batchDeleteGoods">批量删除卡种</button>')+
     block(toolbar('搜索卡种名称',mainButton('newPlan','新增卡种'))+
-    directoryList(d.goods,r=>r.name,'|卡种|次数|售价|单次上限|上架状态|操作',g=>[
+    directoryList(d.goods,r=>r.name,'|卡种|次数|售价|价格区间（全局）|上架状态|操作',g=>[
     '<input type="checkbox" data-pick="'+g.id+'" aria-label="选择卡种 '+e(g.name)+'">',
     '<strong>'+e(g.name)+'</strong><small>'+scopeLabel(g)+'</small>',g.plan?.uses||1,money(g.price),ceiling(g),
     g.enabled?tag('done','已上架'):tag('closed','已下架'),btn('product',g.id,'详情')+(g.enabled?btn('issue',g.id,'发卡'):'')],'生成 CDK 时可直接创建卡种，之后可在这里重复发卡'))
@@ -424,8 +437,6 @@ function planForm(create){
       <label class="full">卡种名称<input name="name" required maxlength="40" placeholder="例如 通用 10 次卡"></label>
       ${field('uses','每卡次数','',10,'type="number" min="1" max="10000"')}
       ${field('price','整卡售价（元）','例如 30','','type="number" min=".01" step=".01"')}
-      ${select('currency','采购上限币种',option('USD','USD · 美元')+option('CNY','CNY · 人民币'))}
-      ${field('cap','单次采购上限','例如 0.25','','type="number" min=".000001" step=".000001"')}
       ${select('scope','适用范围',option('all','通用卡 · 全部上架项目')+option('some','专用卡 · 指定项目'))}
       ${select('mode','CDK 模式',option('manual','手动模式 · 用户自己取号查短信')+option('auto','自动模式 · 自动接码自动读码'))}
       ${create?field('count','生成张数','',1,'type="number" min="1" max="100"'):''}
@@ -438,17 +449,19 @@ function planForm(create){
       ${picker('countries','国家或地区')}<p>未指定国家时允许全部已启用地区。</p>
     </details>
     <div class="note" id="margin"></div>
-    <p>${create?'本次配置会保存为卡种，后续可直接追加发卡。':''}只从有库存且未超限的通道取号。</p>
+    <p>${create?'本次配置会保存为卡种，后续可直接追加发卡。':''}采购价按「站点设置 → 价格区间（全局）」筛选（手动模式用手动区间，自动模式用自动区间），只从有库存且未超限的通道取号。</p>
         ${submit(create?'生成 CDK':'保存并上架')}</form>`)
-  const f=$('#sheet form'),{scope,days,validity,manual,uses,price,cap,currency,mode}=f.elements
+  const f=$('#sheet form'),{scope,days,validity,manual,uses,price,mode}=f.elements
   const [projects,regions]=Array.from(f.querySelectorAll('.pick'),node=>initPicker(node))
   f.selection=()=>({manual:manual.checked,mode:mode.value,services:[...projects],countries:[...regions],allServices:scope.value==='all',allCountries:!regions.size})
   f.oninput=()=>{
     $('#specific').hidden=scope.value==='all'
     days.disabled=validity.value==='forever'
     days.parentElement.hidden=days.disabled
-    const revenue=price.value/uses.value,cost=cap.value*(currency.value==='CNY'?1:d.fx)
-    $('#margin').textContent=revenue&&cost?'单次收入 '+money(revenue*100)+' · 成本上限 '+money(cost*100)+' · 预计最低毛利 '+money((revenue-cost)*100):'当前汇率 1 美元 ≈ '+d.fx+' 元'
+    const revenue=Number(price.value)/Number(uses.value)||0
+    const max=Number(mode.value==='auto'?(d.price_auto_max||0.5):d.price_manual_max)||0
+    const cost=max*d.fx
+    $('#margin').textContent=revenue&&cost?'单次收入 '+money(revenue*100)+' · 采购上限（全局）'+money(cost*100)+' · 预计最低毛利 '+money((revenue-cost)*100):'当前汇率 1 美元 ≈ '+d.fx+' 元'
   }
   f.oninput()
 }
@@ -470,7 +483,7 @@ function issue(id){
 function product(id){
   const g=d.goods.find(x=>x.id===+id),p=g.plan
   const names=k=>p[k].map(code=>units.find(u=>u.kind===k&&(g.pid?u.links.some(x=>x.pid===g.pid&&x.local===code):u.code===code))?.name||code).join('、')||'全部'
-  openSheet(g.name,details([['类型',scopeLabel(g)],['每卡次数',p?.uses||1],['每张售价',money(g.price)],['单次上限',ceiling(g)],
+  openSheet(g.name,details([['类型',scopeLabel(g)],['每卡次数',p?.uses||1],['每张售价',money(g.price)],['价格区间（全局）',ceiling(g)],
     ['有效期',validity(p)],['项目',p?names('services'):g.service],['国家',p?names('countries'):g.region,v=>v.split('、').map(countryHtml).join('、')],['手选国家',p?.manual?'允许':'关闭']])+
     '<p>下架后不可继续发卡，已发的卡仍可使用；已下架且名下没有 CDK 的卡种可以删除。</p><div class="tools">'+btn('goods',id,g.enabled?'下架':'上架')+
     (p?btn('manual',id,p.manual?'关闭手选':'开启手选'):btn('sync',id,'同步库存'))+(g.enabled?btn('issue',id,'继续发卡'):'')+

@@ -3,7 +3,7 @@ import {gptLogin,PhoneRejectedError} from './gpt.js'
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
 import {crc32} from 'node:zlib'
 import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
-import {market,planDetails,limitUSD,chinaDay} from './market.js'
+import {market,planDetails,priceRange,chinaDay} from './market.js'
 import {openProjects} from './projects.js'
 import {openDirectory} from './directory.js'
 import {openOrders} from './orders.js'
@@ -51,7 +51,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,auto_concurrency,tools_concurrency,buy_url,tools_enabled,tools_cdk,tools_price,api_doc FROM settings')
+  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,auto_concurrency,tools_concurrency,buy_url,tools_enabled,tools_cdk,tools_price,api_doc,price_manual_min,price_manual_max,price_auto_min,price_auto_max FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -94,6 +94,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('settings','tools_price INTEGER DEFAULT 0')
   add('settings','api_doc INTEGER DEFAULT 1')
   add('settings','notice TEXT')
+  add('settings','price_manual_min TEXT')
+  add('settings','price_manual_max TEXT')
+  add('settings','price_auto_min TEXT')
+  add('settings','price_auto_max TEXT')
   db.exec("CREATE TABLE IF NOT EXISTS tools_cards(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,tail TEXT,name TEXT,total INTEGER DEFAULT 1,used INTEGER DEFAULT 0,price INTEGER DEFAULT 0,state TEXT DEFAULT 'active',note TEXT,created INTEGER,last INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS tools_jobs(id INTEGER PRIMARY KEY,hash TEXT,token TEXT,cdk_hash TEXT,cdk_tail TEXT,kind TEXT,status TEXT DEFAULT 'pending',total INTEGER DEFAULT 0,success INTEGER DEFAULT 0,fail INTEGER DEFAULT 0,created INTEGER,finished INTEGER);CREATE TABLE IF NOT EXISTS tools_accounts(id INTEGER PRIMARY KEY,job_id INTEGER,kind TEXT,email TEXT,password TEXT,secret TEXT,sms_url TEXT,new_email TEXT,new_sms_url TEXT,status TEXT DEFAULT 'pending',step TEXT,result TEXT,created INTEGER,finished INTEGER)")
   db.exec("UPDATE auto_jobs SET token=hash WHERE token IS NULL")
   db.exec("CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,prefix TEXT,kind TEXT DEFAULT 'client',card_hash TEXT,gid INTEGER,status INTEGER DEFAULT 1,expires_at INTEGER,ip_whitelist TEXT,created INTEGER,last_used INTEGER,calls INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS reseller_cards(id INTEGER PRIMARY KEY,key_id INTEGER,order_no TEXT,card_id INTEGER,tail TEXT,created INTEGER);CREATE UNIQUE INDEX IF NOT EXISTS reseller_order ON reseller_cards(key_id,order_no)")
@@ -259,7 +263,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
       case 'settings':{
         const section=String(b.section||'all')
-        check(['all','basic','proxy','phone','concurrency','apiDoc'].includes(section),'设置分类无效')
+        check(['all','basic','proxy','phone','concurrency','apiDoc','price'].includes(section),'设置分类无效')
         if(section==='apiDoc'){
           run('UPDATE settings SET api_doc=? WHERE id=1',b.api_doc?1:0)
         }
@@ -292,10 +296,23 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         if(section==='all'||section==='phone'){
           const phoneVerify=b.phone_verify?1:0
           const phoneService=typeof b.phone_service==='string'?b.phone_service.trim().slice(0,24):''
-          const phoneCap=typeof b.phone_cap==='string'||typeof b.phone_cap==='number'?String(b.phone_cap||'').trim().slice(0,20):''
           const phoneWait=Math.max(10,Math.min(600,Math.round(Number(b.phone_wait)||60)))
           const phoneMax=Math.max(1,Math.min(200,Math.round(Number(b.phone_max)||5)))
-          run('UPDATE settings SET phone_verify=?,phone_service=?,phone_cap=?,phone_wait=?,phone_max=?',phoneVerify,phoneService,phoneCap,phoneWait,phoneMax)
+          run('UPDATE settings SET phone_verify=?,phone_service=?,phone_wait=?,phone_max=?',phoneVerify,phoneService,phoneWait,phoneMax)
+        }
+        if(section==='price'||(section==='all'&&['price_manual_min','price_manual_max','price_auto_min','price_auto_max'].some(k=>b[k]!==undefined))){
+          const usd=(v,label)=>{
+            if(v==null)return ''
+            const s=String(v).trim()
+            if(!s)return ''
+            try{dollars(s)}catch{throw new Problem(label+'格式有误，示例 0.25')}
+            return s
+          }
+          const mMin=usd(b.price_manual_min,'手动接码最低价'),mMax=usd(b.price_manual_max,'手动接码最高价')
+          const aMin=usd(b.price_auto_min,'自动接码最低价'),aMax=usd(b.price_auto_max,'自动接码最高价')
+          if(mMin&&mMax&&dollars(mMin)>dollars(mMax))throw new Problem('手动接码价格下限不能高于上限')
+          if(aMin&&aMax&&dollars(aMin)>dollars(aMax))throw new Problem('自动接码价格下限不能高于上限')
+          run('UPDATE settings SET price_manual_min=?,price_manual_max=?,price_auto_min=?,price_auto_max=?',mMin,mMax,aMin,aMax)
         }
           if(section==='all'||section==='concurrency'){
             run('UPDATE settings SET auto_concurrency=?,tools_concurrency=?',clampConc(b.auto_concurrency,3),clampConc(b.tools_concurrency,3))
@@ -352,14 +369,18 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
       case 'plan':{
         const pid=b.pid==null?null:Number(b.pid),fx=settings().fx,plan=planDetails(b,fx)
+        const mode=b.mode==='auto'?'auto':'manual'
         if(pid!==null)check(one("SELECT id FROM sources WHERE id=? AND enabled=1 AND kind!='demo'",pid),'请选择已启用的供应商')
         else for(const kind of ['services','countries']){
           const allowed=new Set(catalogUnits().filter(u=>u.kind===kind&&u.enabled).map(u=>u.code))
           check(plan[kind].every(code=>allowed.has(code)),'项目或国家已变更，请重新选择')
         }
-        const cap=limitUSD(plan.amount,plan.currency,fx),price=Math.round(decimal(b.price,999999)*100)
-        check(price>cap*fx/10000*plan.uses,'整卡售价须高于采购上限乘以次数的折算成本')
-        return {id:run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan,mode) VALUES(?,?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan),b.mode==='auto'?'auto':'manual').lastInsertRowid}
+        // 采购上限取全局价格区间上限：手动留空=不限（不做售价校验），自动留空按 0.5 美元兜底
+        const range=priceRange(one,mode)
+        const cap=mode==='auto'?(range.max||500000):range.max
+        const price=Math.round(decimal(b.price,999999)*100)
+        if(cap)check(price>cap*fx/10000*plan.uses,'整卡售价须高于采购上限乘以次数的折算成本')
+        return {id:run('INSERT INTO goods(pid,name,region,service,country,cap,price,fx,plan,mode) VALUES(?,?,?,?,?,?,?,?,?,?)',pid,field(b.name),plan.uses+' 次','','',cap,price,fx,JSON.stringify(plan),mode).lastInsertRowid}
       }
       case 'createCards':{
         db.exec('BEGIN IMMEDIATE')
@@ -690,10 +711,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   // ---------- GPT 手机号验证 ----------
   const phoneCfg=()=>{
-    const r=one('SELECT phone_verify,phone_service,phone_cap,phone_wait,phone_max FROM settings WHERE id=1')||{}
-    let cap=500000
-    try{cap=dollars(String(r.phone_cap==null?'0.5':r.phone_cap).trim()||'0.5')}catch{cap=500000}
-    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(200,Number(r.phone_max)||5))}
+    const r=one('SELECT phone_verify,phone_service,phone_wait,phone_max FROM settings WHERE id=1')||{}
+    const range=priceRange(one,'auto')
+    const cap=range.max||500000
+    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,min:range.min,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(200,Number(r.phone_max)||5))}
   }
   async function phoneBuy(jobId,accountId,cfg,attempt){
     check(cfg.service,'未配置手机验证服务代码')
@@ -709,23 +730,13 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         if(!r||r.service!==cfg.service)continue
         if(!(r.stock>0))continue
         if(!(r.cost>0&&r.cost<=cfg.cap))continue
-        let unit=null
+        // 全局自动接码价格区间：低于下限的档位不买
+        if(cfg.min&&r.cost<cfg.min)continue
         if(allowed){
-          unit=registry.lookup(s.id,'countries',String(r.country))
+          const unit=registry.lookup(s.id,'countries',String(r.country))
           if(!unit||!allowed.has(unit.code))continue
         }
-        // 项目里按国家设的价格区间：低于下限或高于上限的档位不买
-        let bandCap=cfg.cap
-        if(proj&&unit){
-          const band=proj.bands&&proj.bands[unit.code]
-          if(band){
-            const lo=Math.round(Number(band.min||0)*1e6),hi=Math.round(Number(band.max||0)*1e6)
-            if(lo&&r.cost<lo)continue
-            if(hi&&r.cost>hi)continue
-            if(hi)bandCap=Math.min(bandCap,hi)
-          }
-        }
-        cands.push({pid:s.id,localService:r.service,localCountry:String(r.country),cost:r.cost,stock:r.stock,cap:bandCap})
+        cands.push({pid:s.id,localService:r.service,localCountry:String(r.country),cost:r.cost,stock:r.stock,cap:cfg.cap})
       }
     }
     check(cands.length,'手机号库存不足或超过采购上限')

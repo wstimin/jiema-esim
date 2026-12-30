@@ -78,7 +78,9 @@ test('dedicated card never escapes its project, country or cap even with priorit
   const {admin,log,add,redeem}=fixture(t)
   await add(1);await add(2)
   publish(admin)
-  const [code]=admin('createCards',{...card,cap:0.25,services:['mail'],countries:['12'],allServices:false,allCountries:false}).codes
+  // 全局手动价格上限 0.25 美元：通道 1 的 0.29 超上限被排除，只剩通道 2 的 0.20
+  admin('settings',{section:'price',price_manual_max:'0.25'})
+  const [code]=admin('createCards',{...card,services:['mail'],countries:['12'],allServices:false,allCountries:false}).codes
   admin('strategy',{strategy:'priority'})
   const claim=(service,country)=>redeem({code,claim:true,revision:0,service,country})
   await assert.rejects(claim('z','12'))

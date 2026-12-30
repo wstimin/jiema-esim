@@ -1,16 +1,22 @@
 import {Problem,dollars} from './providers.js'
 
 export const chinaDay=t=>new Date(t+8*3600000).toISOString().slice(0,10)
+// 未设置价格上限时的兜底上限（99999 美元）
+export const NO_CAP=99999*1000000
 export function limitUSD(amount,currency,fx){
   return currency==='CNY'?Math.floor(amount*10000/Math.round(fx*10000)):amount
 }
+// 全局价格区间（美元字符串，空=不限）：返回微美元，0 表示不限
+export function priceRange(one,kind){
+  const r=one('SELECT price_manual_min,price_manual_max,price_auto_min,price_auto_max FROM settings WHERE id=1')||{}
+  const parse=v=>{if(v==null)return 0;const s=String(v).trim();if(!s)return 0;try{return dollars(s)}catch{return 0}}
+  return {min:parse(r['price_'+kind+'_min']),max:parse(r['price_'+kind+'_max'])}
+}
 export function planDetails(b,fx){
   const uses=Number(b.uses),days=b.validity==='forever'?0:Number(b.days)
-  const amount=dollars(b.cap),currency=b.currency
   if(!Number.isInteger(uses)||uses<1||uses>10000)throw new Problem('次数请填写 1 到 10000 的整数')
   if(!['forever','issue','first'].includes(b.validity)||!Number.isInteger(days)||days<0||days>3650||(!days&&b.validity!=='forever'))
     throw new Problem('请选择有效期并填写 1 到 3650 天')
-  if(!['CNY','USD'].includes(currency)||limitUSD(amount,currency,fx)<1)throw new Problem('请设置有效采购上限')
   function scope(list,re){
     if(!Array.isArray(list)||list.length>500||list.some(x=>typeof x!=='string'||!re.test(x)))throw new Problem('项目或地区范围无效')
     return [...new Set(list)]
@@ -18,7 +24,7 @@ export function planDetails(b,fx){
   const services=scope(b.services??[],/^[\w-]{1,24}$/),countries=scope(b.countries??[],/^\d{1,6}$/)
   if(!services.length&&!b.allServices)throw new Problem('请选择至少一个项目或勾选全部项目')
   if(!countries.length&&!b.allCountries)throw new Problem('请选择至少一个国家或勾选全部国家')
-  return {uses,days,validity:b.validity,manual:b.manual===true,amount,currency,
+  return {uses,days,validity:b.validity,manual:b.manual===true,
     services:b.allServices?[]:services,countries:b.allCountries?[]:countries}
 }
 
@@ -75,8 +81,9 @@ export function market({source,all,run,one,registry,projects}){
     if(!codes.length)return null
     return new Set(codes.map(code=>origin?registry.lookup(origin,kind,code)?.code:code).filter(Boolean))
   }
-  async function choices(r,plan,fx,force=false){
-    const cap=limitUSD(plan.amount,plan.currency,fx)
+  async function choices(r,plan,fx,force=false,filter=true){
+    const range=filter?priceRange(one,'manual'):{min:0,max:0}
+    const cap=range.max||NO_CAP
     const relevant=new Set(projects.index().list.filter(x=>x.enabled).flatMap(x=>x.links.filter(l=>l.active).map(l=>l.pid)))
     const providers=all("SELECT id FROM sources WHERE enabled=1 AND kind!='demo'").filter(p=>relevant.has(p.id))
     const synced=await Promise.allSettled(providers.map(p=>directory(p.id)))
@@ -103,17 +110,10 @@ export function market({source,all,run,one,registry,projects}){
         const project=sm.get(item.service),region=cm.get(item.country)
         if(!project||!region||item.stock<=0||item.cost>cap)continue
         if(project.regions.length&&!project.regions.includes(region.code))continue
-        // 项目里按国家设的接码价区间：低于下限或高于上限的档位不选
-        let capFor=cap
-        const band=project.bands&&project.bands[region.code]
-        if(band){
-          const lo=Math.round((band.min||0)*1e6),hi=Math.round((band.max||0)*1e6)
-          if(lo&&item.cost<lo)continue
-          if(hi&&item.cost>hi)continue
-          if(hi)capFor=Math.min(capFor,hi)
-        }
+        // 全局手动接码价格区间：低于下限或高于上限的档位不选
+        if(range.min&&item.cost<range.min)continue
         result.push({pid:p.id,priority:p.priority,provider:p.name,localService:item.service,localCountry:item.country,
-          service:project.code,country:region.code,stock:item.stock,cost:item.cost,cap:capFor,project,region,revision})
+          service:project.code,country:region.code,stock:item.stock,cost:item.cost,cap,project,region,revision})
       }
       return result
     }))
@@ -144,7 +144,8 @@ export function market({source,all,run,one,registry,projects}){
     return {services:group('project'),countries:manual&&only?group('region'):[]}
   }
   async function quotes(service,force){
-    const data=await choices({}, {amount:Number.MAX_SAFE_INTEGER,currency:'USD',services:[service],countries:[]},1,force)
+    // 后台「报价与库存」展示全部上游档位，不受全局价格区间过滤
+    const data=await choices({}, {services:[service],countries:[]},1,force,false)
     return data.map(x=>({provider:x.provider,country:x.region.name,cost:x.cost,stock:x.stock}))
   }
   let next=0

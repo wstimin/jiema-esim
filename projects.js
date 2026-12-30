@@ -5,7 +5,7 @@ const key=(pid,local)=>pid+':'+local
 const check=(ok,message)=>{if(!ok)throw new Problem(message)}
 const normalized=s=>s.trim().normalize('NFKC').toLowerCase()
 
-// 国家接码价区间：{"US":{min:0.1,max:0.25}}，min 0 表示不限下限，max 0 表示不限上限
+// 旧版国家接码价区间：{"US":{min:0.1,max:0.25}}，仅保留读取（旧数据忽略），新逻辑用站点设置里的全局价格区间
 function parseBands(raw){
   let data={}
   try{data=JSON.parse(raw||'{}')}catch{return {}}
@@ -19,21 +19,6 @@ function parseBands(raw){
     out[code]={min,max}
   }
   return out
-}
-function normalizeBands(input){
-  if(input==null)return {ok:true,value:{}}
-  if(typeof input!=='object'||Array.isArray(input))return {ok:false,message:'请检查接码价区间'}
-  const value={}
-  for(const [code,v] of Object.entries(input)){
-    if(!v||typeof v!=='object')return {ok:false,message:'请检查接码价区间'}
-    const min=Number(v.min||0),max=Number(v.max||0)
-    if(!Number.isFinite(min)||!Number.isFinite(max)||min<0||max<0)return {ok:false,message:'接码价须为非负数字'}
-    if(min>0&&max>0&&min>max)return {ok:false,message:'接码价下限不能高于上限'}
-    if(!min&&!max)continue
-    if(min>99999||max>99999)return {ok:false,message:'接码价过大'}
-    value[String(code)]={min:Math.round(min*1e6)/1e6,max:Math.round(max*1e6)/1e6}
-  }
-  return {ok:true,value}
 }
 // The upstream index may grow on each sync. Only explicit project links enter the storefront.
 export function openProjects({db,one,all,run,registry}){
@@ -109,8 +94,7 @@ export function openProjects({db,one,all,run,registry}){
     check(name&&name.length<=100&&category.length<=32,'请检查项目名称和分类')
     check(!index().list.some(p=>p.id!==current?.id&&normalized(p.name)===normalized(name)),'前台项目名称已存在，请编辑已有项目')
     check(Array.isArray(b.regions)&&b.regions.length<=500,'请检查国家范围')
-    const bands=normalizeBands(b.bands)
-    check(bands.ok,bands.message)
+    // 按国家价格区间已改为「站点设置 → 价格区间（全局）」，旧的 bands 数据保留但不再校验和写入
     for(const code of b.regions)check(typeof code==='string'&&one("SELECT 1 FROM units WHERE kind='countries' AND code=?",code),'国家目录有变化，请重新选择')
     check(Array.isArray(b.links)&&b.links.length<=500,'请检查关联数量')
     const seen=new Set()
@@ -136,15 +120,14 @@ export function openProjects({db,one,all,run,registry}){
         icon.readUInt32BE(16)===64&&icon.readUInt32BE(20)===64&&icon.subarray(-8).toString('hex')==='49454e44ae426082','请重新选择有效图片')
     }
     const regions=JSON.stringify([...new Set(b.regions)])
-    const bandJson=JSON.stringify(bands.value)
     return transaction(()=>{
       let id=current?.id
       if(id){
-        run('UPDATE projects SET name=?,category=?,enabled=?,regions=?,bands=?,version=version+1 WHERE id=?',name,category,enabled,regions,bandJson,id)
+        run('UPDATE projects SET name=?,category=?,enabled=?,regions=?,version=version+1 WHERE id=?',name,category,enabled,regions,id)
         run('DELETE FROM project_links WHERE project=?',id)
       }else{
         const code=suggested&&!one('SELECT 1 FROM projects WHERE code=?',suggested)?suggested:'p'+randomBytes(8).toString('hex')
-        id=run('INSERT INTO projects(code,name,category,enabled,regions,bands) VALUES(?,?,?,?,?,?)',code,name,category,enabled,regions,bandJson).lastInsertRowid
+        id=run('INSERT INTO projects(code,name,category,enabled,regions) VALUES(?,?,?,?,?)',code,name,category,enabled,regions).lastInsertRowid
       }
       if(icon!==undefined)run('UPDATE projects SET icon=? WHERE id=?',icon,id)
       for(const x of b.links)run('INSERT INTO project_links VALUES(?,?,?,?)',x.pid,x.local,id,Number(x.active))

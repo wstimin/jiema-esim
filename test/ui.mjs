@@ -183,7 +183,6 @@ try{
   await page.click('[data-action=create]')
   await page.fill('#createCards [name=name]','通用体验卡')
   await page.fill('#createCards [name=price]','30')
-  await page.fill('#createCards [name=cap]','0.31')
   await page.fill('#createCards [name=count]','2')
   await page.selectOption('[name=scope]','some')
   await page.fill('#servicesQuery','chat')
