@@ -24,10 +24,9 @@
 
 <div id="app" hidden>
 <ol class="stepper" id="stepper">
-<li data-step="1"><b>01</b><span>验证 CDK</span></li>
-<li data-step="2"><b>02</b><span>提交账号</span></li>
-<li data-step="3"><b>03</b><span>处理进度</span></li>
-<li data-step="4"><b>04</b><span>导出结果</span></li>
+<li data-step="1"><b>01</b><span>导入账号</span></li>
+<li data-step="2"><b>02</b><span>处理进度</span></li>
+<li data-step="3"><b>03</b><span>交付结果</span></li>
 </ol>
 
 <div class="workbench">
@@ -58,17 +57,17 @@
 <div class="tools-hint" id="kindHint"></div>
 
 <div id="pane2fa">
-<textarea id="accounts2fa" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----https://example.com/code"></textarea>
+<textarea id="accounts2fa" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----接码地址(可选)"></textarea>
 <div class="row" id="stats2fa"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
 <div id="paneChange" hidden>
-<textarea id="accountsChange" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----旧2FA密钥----https://example.com/code"></textarea>
+<textarea id="accountsChange" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----旧2FA密钥----接码地址(可选)"></textarea>
 <div class="row" id="statsChange"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
 <div id="paneEmail" hidden>
-<textarea id="accountsEmail" rows="4" spellcheck="false" placeholder="old@example.com----登录密码----2FA密钥(可空)----https://example.com/old-code"></textarea>
+<textarea id="accountsEmail" rows="4" spellcheck="false" placeholder="old@example.com----登录密码----2FA密钥(可空)----接码地址(可空)"></textarea>
 <div class="tools-grid">
 <label>新邮箱<input id="newEmail" type="email" maxlength="200" placeholder="new@example.com" autocomplete="off"></label>
 <label>新邮箱接码地址（可留空）<input id="newSms" maxlength="2000" placeholder="留空则到时手动输入验证码" autocomplete="off"></label>
@@ -77,7 +76,7 @@
 </div>
 
 <div id="paneLogin" hidden>
-<textarea id="accountsLogin" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----2FA密钥(可空)----https://example.com/code"></textarea>
+<textarea id="accountsLogin" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----2FA密钥(可空)----接码地址(可空)"></textarea>
 <div class="row" id="statsLogin"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
@@ -116,7 +115,7 @@
 
 <footer><span>仅限本人或经授权的账号操作，请勿用于违规用途。</span></footer>
 </div></main>
-<dialog id="codeDlg"><form id="codeForm"><h2>输入新邮箱验证码</h2><p id="codeTip">系统已向新邮箱发送验证码，请查看新邮箱并输入收到的 6 位数字验证码。</p><input id="codeInput" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字验证码"><div class="row"><button type="button" class="outline" id="codeCancel">稍后</button><button type="submit" class="primary">提交验证码</button></div></form></dialog>
+<dialog id="codeDlg"><form id="codeForm"><h2 id="codeDlgTitle">输入邮箱验证码</h2><p id="codeTip">系统已向邮箱发送验证码，请查看邮箱并输入收到的 4 至 10 位数字验证码。</p><input id="codeInput" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="4–10 位数字验证码"><div class="row"><button type="button" class="outline" id="codeCancel">稍后</button><button type="submit" class="primary">提交验证码</button></div></form></dialog>
 <div id="toast" role="status" hidden></div>
 </body>
 </html>

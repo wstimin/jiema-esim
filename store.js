@@ -80,6 +80,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('auto_accounts','tokens TEXT')
   add('auto_accounts','phone_no TEXT')
   add('auto_accounts','phone_attempts INTEGER DEFAULT 0')
+  add('auto_accounts','code_tries INTEGER DEFAULT 0')
   add('auto_jobs','cdk_hash TEXT')
   add('auto_jobs','token TEXT')
   add('settings','tools_enabled INTEGER DEFAULT 0')
@@ -585,7 +586,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const until=cardUntilOf(card,plan)
     check(until==null||until>now,'卡片已过期')
     check(card.used<total,'次数已用完')
-    const busy=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm')`,hash).n
+    const busy=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code')`,hash).n
     return {name:card.name,tail:card.tail,mode:card.mode,used:card.used,total,inflight:busy,expires:until,price:card.price}
   }
   async function autoSubmit(b){return autoSubmitHash(codeHash(field(b.code,80)),b)}
@@ -601,7 +602,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const accounts=Array.isArray(b.accounts)?b.accounts.filter(a=>typeof a==='object'&&a.account):[]
     check(accounts.length>0&&accounts.length<=500,'账号数量须在 1 至 500 之间')
     const need=accounts.length
-    const inflight=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm')`,hash).n
+    const inflight=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code')`,hash).n
     check(card.used+inflight+need<=total,'剩余次数不足，当前剩余 '+(total-card.used-inflight)+' 次')
     const jobHash=digest(Math.random().toString()+Date.now())
     const token=randomBytes(24).toString('hex')
@@ -621,7 +622,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function autoJob(id,token){
     const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(id),String(token||''))
     if(!job)return null
-    const accounts=all('SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
+    const accounts=all('SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>({...a,need_code:autoCodeWaiters.has(a.id)}))
     const {token:_,hash,cdk_hash,...safe}=job
     return {...safe,accounts}
   }
@@ -632,6 +633,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   const AUTO_CONCURRENCY = 3
   let autoActive = 0
+  const autoCodeWaiters = new Map()
+  const AUTO_CODE_WAIT_MS = 600000
   // 直连读取接码地址里的 6 位验证码；wait=true 时轮询等待（GPT 触发邮件后验证码才到）
   async function smsCode(smsUrl,{wait=false,timeoutMs=120000}={}){
     const deadline=Date.now()+timeoutMs
@@ -645,6 +648,30 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       if(!wait||Date.now()>=deadline)return ''
       await new Promise(r=>setTimeout(r,3000))
     }
+  }
+  // 没填接码地址或地址读不到码时，账号挂起等用户手动输入邮箱验证码；挂起期间让出并发名额，最多等 10 分钟
+  function waitAutoCode(jobId,accId){
+    return new Promise((resolve,reject)=>{
+      const settle=(fn,arg)=>{clearTimeout(timer);autoCodeWaiters.delete(accId);autoActive++;fn(arg)}
+      const timer=setTimeout(()=>{autoCodeWaiters.delete(accId);autoActive++;reject(new Error('等待邮箱验证码超时'))},AUTO_CODE_WAIT_MS)
+      autoCodeWaiters.set(accId,{jobId,resolve:code=>settle(resolve,code),reject:err=>settle(reject,err)})
+      autoActive--
+      run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','need_code','等待输入邮箱验证码',accId)
+    })
+  }
+  function autoCode(b){
+    const jobId=Number(b.job_id)
+    const job=one('SELECT id FROM auto_jobs WHERE id=? AND token=?',jobId,String(b.token||''))
+    check(job,'作业不存在')
+    const acc=one('SELECT id FROM auto_accounts WHERE id=? AND job_id=?',Number(b.account_id),jobId)
+    check(acc,'账号不存在')
+    const code=String(b.code||'').trim()
+    check(/^\d{4,10}$/.test(code),'请输入 4 至 10 位数字验证码')
+    const w=autoCodeWaiters.get(acc.id)
+    check(w,'该账号当前不需要输入验证码')
+    run('UPDATE auto_accounts SET code=? WHERE id=?',code,acc.id)
+    w.resolve(code)
+    return {ok:true}
   }
   // ---------- GPT 手机号验证 ----------
   const phoneCfg=()=>{
@@ -808,7 +835,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       const pending=all(`SELECT a.id,a.account,a.sms_url,a.password,a.secret,a.phone_attempts FROM auto_accounts a
         WHERE a.job_id=? AND a.status='pending' LIMIT 5`,job.id)
       if(!pending.length){
-        const remaining=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status IN ('pending','processing','confirm')",job.id).n
+        const remaining=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status IN ('pending','processing','confirm','need_code')",job.id).n
         if(!remaining){
           const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",job.id).n
           const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",job.id).n
@@ -827,6 +854,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const smsUrl=acc.sms_url
         const password=acc.password?decrypt(acc.password):''
         const secret=acc.secret?decrypt(acc.secret):''
+        let manualCode=false
         try{
           if(password||secret||smsUrl){
             // GPT 流程：协议登录 -> 邮箱验证码(接码地址) -> 手机号验证(如需要) -> 换取令牌
@@ -842,7 +870,11 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
             }:null
             const out=await login({
               email:acc.account,password,secret,proxy,phone,
-              getCode:async()=>{if(!smsUrl)throw new Error('缺少接码地址');const c=await smsCode(smsUrl,{wait:true});if(!c)throw new Error('未读取到邮箱验证码');return c},
+              getCode:async()=>{
+                if(smsUrl){const c=await smsCode(smsUrl,{wait:true});if(c)return c}
+                manualCode=true
+                return await waitAutoCode(job.id,acc.id)
+              },
               onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
             })
             const nowDone=Date.now()
@@ -861,6 +893,15 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
             }else{
               run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已收到验证码但gpt验证码验证失败，次数不足无法继续',failedAt,acc.id)
               bookFailedCost(card.id,acc.id,'自动接码：验证码验证失败且次数不足，未扣次',failedAt)
+            }
+          }else if(manualCode&&/^邮箱验证码提交失败 HTTP (400|401|422)\b/.test(String(e?.message||''))){
+            // 手填验证码填错：未满 3 次时回到队列重新走一遍，再次等用户输入新收到的验证码
+            const tries=Number(one('SELECT code_tries FROM auto_accounts WHERE id=?',acc.id)?.code_tries||0)+1
+            if(tries<3){
+              run('UPDATE auto_accounts SET status=?,result=?,code_tries=? WHERE id=?','pending','验证码有误，请重新输入',tries,acc.id)
+            }else{
+              run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','验证码有误',failedAt,acc.id)
+              bookFailedCost(card?.id,acc.id,'自动接码失败：验证码有误',failedAt)
             }
           }else{
             const note=String(e?.message||'处理失败').slice(0,200)
@@ -888,7 +929,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const now=Date.now()
     // 继续重试还要再占 1 次：同卡其它在途账号预留的次数必须先扣掉，否则会超卖成“成功却不扣次”。
     const inflightOthers=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id
-      WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm') AND a.id!=?`,job.cdk_hash,accountId).n
+      WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code') AND a.id!=?`,job.cdk_hash,accountId).n
     orderTxn(()=>{
       const cur=one('SELECT used FROM cards WHERE id=?',card.id)
       const used=Number(cur?.used||0)
@@ -909,9 +950,11 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const now=Date.now()
     const card=job.cdk_hash?one('SELECT id FROM cards WHERE hash=?',job.cdk_hash):null
     const waitingConfirm=all("SELECT id FROM auto_accounts WHERE job_id=? AND status='confirm'",id)
-    run("UPDATE auto_accounts SET status='failed',result='用户已取消作业' WHERE job_id=? AND status IN ('pending','processing','confirm')",id)
+    const waitingCode=[...autoCodeWaiters.entries()].filter(([,w])=>w.jobId===id)
+    run("UPDATE auto_accounts SET status='failed',result='用户已取消作业' WHERE job_id=? AND status IN ('pending','processing','confirm','need_code')",id)
     // 待确认的账号未扣次，但可能已经买过号码：成本转支出单，退款确认后自动回冲。
     for(const a of waitingConfirm)bookFailedCost(card?.id,a.id,'自动接码：作业已取消，未扣次',now)
+    for(const [,w] of waitingCode)w.reject(new Error('用户已取消作业'))
     const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",id).n
     const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",id).n
     run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,now,id)
@@ -1096,10 +1139,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const TOOL_KIND_LABELS={'2fa':'开启2FA',change2fa:'更换2FA',email:'换绑邮箱',login:'邮箱登录'}
   const toolsCardOf=code=>one('SELECT * FROM tools_cards WHERE hash=?',codeHash(String(code||'')))
   const codeWaiters=new Map()
-  function waitForCode(accId){
+  function waitForCode(accId,label='新邮箱验证码'){
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{codeWaiters.delete(accId);reject(new Error('等待新邮箱验证码超时'))},600000)
-      codeWaiters.set(accId,{resolve,reject,timer})
+      const timer=setTimeout(()=>{codeWaiters.delete(accId);reject(new Error('等待'+label+'超时'))},600000)
+      codeWaiters.set(accId,{resolve,reject,timer,label})
     })
   }
   function toolsCode(b){
@@ -1108,7 +1151,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const acc=one('SELECT id FROM tools_accounts WHERE id=? AND job_id=?',Number(b.account_id),job.id)
     check(acc,'账号不存在')
     const code=String(b.code||'').trim()
-    check(/^\d{6}$/.test(code),'请输入 6 位数字验证码')
+    check(/^\d{4,10}$/.test(code),'请输入 4 至 10 位数字验证码')
     const w=codeWaiters.get(acc.id)
     check(w,'该账号当前不需要输入验证码')
     clearTimeout(w.timer);codeWaiters.delete(acc.id)
@@ -1150,7 +1193,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       check(password&&password.length<=512,'请填写登录密码：'+email)
       const secret=String(a.secret||'').trim().slice(0,512)
       if(kind==='change2fa')check(secret,'请填写旧 2FA 密钥：'+email)
-      const sms_url=toolsUrl(a.sms_url)
+      const sms_url=String(a.sms_url||'').trim()?toolsUrl(a.sms_url):''
       const row={email,password,secret,sms_url,new_email:'',new_sms_url:''}
       if(kind==='email'){
         row.new_email=toolsEmail(a.new_email)
@@ -1178,7 +1221,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function toolsJob(id,token){
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(id),String(token||''))
     if(!job)return null
-    const accounts=all('SELECT id,kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>({...a,need_code:codeWaiters.has(a.id)}))
+    const accounts=all('SELECT id,kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>({...a,need_code:codeWaiters.has(a.id),code_label:codeWaiters.get(a.id)?.label||''}))
     const {token:_,hash,cdk_hash,...safe}=job
     return {...safe,accounts}
   }
@@ -1210,26 +1253,32 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const password=acc.password?decrypt(acc.password):''
     const secret=acc.secret?decrypt(acc.secret):''
     const onStep=s=>{try{run('UPDATE tools_accounts SET step=? WHERE id=?',String(s).slice(0,80),acc.id)}catch{}}
+    const manualCode=label=>waitForCode(acc.id,label)
     try{
       let result='',tokens=null
       if(job.kind==='email'){
-        const getNewCode=acc.new_sms_url?undefined:()=>waitForCode(acc.id)
-        await changeEmail({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,newEmail:acc.new_email,newSmsUrl:acc.new_sms_url||'',proxy,onStep,getNewCode})
+        const getNewCode=acc.new_sms_url?undefined:()=>waitForCode(acc.id,'新邮箱验证码')
+        await changeEmail({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,newEmail:acc.new_email,newSmsUrl:acc.new_sms_url||'',proxy,onStep,getNewCode,manualCode})
         result=(acc.new_sms_url?[acc.new_email,password,secret,acc.new_sms_url]:[acc.new_email,password,secret]).join('----')
       }else if(job.kind==='login'){
         const smsUrl=acc.sms_url
         const out=await login({
           email:acc.email,password,secret,proxy,phone:null,
-          getCode:async()=>{if(!smsUrl)throw new Error('缺少接码地址');const c=await smsCode(smsUrl,{wait:true,timeoutMs:180000});if(!c)throw new Error('未读取到邮箱验证码');return c},
+          getCode:async()=>{
+            let c=''
+            if(smsUrl)c=await smsCode(smsUrl,{wait:true,timeoutMs:180000})
+            if(!c)c=await waitForCode(acc.id,'邮箱验证码')
+            return c
+          },
           onStep
         })
         tokens=encrypt(JSON.stringify(out.tokens||{}))
         result=[acc.email,password,secret,acc.sms_url].join('----')
       }else if(job.kind==='change2fa'){
-        const out=await change2FA({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,proxy,onStep})
+        const out=await change2FA({email:acc.email,password,totpSecret:secret,smsUrl:acc.sms_url,proxy,onStep,manualCode})
         result=[acc.email,password,out.secret,acc.sms_url].join('----')
       }else{
-        const out=await enable2FA({email:acc.email,password,smsUrl:acc.sms_url,proxy,onStep})
+        const out=await enable2FA({email:acc.email,password,smsUrl:acc.sms_url,proxy,onStep,manualCode})
         result=[acc.email,password,out.secret,acc.sms_url].join('----')
       }
       run("UPDATE tools_accounts SET status='done',step='完成',result=?,tokens=?,finished=? WHERE id=?",result,tokens,Date.now(),acc.id)
@@ -1380,6 +1429,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")||!!one("SELECT 1 FROM tools_jobs WHERE status IN ('pending','running') LIMIT 1")
   return {admin,redeem,redeemHash,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),apiKeyAuth,apiKeyTouch,apiKeyInfo,resellerIssue,resellerStock,autoValidateHash,autoSubmitHash,toolsValidateHash,
-    autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoExport,adminAutoJobs,adminAutoExport,
+    autoValidate,autoSubmit,autoJob,autoList,autoCancel,autoConfirm,autoCode,autoExport,adminAutoJobs,adminAutoExport,
     toolsValidate,toolsSubmit,toolsJob,toolsExport,toolsCode}
 }

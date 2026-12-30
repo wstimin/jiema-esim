@@ -13,9 +13,10 @@ function setCard(id,state){
 }
 function setPhase(p){
   phase=p
+  const stage=p<=2?1:p===3?2:3
   for(const li of document.querySelectorAll('#stepper li')){
     const n=Number(li.dataset.step)
-    li.className=n<p?'done':n===p?'active':''
+    li.className=n<stage?'done':n===stage?'active':''
   }
   setCard('card1',p<=1?'active':'done')
   setCard('card2',p<2?'locked':p===2?'active':'done')
@@ -68,9 +69,9 @@ $('#paste').onclick=async()=>{
 $('#code').oninput=reset
 const BASE32=/^[A-Z2-7]{16,64}$/i
 const FMT_HINTS={
- auto:'支持混合粘贴。分隔符可用 <code>----</code>（两个及以上横线）、<code>|</code> 或 Tab。<br><code>邮箱----登录密码----2FA密钥----接码地址</code><br><code>邮箱----登录密码----RefreshToken----接码地址</code><br><code>邮箱----登录密码----接码地址</code>（无 2FA）<br><code>邮箱----接码地址</code>（无密码，验证码登录）',
- '2fa':'<code>邮箱----登录密码----2FA密钥----接码地址</code><br>2FA 密钥为 16～64 位字母数字（base32）；接码地址可省略',
- link:'<code>邮箱----登录密码----接码地址</code><br><code>邮箱----接码地址</code>（无密码，验证码登录）<br>接码地址为系统自动读取验证码的 URL'
+ auto:'<code>邮箱----密码----2FA密钥----接码地址</code>，一行一个；密码、密钥、地址都可省略，系统自动识别。分隔符 <code>----</code>、<code>|</code>、Tab 均可',
+ '2fa':'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>',
+ link:'<code>邮箱----密码----接码地址</code>，或 <code>邮箱----接码地址</code>（免密码）'
 }
 function showFmt(kind){
   for(const b of document.querySelectorAll('#fmtTabs button'))b.setAttribute('aria-pressed',String(b.dataset.fmt===kind))
@@ -218,11 +219,12 @@ async function poll(){
     let sum=0
     $('#accountList').innerHTML=accounts.map(a=>{
       const m=msState(a);sum+=m.pct
-      const stLabel={pending:'待处理',processing:'处理中',confirm:'待确认',done:'已完成',failed:'失败',skipped:'跳过'}[a.status]||a.status
+      const stLabel={pending:'待处理',processing:'处理中',need_code:'等待验证码',confirm:'待确认',done:'已完成',failed:'失败',skipped:'跳过'}[a.status]||a.status
       const typeLabel={microsoft:'邮箱验证码',twofa:'2FA 动态码','2fa':'2FA 验证码',refresh:'RefreshToken',link:'接码链接',manual:'手动验证码',auto:'短信验证码'}[a.type]||a.type||'自动'
       return `<article class="${a.status==='done'?'success':''}">
         <div class="row"><strong>${esc(a.account)}</strong><span class="tag ${a.status==='done'?'done':a.status==='failed'?'closed':'running'}">${stLabel}</span><small>${typeLabel}</small></div>
         ${msHtml(m)}
+        ${a.need_code?`<div class="row"><input data-code-input="${a.id}" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="邮箱收到的验证码"><button class="primary" data-code-send="${a.id}">提交验证码</button></div>`:''}
         ${a.phone_no?`<div class="row value"><span>手机号</span><b>${esc(a.phone_no)}</b><small>已换 ${a.phone_attempts||0} 个号</small></div>`:''}
         ${a.phone?`<div class="row value"><span>号码</span><b>${esc(a.phone)}</b></div>`:''}
         ${a.code?`<div class="row value"><span>验证码</span><b>${esc(a.code)}</b><button class="link" data-copy="${esc(a.code)}">${icon('Copy',14)}</button></div>`:''}
@@ -231,6 +233,8 @@ async function poll(){
       </article>`
     }).join('')
     paintMs($('#accountList'))
+    const waiting=accounts.find(a=>a.need_code&&!codeDismissed.has(a.id))
+    if(waiting)openCodeDialog(waiting.id)
     $('#jobProgress').value=accounts.length?Math.round(sum/accounts.length):(st==='done'?100:0)
     if(st==='done'||st==='failed'||st==='cancelled'){
       if(phase<4)setPhase(4)
@@ -261,7 +265,40 @@ $('#exportCopy').onclick=async()=>{
     await copy(await res.text())
   }catch{notify('复制失败，请检查网络后重试')}
 }
+const codeDlg=$('#codeDlg')
+let dlgFor=null,codeBusy=false
+const codeDismissed=new Set()
+function openCodeDialog(accId){
+  if(!codeDlg||codeDlg.open)return
+  dlgFor=accId
+  $('#codeInput').value=''
+  codeDlg.showModal()
+  $('#codeInput').focus()
+}
+async function submitCode(accId,code,btn){
+  if(codeBusy)return
+  if(!/^\d{4,10}$/.test(code))return notify('请输入 4 至 10 位数字验证码')
+  codeBusy=true
+  if(btn)btn.disabled=true
+  try{
+    await api('auto/code',{job_id:jobId,token:jobToken,account_id:accId,code})
+    notify('已提交验证码')
+    codeDismissed.delete(accId)
+    if(codeDlg&&codeDlg.open)codeDlg.close()
+    poll()
+  }catch(e){notify(e.message||'提交失败')}
+  finally{codeBusy=false;if(btn)btn.disabled=false}
+}
+if(codeDlg){
+  $('#codeForm').onsubmit=ev=>{ev.preventDefault();submitCode(dlgFor,$('#codeInput').value.trim(),$('#codeForm button[type=submit]'))}
+  $('#codeCancel').onclick=()=>{if(dlgFor!=null)codeDismissed.add(dlgFor);codeDlg.close()}
+}
 $('#accountList').onclick=async ev=>{
+  const sb=ev.target.closest('[data-code-send]')
+  if(sb){
+    const inp=document.querySelector('[data-code-input="'+sb.dataset.codeSend+'"]')
+    return submitCode(Number(sb.dataset.codeSend),(inp&&inp.value||'').trim(),sb)
+  }
   const b=ev.target.closest('[data-copy]')
   if(b)return copy(b.dataset.copy)
   const c=ev.target.closest('[data-confirm]')

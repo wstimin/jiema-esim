@@ -242,6 +242,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(url==='/api/auto/submit')return json(await store.autoSubmit(b))
       if(url==='/api/auto/cancel')return json(await store.autoCancel(b))
       if(url==='/api/auto/confirm')return json(await store.autoConfirm(b))
+      if(url==='/api/auto/code')return json(await store.autoCode(b))
       if(url==='/api/tools/validate')return json(await store.toolsValidate(b))
       if(url==='/api/tools/submit')return json(await store.toolsSubmit(b))
       if(url==='/api/tools/code')return json(await store.toolsCode(b))

@@ -46,11 +46,11 @@ function apiHeaders(s, token) {
 
 // ---------- 接码地址读取邮箱验证码 ----------
 // 每次调用返回一个尚未使用过的 6 位验证码；同一 URL 上已用过的旧码会被跳过。
-function otpReader(smsUrl, { timeoutMs = 180000 } = {}) {
+function otpReader(smsUrl, { timeoutMs = 180000, manual = null } = {}) {
   const used = new Set()
   return async function read(label = '邮箱验证码') {
     const deadline = Date.now() + timeoutMs
-    for (;;) {
+    while (smsUrl) {
       try {
         const res = await fetch(smsUrl, { signal: AbortSignal.timeout(15000) })
         const text = await res.text()
@@ -61,9 +61,13 @@ function otpReader(smsUrl, { timeoutMs = 180000 } = {}) {
           return code
         }
       } catch {}
-      if (Date.now() >= deadline) throw new Error('等待' + label + '超时')
+      if (Date.now() >= deadline) break
       await sleep(3000)
     }
+    // 没填接码地址或地址读不到码：交给调用方挂起，等用户手动输入
+    if (manual) return await manual(label)
+    if (!smsUrl) throw new Error('未提供接码地址')
+    throw new Error('等待' + label + '超时')
   }
 }
 
@@ -233,9 +237,9 @@ async function activateTotp(s, token, secret, sessionId) {
 }
 
 // 开启 2FA：登录 → 重认证拿新鲜 AT → enroll → activate。返回 {secret}
-export async function enable2FA({ email, password, smsUrl, proxy = null, onStep = () => {}, timeoutMs = 180000 }) {
+export async function enable2FA({ email, password, smsUrl, proxy = null, onStep = () => {}, timeoutMs = 180000, manualCode = null }) {
   const step = onStep
-  const getCode = otpReader(smsUrl, { timeoutMs })
+  const getCode = otpReader(smsUrl, { timeoutMs, manual: manualCode })
   const s = createSession(proxy)
   step('登录账号')
   let token = await loginSession(s, { email, password, getCode, step })
@@ -267,10 +271,10 @@ async function changeVerify(s, token, newEmail, code) {
 const REAUTH = /reauth_required|recent login required/i
 
 // 换绑邮箱：登录旧账号 → begin(需要时重新登录) → 新邮箱 OTP → verify → 新邮箱重新登录
-export async function changeEmail({ email, password, totpSecret = '', smsUrl, newEmail, newSmsUrl, proxy = null, onStep = () => {}, timeoutMs = 180000, getNewCode = null }) {
+export async function changeEmail({ email, password, totpSecret = '', smsUrl, newEmail, newSmsUrl, proxy = null, onStep = () => {}, timeoutMs = 180000, getNewCode = null, manualCode = null }) {
   const step = onStep
-  const oldCode = otpReader(smsUrl, { timeoutMs })
-  const newCode = newSmsUrl ? otpReader(newSmsUrl, { timeoutMs }) : null
+  const oldCode = otpReader(smsUrl, { timeoutMs, manual: manualCode })
+  const newCode = newSmsUrl ? otpReader(newSmsUrl, { timeoutMs, manual: manualCode }) : null
   const getOld = () => oldCode('邮箱验证码')
   const getNew = () => (newCode ? newCode('新邮箱验证码') : getNewCode())
   const s = createSession(proxy)
@@ -312,9 +316,9 @@ async function disableFactor(s, token, factorId) {
 
 // 更换 2FA：登录(旧 TOTP) → enroll 新因子并激活 → 禁用所有旧因子。返回新 secret。
 // extraFactorIds 用于清理 mfa_info 未列出但 MFA challenge 仍承认的旧因子。
-export async function change2FA({ email, password, totpSecret, smsUrl = '', proxy = null, onStep = () => {}, timeoutMs = 180000, extraFactorIds = [] }) {
+export async function change2FA({ email, password, totpSecret, smsUrl = '', proxy = null, onStep = () => {}, timeoutMs = 180000, extraFactorIds = [], manualCode = null }) {
   const step = onStep
-  const getCode = smsUrl ? otpReader(smsUrl, { timeoutMs }) : async () => { throw new Error('未提供接码地址') }
+  const getCode = (smsUrl || manualCode) ? otpReader(smsUrl, { timeoutMs, manual: manualCode }) : async () => { throw new Error('未提供接码地址') }
   const s = createSession(proxy)
   step('登录账号')
   const token = await loginSession(s, { email, password, totpSecret, getCode, step })

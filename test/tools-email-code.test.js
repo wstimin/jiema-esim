@@ -9,6 +9,7 @@ import {pathToFileURL} from 'node:url'
 
 // Stub OpenAI HTTPS + sentinel child process so the real store -> tools.js -> changeEmail path runs offline.
 let verifyStatus = 200
+let oldNeedsCode = false
 let loginEmail = ''
 let sessionN = 0
 function route(host, path) {
@@ -19,7 +20,7 @@ function route(host, path) {
   }
   if (host === 'auth.openai.com' && path.startsWith('/authorize')) return [200, {}, '<html>ok</html>']
   if (host === 'auth.openai.com' && path === '/api/accounts/password/verify') {
-    if (loginEmail === 'new@b.com') return [200, {}, JSON.stringify({page: {type: 'email_verification'}, continue_url: 'https://auth.openai.com/email-verification'})]
+    if (loginEmail === 'new@b.com' || (oldNeedsCode && loginEmail === 'old@b.com')) return [200, {}, JSON.stringify({page: {type: 'email_verification'}, continue_url: 'https://auth.openai.com/email-verification'})]
     return [200, {}, JSON.stringify({continue_url: 'https://chatgpt.com/'})]
   }
   if (host === 'sentinel.openai.com' && path.startsWith('/backend-api/sentinel/frame.html')) return [200, {}, '<html></html>']
@@ -140,4 +141,36 @@ test('email change manual code: wrong code fails with 验证码有误', async t 
   }
   const a = job.accounts[0]
   assert.equal(a.status, 'failed'); assert.equal(a.result, '验证码有误'); assert.equal(a.need_code, false)
+})
+
+test('email change without any URL: old-mail code then new-mail code both prompt manually', async t => {
+  verifyStatus = 200
+  oldNeedsCode = true
+  t.after(() => { oldNeedsCode = false })
+  const {s, base, post} = await boot(t)
+  const out = await post('/api/tools/submit', {kind: 'email', accounts: [{email: 'old@b.com', password: 'pw', sms_url: '', new_email: 'new@b.com', new_sms_url: ''}]})
+  assert.equal(out.status, 200)
+  const jobId = out.json.job_id, token = out.json.token
+  const state = async () => (await (await fetch(base + '/api/tools/job/' + jobId + '?token=' + token)).json())
+  const waitFor = async (pred, label) => {
+    const end = Date.now() + 5000
+    for (;;) {
+      const job = await state()
+      if (pred(job)) return job
+      if (Date.now() > end) throw new Error('timeout ' + label + ' ' + job.accounts[0].status + ' ' + job.accounts[0].step + ' ' + job.accounts[0].result)
+      await sleep(10)
+    }
+  }
+  await s.tick()
+  let job = await waitFor(j => j.accounts[0].need_code, 'old mail code')
+  assert.equal(job.accounts[0].code_label, '邮箱验证码')
+  // 4 位数字也可以提交
+  let c = await post('/api/tools/code', {job_id: jobId, token, account_id: job.accounts[0].id, code: '1234'})
+  assert.equal(c.status, 200)
+  job = await waitFor(j => j.accounts[0].need_code && j.accounts[0].code_label === '新邮箱验证码', 'new mail code')
+  c = await post('/api/tools/code', {job_id: jobId, token, account_id: job.accounts[0].id, code: '12345678'})
+  assert.equal(c.status, 200)
+  job = await waitFor(j => ['done', 'failed'].includes(j.accounts[0].status), 'final')
+  assert.equal(job.accounts[0].status, 'done')
+  assert.equal(job.accounts[0].result, 'new@b.com----pw----')
 })

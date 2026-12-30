@@ -4,10 +4,10 @@ let site=null,cdk=null,kind='2fa',jobId=null,jobToken='',busy=false,phase=1
 const STORE_KEY='mayu.tools.job'
 const BASE32=/^[A-Z2-7]{16,64}$/i
 const HINTS={
-  '2fa':'每行一个账号：<code>邮箱----密码----接码地址</code><br>接码地址用于读取登录与重认证时发到该邮箱的 6 位验证码。账号必须尚未开启 2FA，成功后返回新的 TOTP 密钥。',
-  change2fa:'每行一个账号：<code>邮箱----密码----旧2FA密钥----接码地址</code><br>先用旧密钥登录，再注册并激活新密钥，最后禁用旧因子。成功后返回新的 TOTP 密钥，旧密钥立即失效。',
-  email:'每行一个账号：<code>旧邮箱----密码----2FA密钥----旧接码地址</code><br>2FA 密钥可留空（账号未开启 2FA 时）。单行提交时，新邮箱与新邮箱接码地址填在下方输入框；多行提交时，每行末尾追加 <code>----新邮箱----新邮箱接码地址</code>。新邮箱接码地址可留空——留空时处理到「等待新邮箱验证码」会弹窗让你手动输入收到的验证码，只输入一次，输错该账号直接失败。',
-  login:'每行一个账号：<code>邮箱----密码----2FA密钥(可空)----接码地址</code><br>用邮箱密码登录并换取 Codex 令牌，成功后可在「导出结果」下载 sub2api 与 CPA 格式。第三段也可填 Refresh Token（直接刷新令牌）；接码地址用于读取登录时发到邮箱的 6 位验证码。需要手机号验证的账号会失败且不扣次。'
+  '2fa':'<code>邮箱----密码----接码地址（可选）</code>，每行一个。接码地址用于自动读邮箱验证码；留空则到时弹窗手填。账号须未开启 2FA。',
+  change2fa:'<code>邮箱----密码----旧2FA密钥----接码地址（可选）</code>。用旧密钥登录后换新密钥，旧密钥立即失效。',
+  email:'<code>旧邮箱----密码----2FA密钥(可空)----接码地址(可空)</code>，下方填新邮箱。接码地址留空则到时弹窗手填验证码。',
+  login:'<code>邮箱----密码----2FA密钥(可空)----接码地址(可空)</code>，登录后导出 Codex 令牌。'
 }
 function saveJob(){try{sessionStorage.setItem(STORE_KEY,JSON.stringify({jobId,token:jobToken,code:cdk?.code||''}))}catch{}}
 function clearJob(){try{sessionStorage.removeItem(STORE_KEY)}catch{}}
@@ -19,9 +19,10 @@ function setCard(id,state){
 }
 function setPhase(p){
   phase=p
+  const stage=p<=2?1:p===3?2:3
   for(const li of document.querySelectorAll('#stepper li')){
     const n=Number(li.dataset.step)
-    li.className=n<p?'done':n===p?'active':''
+    li.className=n<stage?'done':n===stage?'active':''
   }
   setCard('card1',p<=1?'active':'done')
   setCard('card2',p<2?'locked':p===2?'active':'done')
@@ -92,7 +93,7 @@ function parse2fa(raw){
       if(/^https?:\/\//i.test(p)){if(!sms_url)sms_url=p}
       else if(!password)password=p
     }
-    if(!password||!sms_url){invalid.push(idx+1);return}
+    if(!password){invalid.push(idx+1);return}
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -105,7 +106,7 @@ function parseChange2fa(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<4||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(parts.length<3||!parts[0].includes('@')){invalid.push(idx+1);return}
     const email=parts[0]
     let password='',secret='',sms_url=''
     for(const p of parts.slice(1)){
@@ -113,7 +114,7 @@ function parseChange2fa(raw){
       else if(BASE32.test(p)&&!secret)secret=p
       else if(!password)password=p
     }
-    if(!password||!secret||!sms_url){invalid.push(idx+1);return}
+    if(!password||!secret){invalid.push(idx+1);return}
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -138,7 +139,7 @@ function parseEmail(raw){
     }
     const sms_url=urls[0]||''
     let newSms=urls[1]||''
-    if(!password||!sms_url){invalid.push(idx+1);return}
+    if(!password){invalid.push(idx+1);return}
     if(!multi){
       newEmail=$('#newEmail').value.trim()||newEmail
       newSms=$('#newSms').value.trim()||newSms
@@ -165,7 +166,7 @@ function parseLogin(raw){
       else if(!password)password=p
       else if(!secret)secret=p
     }
-    if(!password||!sms_url){invalid.push(idx+1);return}
+    if(!password){invalid.push(idx+1);return}
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -325,9 +326,11 @@ $('#exportCopy').onclick=async()=>{
 const codeDlg=$('#codeDlg')
 let dlgFor=null
 const codeDismissed=new Set()
-function openCodeDialog(accId){
+function openCodeDialog(accId,label){
   if(!codeDlg||codeDlg.open)return
   dlgFor=accId
+  const title=$('#codeDlgTitle')
+  if(title)title.textContent='输入'+(label||'邮箱验证码')
   $('#codeInput').value=''
   codeDlg.showModal()
   $('#codeInput').focus()
@@ -335,7 +338,7 @@ function openCodeDialog(accId){
 let codeBusy=false
 async function submitCode(accId,code,btn){
   if(codeBusy)return
-  if(!/^\d{6}$/.test(code))return notify('请输入 6 位数字验证码')
+  if(!/^\d{4,10}$/.test(code))return notify('请输入 4 至 10 位数字验证码')
   codeBusy=true
   if(btn)btn.disabled=true
   try{
@@ -383,13 +386,13 @@ async function poll(){
         ${a.new_email?`<div class="row value"><span>新邮箱</span><b>${esc(a.new_email)}</b></div>`:''}
         ${msHtml(m)}
         ${a.step&&a.status!=='done'&&a.status!=='failed'?`<div class="row value"><span>当前步骤</span><small>${esc(a.step)}</small></div>`:''}
-        ${a.need_code?`<div class="row"><input data-code-input="${a.id}" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="新邮箱收到的验证码"><button class="primary" data-code-send="${a.id}">提交验证码</button></div>`:''}
+        ${a.need_code?`<div class="row"><input data-code-input="${a.id}" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="邮箱收到的验证码"><button class="primary" data-code-send="${a.id}">提交验证码</button></div>`:''}
         ${a.result?`<div class="row value"><span>结果</span><small>${esc(a.result)}</small></div>`:''}
       </article>`
     }).join('')
     paintMs($('#accountList'))
     const waiting=accounts.find(a=>a.need_code&&!codeDismissed.has(a.id))
-    if(waiting)openCodeDialog(waiting.id)
+    if(waiting)openCodeDialog(waiting.id,waiting.code_label)
     $('#jobProgress').value=accounts.length?Math.round(sum/accounts.length):(st==='done'?100:0)
     if(st==='done'||st==='failed'||st==='cancelled'){
       if(phase<4)setPhase(4)
