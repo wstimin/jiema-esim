@@ -11,7 +11,7 @@ function fakeHaha(t,initial={international:10,us:5}){
   const wallets=new Map()
   for(const [channel,available] of Object.entries(initial))
     wallets.set(channel,{channel,channelLabel:channel==='us'?'美国实卡通道':channel==='international'?'国际随机高稳通道':channel+'通道',quota:available,used:0,available})
-  const orders=new Map(),cdks=new Map(),calls=[],topups=[]
+  const orders=new Map(),cdks=new Map(),calls=[],topups=[],ctl={auto:false}
   let seq=0
   const json=(status,data)=>({ok:status<400,status,json:async()=>data})
   const list=()=>[...wallets.values()].map(w=>({...w}))
@@ -37,6 +37,7 @@ function fakeHaha(t,initial={international:10,us:5}){
       w.available--;w.used++
       const id='msms_'+(++seq)
       const order={id,state:'waiting_sms',channel,phone:'+1202555'+(1000+seq),smsCode:'',expiresAt:now+600000,replaceAvailableAt:now+60000,createdAt:now,error:''}
+      if(ctl.auto){order.state='received';order.smsCode='验证码 123456'}
       orders.set(id,order)
       return json(200,{ok:true,order:{...order}})
     }
@@ -56,7 +57,7 @@ function fakeHaha(t,initial={international:10,us:5}){
     }
     return json(404,{ok:false,error:'接口不存在'})
   }
-  return {fetchImpl,wallets,orders,cdks,topups,calls,advance:ms=>now+=ms,now:()=>now,
+  return {fetchImpl,wallets,orders,cdks,topups,calls,ctl,advance:ms=>now+=ms,now:()=>now,
     receive(id,code='123456'){const o=orders.get(id);o.smsCode=code;o.state='received'}}
 }
 
@@ -159,4 +160,40 @@ test('haha 上游无次数时取号失败不扣次数',async t=>{
   await assert.rejects(()=>store.redeem({code,claim:true,revision:view.revision,service:'haha',country:''}),/暂不可用|重新选择/)
   assert.equal((await store.redeem({code})).used,0)
   assert.equal(api.calls.filter(c=>c[1]==='/sms/acquire').length,0)
+})
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+async function until(fn,ms=3000){
+  const end=Date.now()+ms
+  for(;;){const v=fn();if(v)return v;if(Date.now()>end)throw new Error('等待状态超时');await sleep(5)}
+}
+
+test('自动接码手机验证走 haha 渠道（美国实卡）',async t=>{
+  const api=fakeHaha(t,{international:10,us:5})
+  api.ctl.auto=true
+  const store=openStore(':memory:',randomBytes(32),p=>{
+    if(p.kind!=='haha')throw new Error('unexpected provider '+p.kind)
+    return hahaAdapter(p,api.fetchImpl)
+  },async({phone})=>{
+    const num=await phone.buy(0)
+    const code=await phone.waitCode(num)
+    await phone.done(num.id,code)
+    return {tokens:{t:1},code}
+  })
+  t.after(()=>store.close())
+  const admin=(a,b={})=>store.admin(a,b)
+  admin('source',{kind:'haha',name:'haha通道',url:'https://haha66.space/api/v1',priority:100,secret:JSON.stringify(CFG)})
+  await admin('directory',{id:1})
+  admin('project',{name:'随机接码',enabled:true,regions:[],links:[{pid:1,local:'haha',active:true}]})
+  admin('settings',{section:'phone',phone_verify:true,phone_channel:'haha_us',phone_service:'',phone_wait:10,phone_max:3})
+  const g=admin('plan',{name:'自动卡',uses:2,price:100,mode:'auto',validity:'forever',allServices:true,allCountries:true,services:[],countries:[],manual:false})
+  const code=admin('issue',{id:g.id,count:1}).codes[0]
+  const r=await store.autoSubmit({code,accounts:[{account:'a@b.com',password:'pw'}]})
+  await store.tick()
+  await until(()=>store.autoJob(r.job_id,r.token).accounts[0].status==='done')
+  assert.equal(api.calls.filter(c=>c[1]==='/sms/acquire').at(-1)[2].channel,'us','按美国实卡渠道取号')
+  const phone=admin('phones')[0]
+  assert.equal(phone.country,'haha:us')
+  assert.equal(phone.cost,350000,'按 haha 分渠道成本记账')
+  assert.equal(phone.code,'123456')
 })

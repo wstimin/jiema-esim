@@ -122,6 +122,9 @@ function phones(){
     r.cost==null?'—':usd(r.cost),r.cancel_at?time(r.cancel_at):'—',e(r.note||''),time(r.created)
   ])):'<div class="empty">暂无手机号验证记录</div>')+'<div class="tools">'+btn('phoneRetry',0,'重试待退款')+'</div>')
 }
+function proxyStatusHtml(nodes){
+  return nodes.length?nodes.map(x=>'<div class="row"><small>'+e(x.url)+'</small><span class="tag '+(x.ok===true?'done':x.ok===false?'closed':'')+'">'+(x.ok===true?'可用'+(x.lastAt?' · '+time(x.lastAt):''):x.ok===false?'失败'+(x.fails?' ×'+x.fails:'')+(x.error?'：'+e(x.error):''):'未检测')+'</span></div>').join(''):''
+}
 function settings(){
   return `<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
     <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings-basic"><input type="hidden" name="section" value="basic"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
@@ -133,9 +136,10 @@ function settings(){
     +panel('Globe','自助接码代理 IP',`<form id="settings-proxy"><input type="hidden" name="section" value="proxy"><div class="fields">
     <label class="tick"><input type="checkbox" name="auto_proxy_enabled" ${d.auto_proxy_enabled?'checked':''}>开启代理（关闭则直连）</label>
     ${select('auto_proxy_type','IP 类型',`<option value="dynamic"${d.auto_proxy_type!=='static'?' selected':''}>动态 IP</option><option value="static"${d.auto_proxy_type==='static'?' selected':''}>静态 IP</option>`)}
-    ${field('auto_proxy','代理地址（支持 http:// 或 socks5://）','http://user:pass@ip:port 或 socks5://user:pass@ip:port',d.auto_proxy||'')}
+    <label class="full">代理地址（每行一个节点，支持 http:// 或 socks5://；按账号固定分配，失败自动换下一个）<textarea rows="4" name="auto_proxy" placeholder="http://user:pass@ip:port&#10;socks5://user:pass@ip:port">${e(d.auto_proxy||'')}</textarea></label>
     </div>
-    <p>仅用于自助接码读取验证码时走代理，不影响供应商取号通道。支持 cliproxy 动态或静态 IP。</p>${submit('保存代理设置')}</form>`)
+    <p>仅用于自动接码/账号工具访问 OpenAI 时走代理，不影响供应商取号通道。多个节点时每个账号固定用一个（一号一 IP），节点连接或 TLS 握手失败会自动换下一个节点重试；连续失败 3 次的节点冷却 5 分钟。建议使用非香港的独享住宅或自建节点。</p>${submit('保存代理设置')}</form>`+
+    '<div class="tools"><button type="button" class="outline" data-action="proxyCheck">检测代理节点</button></div><div id="proxyStatus">'+proxyStatusHtml(d.proxyNodes||[])+'</div>')
     +panel('BadgeDollarSign','价格区间（全局）',`<form id="settings-price"><input type="hidden" name="section" value="price"><div class="fields">
     <label>手动接码最低价（美元，留空不限）<input name="price_manual_min" type="number" min="0" step="0.000001" placeholder="留空不限" value="${e(d.price_manual_min||'')}"></label>
     <label>手动接码最高价（美元，留空不限）<input name="price_manual_max" type="number" min="0" step="0.000001" placeholder="留空不限" value="${e(d.price_manual_max||'')}"></label>
@@ -145,16 +149,17 @@ function settings(){
     <p>全局生效，对所有前台项目和国家统一按区间筛选上游报价：低于最低价或高于最高价的号码不采购。手动接码用于接码工作台，自动接码用于 GPT 手机号验证（最高价留空时按默认 0.5 美元兜底）。</p>${submit('保存价格区间')}</form>`)
     +panel('Smartphone','GPT 手机号验证',`<form id="settings-phone"><input type="hidden" name="section" value="phone"><div class="fields">
     <label class="tick"><input type="checkbox" name="phone_verify" ${d.phone_verify?'checked':''}>开启手机号验证自动接码</label>
-    ${field('phone_service','服务代码','例如 dr（灰熊 OpenAI 项目代码）',d.phone_service||'')}
+    ${select('phone_channel','手机验证通道',`<option value="code"${(d.phone_channel||'code')==='code'?' selected':''}>灰熊 / 兼容接口（按服务代码）</option><option value="haha_us"${d.phone_channel==='haha_us'?' selected':''}>haha · 美国实卡</option><option value="haha_intl"${d.phone_channel==='haha_intl'?' selected':''}>haha · 国际随机</option><option value="both"${d.phone_channel==='both'?' selected':''}>两者都用（按价格自动选）</option>`)}
+    ${field('phone_service','服务代码（仅灰熊 / 兼容接口使用）','例如 dr（灰熊 OpenAI 项目代码）',d.phone_service||'')}
     ${field('phone_wait','单号等待秒数','60',d.phone_wait??60,'type="number" min="10" max="600"')}
     ${field('phone_max','最多购买号码数','5',d.phone_max||5,'type="number" min="1" max="200"')}
     </div>
-    <p>仅用于 GPT 自动接码的手机号验证；采购价按「价格区间（全局）→ 自动接码」筛选。同一国家内接不到码会按价格从低到高升档（不超过自动接码最高价），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
+    <p>仅用于 GPT 自动接码的手机号验证；选 haha 渠道时无需服务代码，直接按 haha 各渠道报价取号（成本用 haha 通道的每次成本/分渠道成本）。采购价按「价格区间（全局）→ 自动接码」筛选。同一国家内接不到码会按价格从低到高升档（不超过自动接码最高价），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
     +panel('Zap','资源与并发',`<form id="settings-concurrency"><input type="hidden" name="section" value="concurrency"><div class="fields">
     ${field('auto_concurrency','自动接码并发数（资源数）','默认 3',d.auto_concurrency??3,'type="number" min="1" max="20"')}
     ${field('tools_concurrency','账号工具并发数（资源数）','默认 3',d.tools_concurrency??3,'type="number" min="1" max="20"')}
     </div>
-    <p>资源数就是并发数：进行中 = 正在占名额处理的账号，空闲 = 资源数 − 进行中，排队 = 等待名额的账号。修改后下一次轮询生效，调小不打断正在跑的账号。</p>${submit('保存并发设置')}</form>`)
+    <p>资源数就是并发数：进行中 = 正在占名额处理的账号，空闲 = 资源数 − 进行中，排队 = 等待名额的账号。修改后下一次轮询生效，调小不打断正在跑的账号。开启代理池时，自动接码实际并发不超过节点数 × 2（每个账号固定一个节点）。</p>${submit('保存并发设置')}</form>`)
 }
 
 
@@ -845,6 +850,7 @@ document.addEventListener('click',ev=>{
     else if(action==='directory'){const r=await post('directory',{id,force:true});notify('已同步 '+r.services.length+' 个项目、'+r.countries.length+' 个国家')}
     else if(action==='manual')await post('manual',{id})
     else if(action==='balance'){const r=await post('balance',{id});notify('当前余额 $'+r.balance+(r.wallets?.length?'（'+r.wallets.map(w=>w.label+' '+w.available+' 次').join('，')+'）':''))}
+    else if(action==='proxyCheck'){const r=await post('proxyCheck',{});const box=$('#proxyStatus');if(box)box.innerHTML=proxyStatusHtml(r.map(x=>({url:x.url,ok:x.ok,error:x.error||'',lastAt:Date.now(),fails:x.ok?0:1})));notify(r.length?'检测完成：'+r.filter(x=>x.ok).length+' / '+r.length+' 个节点可用':'未配置代理节点')}
     else if(action==='week'){range={from:new Date(Date.parse(d.today)-(Number(id)-1)*86400000).toISOString().slice(0,10),to:d.today};return refresh()}
     else if(action==='csv')return saveText('核销日报-'+d.to+'.csv','\uFEFF日期,次数,收入,采购成本,支出,利润\r\n'+d.summary.map(x=>[x.day,x.count,...[x.sales,x.spend,x.expense,x.profit].map(v=>(v/100).toFixed(2))].join(',')).join('\r\n'))
     else if(action==='sync'){const r=await post('sync',{id});notify('报价 '+usd(r.cost)+'，上游库存 '+r.stock)}

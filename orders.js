@@ -67,12 +67,18 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     const fx=r.plan?settings().fx:r.fx
     let choice={pid:r.pid,provider:r.provider,localService:r.service,localCountry:r.country,project:{name:r.name},region:{name:r.region}}
     let cap=r.cap,min=0
+    let cands=[choice]
     if(r.plan){
       check(b.revision===r.revision,'卡片状态有变化，请重新验证')
       check(!b.country||r.plan.manual,'当前套餐仅支持自动分配')
       const rows=await availability(r,fx)
-      choice=rows.find(x=>x.service===b.service&&(!b.country||x.country===b.country))
-      check(choice,'该项目或地区暂不可用，请重新选择')
+      const seen=new Set()
+      const take=x=>{const k=[x.pid,x.localService,x.localCountry,x.cost].join('|');if(seen.has(k))return false;seen.add(k);return true}
+      cands=rows.filter(x=>x.service===b.service&&(!b.country||x.country===b.country)).filter(take)
+      // 换号时原国家没货：自动按价格换同项目下的其他国家/档位，都拿不到才退回
+      if(!cands.length&&swap)cands=rows.filter(x=>x.service===b.service).filter(take)
+      check(cands.length,'该项目或地区暂不可用，请重新选择')
+      choice=cands[0]
       cap=choice.cap||cap
       min=choice.min||0
     }
@@ -99,18 +105,27 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
         r.id,choice.project.name,choice.region.name,now,fx,choice.pid,choice.provider,b.service||'',b.country||'').lastInsertRowid
     })
     if(!orderId)return
-    try{
-      const a=await source(choice.pid).buy({service:choice.localService,country:choice.localCountry,cap,min})
-      transaction(()=>{
-        run(`UPDATE orders SET state='waiting',ref=?,cost=?,phone=? WHERE id=?`,a.ref,a.cost,encrypt(a.phone),orderId)
-        const received=Date.now()
-        run(`UPDATE cards SET state='waiting',firstAt=coalesce(firstAt,?),ref=?,phone=?,cost=?,expires=?,last=?,cancelAt=? WHERE id=?`,
-          received,a.ref,encrypt(a.phone),a.cost,now+a.ttl,received,received+(a.cancelDelay??0),r.id)
-      })
-    }catch(e){
-      const declined=e instanceof Declined
-      settle({...r,orderId},{state:declined?'declined':'review',note:e instanceof Problem?e.message:'下单结果不明'})
-      if(declined)throw new Problem('当前没有可分配的号码，本次未扣次数，请重新验证')
+    // 从最低价档位开始下单（上限锁到该档价格），上游没号再逐档往上试，不超过价格区间
+    for(let i=0;i<cands.length;i++){
+      const pick=cands[i]
+      if(i>0)run('UPDATE orders SET pid=?,provider=?,project=?,region=?,svc=?,ctry=? WHERE id=?',
+        pick.pid,pick.provider,pick.project.name,pick.region.name,b.service||'',b.country||'',orderId)
+      try{
+        const a=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:r.plan?pick.cost:cap,min})
+        transaction(()=>{
+          run(`UPDATE orders SET state='waiting',ref=?,cost=?,phone=? WHERE id=?`,a.ref,a.cost,encrypt(a.phone),orderId)
+          const received=Date.now()
+          run(`UPDATE cards SET state='waiting',firstAt=coalesce(firstAt,?),ref=?,phone=?,cost=?,expires=?,last=?,cancelAt=? WHERE id=?`,
+            received,a.ref,encrypt(a.phone),a.cost,now+a.ttl,received,received+(a.cancelDelay??0),r.id)
+        })
+        return
+      }catch(e){
+        const declined=e instanceof Declined
+        if(declined&&i<cands.length-1)continue
+        settle({...r,orderId},{state:declined?'declined':'review',note:e instanceof Problem?e.message:'下单结果不明'})
+        if(declined)throw new Problem('当前没有可分配的号码，本次未扣次数，请重新验证')
+        return
+      }
     }
   }
   const polling=new Set()
@@ -225,6 +240,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       firstDays:plan?.validity==='first'&&!until?plan.days:0,
       manual:!!plan?.manual,custom:!!plan,locked,
       serverTime:now,state:!visible&&state==='done'?'expired':state,
+      note:(state==='refunded'||state==='fresh')&&card.note?String(card.note).slice(0,120):'',
       phone:visible?decrypt(card.phone):'',sms:visible?decrypt(card.sms):''}
     if(canUse&&plan&&b.inspect){
       try{

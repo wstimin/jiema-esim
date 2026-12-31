@@ -1,5 +1,5 @@
 import {DatabaseSync} from 'node:sqlite'
-import {gptLogin,PhoneRejectedError} from './gpt.js'
+import {gptLogin,PhoneRejectedError,proxyProbe} from './gpt.js'
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
 import {crc32} from 'node:zlib'
 import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
@@ -23,6 +23,16 @@ function serviceOf(b) {
   check(/^[a-zA-Z0-9_-]+$/.test(service) && /^\d+$/.test(country),'请填写服务代码及数字国家代码')
   return {service,country}
 }
+// 代理池：每行一个 http:// 或 socks5:// 节点；按账号固定分配，节点失败自动换下一个
+const PROXY_PROTOCOLS=['http:','https:','socks5:','socks5h:','socks:']
+function proxyPool(raw){return [...new Set(String(raw||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean))]}
+function proxyFailure(e){
+  if(!e)return false
+  if(e.proxyConnect)return true
+  return /TLS|socket hang up|ECONNRESET|ETIMEDOUT|EPIPE|ENOTFOUND|ECONNREFUSED|proxy|代理|timeout/i.test(String(e.message||e))
+}
+// 自动接码手机验证通道：code=按服务代码（灰熊/兼容），haha_us/haha_intl=只走 haha 指定渠道，both=两者按价格自动选
+const PHONE_CHANNELS=['code','haha_us','haha_intl','both']
 // haha 通道配置（加密存于 sources.secret）：{key,cost,costs,threshold,cdks}
 function hahaConfig(raw,prev={}){
   let c
@@ -74,7 +84,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     "INSERT OR IGNORE INTO entrance VALUES(1,'admin');" +
     "CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL)")
   const slug=()=>one('SELECT slug FROM entrance').slug
-  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_cap,phone_wait,phone_max,auto_concurrency,tools_concurrency,buy_url,tools_enabled,tools_cdk,tools_price,api_doc,price_manual_min,price_manual_max,price_auto_min,price_auto_max FROM settings')
+  const settings=()=>one('SELECT brand,contact,notice,fx,auto_proxy,auto_proxy_type,auto_proxy_enabled,phone_verify,phone_service,phone_channel,phone_cap,phone_wait,phone_max,auto_concurrency,tools_concurrency,buy_url,tools_enabled,tools_cdk,tools_price,api_doc,price_manual_min,price_manual_max,price_auto_min,price_auto_max FROM settings')
   check(decrypt(one('SELECT proof FROM settings').proof)==='mayu','数据库密钥不匹配')
   // Existing installations may still have the retired test provider.
   db.exec(`UPDATE sources SET enabled=0 WHERE kind='demo';
@@ -98,6 +108,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('settings','auto_proxy_enabled INTEGER DEFAULT 0')
   add('settings','phone_verify INTEGER DEFAULT 0')
   add('settings','phone_service TEXT')
+  add('settings','phone_channel TEXT')
   add('settings','phone_cap TEXT')
   add('settings','phone_wait INTEGER DEFAULT 60')
   add('settings','phone_max INTEGER DEFAULT 5')
@@ -182,6 +193,45 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   const catalogUnits=()=>[...projects.index().list,...registry.index().list.filter(x=>x.kind==='countries')]
   const listings=market({source,all,run,one,registry,projects})
   const orders=openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check})
+  // ---------- 自动接码/账号工具代理池 ----------
+  const proxyHealth=new Map()
+  function proxyList(){
+    const row=one('SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1')
+    return row?.auto_proxy_enabled?proxyPool(row.auto_proxy):[]
+  }
+  // 一号一 IP：按账号哈希固定节点，失败重试时依次换下一个；冷却中的节点跳过（全部冷却时退回全量）
+  function proxyFor(pool,key,attempt=0){
+    if(!pool.length)return null
+    const now=Date.now()
+    const live=pool.filter(u=>{const h=proxyHealth.get(u);return !h||!h.until||h.until<=now})
+    const list=live.length?live:pool
+    let h=0
+    for(const ch of String(key||''))h=(h*31+ch.charCodeAt(0))>>>0
+    return list[(h+attempt)%list.length]
+  }
+  function markProxy(url,ok,error){
+    if(!url)return
+    const h=proxyHealth.get(url)||{fails:0}
+    if(ok){h.fails=0;h.until=0}
+    else{h.fails=(h.fails||0)+1;if(h.fails>=3)h.until=Date.now()+5*60000}
+    h.ok=!!ok;h.lastAt=Date.now();h.error=ok?'':String(error||'').slice(0,120)
+    proxyHealth.set(url,h)
+  }
+  let probeBusy=false,probeAt=0
+  async function proxyProbeAll(force=false){
+    if(probeBusy||(!force&&Date.now()-probeAt<300000))return []
+    probeBusy=true;probeAt=Date.now()
+    try{
+      const pool=proxyList()
+      const out=[]
+      for(const url of pool.slice(0,50)){
+        const r=await proxyProbe(url)
+        markProxy(url,r.ok,r.error)
+        out.push({url,...r})
+      }
+      return out
+    }finally{probeBusy=false}
+  }
   function catalog(){
     const products=all("SELECT g.id,g.name,g.region,g.price,g.stock,g.synced FROM goods g LEFT JOIN sources p ON g.pid=p.id WHERE g.enabled=1 AND (g.pid IS NULL OR (p.kind!='demo' AND (g.plan IS NOT NULL OR p.enabled=1))) ORDER BY g.id DESC")
     const {brand,contact,notice,buy_url,tools_enabled,tools_cdk,api_doc}=settings()
@@ -246,6 +296,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const view=String(b.view||'')
         const want=(...names)=>!view||names.includes(view)
         const out={...settings(),slug:slug(),strategy:registry.strategy(),
+          proxyNodes:proxyList().map(url=>{const h=proxyHealth.get(url)||{};return {url,ok:h.ok??null,error:h.error||'',lastAt:h.lastAt||0,fails:h.fails||0}}),
           sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced,secret FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id").map(s=>{
             const {secret,...rest}=s
             if(s.kind!=='haha')return rest
@@ -318,13 +369,17 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           run('UPDATE settings SET brand=?,contact=?,notice=?,fx=?,buy_url=?,api_doc=?',field(b.brand,16),contact,notice,fx,buyUrl,b.api_doc?1:0)
         }
         if(section==='all'||section==='proxy'){
-          const proxy=typeof b.auto_proxy==='string'?b.auto_proxy.trim():''
-          check(proxy.length<=500,'代理地址过长')
-          if(proxy){
+          // 代理池：每行一个节点，最多 100 个
+          const lines=proxyPool(b.auto_proxy)
+          check(lines.length<=100,'代理节点最多 100 个')
+          for(const line of lines){
+            check(line.length<=300,'单个代理地址过长')
             let u
-            try{u=new URL(proxy)}catch{throw new Problem('代理地址格式有误，示例 http://user:pass@ip:port 或 socks5://user:pass@ip:port')}
-            check(['http:','https:','socks5:','socks5h:','socks:'].includes(u.protocol),'代理地址仅支持 http 或 socks5')
+            try{u=new URL(line)}catch{throw new Problem('代理地址格式有误，示例 http://user:pass@ip:port 或 socks5://user:pass@ip:port')}
+            check(PROXY_PROTOCOLS.includes(u.protocol),'代理地址仅支持 http 或 socks5')
           }
+          const proxy=lines.join('\n')
+          check(proxy.length<=20000,'代理地址过长')
           const proxyType=['dynamic','static'].includes(b.auto_proxy_type)?b.auto_proxy_type:'dynamic'
           const proxyEnabled=b.auto_proxy_enabled?1:0
           run('UPDATE settings SET auto_proxy=?,auto_proxy_type=?,auto_proxy_enabled=?',proxy,proxyType,proxyEnabled)
@@ -332,9 +387,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         if(section==='all'||section==='phone'){
           const phoneVerify=b.phone_verify?1:0
           const phoneService=typeof b.phone_service==='string'?b.phone_service.trim().slice(0,24):''
+          const phoneChannel=PHONE_CHANNELS.includes(b.phone_channel)?b.phone_channel:'code'
           const phoneWait=Math.max(10,Math.min(600,Math.round(Number(b.phone_wait)||60)))
           const phoneMax=Math.max(1,Math.min(200,Math.round(Number(b.phone_max)||5)))
-          run('UPDATE settings SET phone_verify=?,phone_service=?,phone_wait=?,phone_max=?',phoneVerify,phoneService,phoneWait,phoneMax)
+          run('UPDATE settings SET phone_verify=?,phone_service=?,phone_channel=?,phone_wait=?,phone_max=?',phoneVerify,phoneService,phoneChannel,phoneWait,phoneMax)
         }
         if(section==='price'||(section==='all'&&['price_manual_min','price_manual_max','price_auto_min','price_auto_max'].some(k=>b[k]!==undefined))){
           const usd=(v,label)=>{
@@ -408,6 +464,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         run('UPDATE goods SET plan=? WHERE id=?',JSON.stringify({...plan,manual:!plan.manual}),id)
         break
       }
+      case 'proxyCheck':return proxyProbeAll(true)
       case 'balance':{
         const api=source(id)
         return api.balance().then(async balance=>{
@@ -726,7 +783,12 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const jobs=all('SELECT id,token,status,total,success,fail,created,finished FROM auto_jobs WHERE cdk_hash=? ORDER BY id DESC LIMIT 50',hash)
     return jobs
   }
-  const autoConcurrency=()=>clampConc(one('SELECT auto_concurrency FROM settings WHERE id=1')?.auto_concurrency,3)
+  const autoConcurrency=()=>{
+    const base=clampConc(one('SELECT auto_concurrency FROM settings WHERE id=1')?.auto_concurrency,3)
+    // 开启代理池时并发不超过节点数×2，避免单个 IP 高并发触发风控
+    const pool=proxyList()
+    return pool.length?Math.max(1,Math.min(base,pool.length*2)):base
+  }
   let autoActive = 0
   const autoCodeWaiters = new Map()
   const AUTO_CODE_WAIT_MS = 600000
@@ -770,23 +832,32 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   // ---------- GPT 手机号验证 ----------
   const phoneCfg=()=>{
-    const r=one('SELECT phone_verify,phone_service,phone_wait,phone_max FROM settings WHERE id=1')||{}
+    const r=one('SELECT phone_verify,phone_service,phone_channel,phone_wait,phone_max FROM settings WHERE id=1')||{}
     const range=priceRange(one,'auto')
     const cap=range.max||500000
-    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),cap,min:range.min,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(200,Number(r.phone_max)||5))}
+    return {enabled:!!r.phone_verify,service:String(r.phone_service||'').trim(),channel:PHONE_CHANNELS.includes(r.phone_channel)?r.phone_channel:'code',cap,min:range.min,wait:Math.max(10,Math.min(600,Number(r.phone_wait)||60)),max:Math.max(1,Math.min(200,Number(r.phone_max)||5))}
   }
   async function phoneBuy(jobId,accountId,cfg,attempt){
-    check(cfg.service,'未配置手机验证服务代码')
-    const sources=all("SELECT id FROM sources WHERE enabled=1 AND kind!='demo'")
+    const channel=PHONE_CHANNELS.includes(cfg.channel)?cfg.channel:'code'
+    const useCode=channel==='code'||channel==='both'
+    const useHaha=channel!=='code'
+    check(!useCode||cfg.service,'未配置手机验证服务代码')
+    const sources=all("SELECT id,kind FROM sources WHERE enabled=1 AND kind!='demo'")
     const cands=[]
     for(const s of sources){
+      const haha=s.kind==='haha'
+      if(haha?!useHaha:!useCode)continue
+      // haha 没有服务代码，用固定伪服务 haha 查各渠道报价；灰熊/兼容接口按手机验证服务代码查
+      const service=haha?'haha':cfg.service
       let rows=[]
-      try{rows=await listings.prices(s.id,cfg.service)}catch{continue}
+      try{rows=await listings.prices(s.id,service)}catch{continue}
       // 按管理后台「前台项目」里设置的允许国家过滤；项目未设国家范围时不限制
-      const proj=projects.lookup(s.id,cfg.service)
+      const proj=projects.lookup(s.id,service)
       const allowed=proj&&proj.regions&&proj.regions.length?new Set(proj.regions):null
       for(const r of rows||[]){
-        if(!r||r.service!==cfg.service)continue
+        if(!r||r.service!==service)continue
+        if(haha&&channel==='haha_us'&&r.country!=='haha:us')continue
+        if(haha&&channel==='haha_intl'&&r.country!=='haha:international')continue
         if(!(r.stock>0))continue
         if(!(r.cost>0&&r.cost<=cfg.cap))continue
         // 全局自动接码价格区间：低于下限的档位不买
@@ -955,25 +1026,39 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         try{
           if(password||secret||smsUrl){
             // GPT 流程：协议登录 -> 邮箱验证码(接码地址) -> 手机号验证(如需要) -> 换取令牌
-            const proxyRow=one("SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1")
-            const proxy=proxyRow?.auto_proxy_enabled&&proxyRow.auto_proxy?.trim()?proxyRow.auto_proxy.trim():null
+            const pool=proxyList()
             const cfg=phoneCfg()
+            let phoneUsed=false
             const phone=cfg.enabled?{
               start:Number(acc.phone_attempts||0),max:cfg.max,
-              buy:attempt=>phoneBuy(job.id,acc.id,cfg,attempt),
+              buy:attempt=>{phoneUsed=true;return phoneBuy(job.id,acc.id,cfg,attempt)},
               waitCode:order=>phoneWaitCode(order,cfg.wait),
               done:(id,code)=>run('UPDATE phone_orders SET state=?,code=?,finished=? WHERE id=?','done',code,Date.now(),id),
               fail:(id,note)=>run('UPDATE phone_orders SET state=?,note=?,finished=? WHERE id=?','to_refund',String(note||'').slice(0,120),Date.now(),id)
             }:null
-            const out=await login({
-              email:acc.account,password,secret,proxy,phone,
-              getCode:async()=>{
-                if(smsUrl){const c=await smsCode(smsUrl,{wait:true});if(c)return c}
-                manualCode=true
-                return await waitAutoCode(job.id,acc.id)
-              },
-              onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
-            })
+            // 一号一 IP：同一账号固定节点；代理/TLS 失败且还没买号时自动换下一个节点重试
+            const tries=Math.max(1,pool.length)
+            let out=null
+            for(let attempt=0;attempt<tries;attempt++){
+              const proxy=proxyFor(pool,acc.account,attempt)
+              try{
+                out=await login({
+                  email:acc.account,password,secret,proxy,phone,
+                  getCode:async()=>{
+                    if(smsUrl){const c=await smsCode(smsUrl,{wait:true});if(c)return c}
+                    manualCode=true
+                    return await waitAutoCode(job.id,acc.id)
+                  },
+                  onStep:s=>run('UPDATE auto_accounts SET result=? WHERE id=?',String(s).slice(0,80),acc.id)
+                })
+                if(proxy)markProxy(proxy,true)
+                break
+              }catch(e){
+                if(proxy)markProxy(proxy,false,e?.message)
+                if(phoneUsed||attempt>=tries-1||!proxyFailure(e))throw e
+                run('UPDATE auto_accounts SET result=? WHERE id=?','代理节点异常，换节点重试',acc.id)
+              }
+            }
             const nowDone=Date.now()
             if(card)bookAutoSuccess(card.id,acc.id,planUses,acc.account,nowDone)
             run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
@@ -1351,8 +1436,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     return '\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'
   }
   async function toolsRunAccount(job,acc){
-    const proxyRow=one('SELECT auto_proxy,auto_proxy_enabled FROM settings WHERE id=1')
-    const proxy=proxyRow?.auto_proxy_enabled&&proxyRow.auto_proxy?.trim()?proxyRow.auto_proxy.trim():null
+    const proxy=proxyFor(proxyList(),acc.email||acc.id,0)
     const password=acc.password?decrypt(acc.password):''
     const secret=acc.secret?decrypt(acc.secret):''
     const onStep=s=>{try{run('UPDATE tools_accounts SET step=? WHERE id=?',String(s).slice(0,80),acc.id)}catch{}}
@@ -1482,6 +1566,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       phoneRefundProcess().catch(()=>{})
       toolsProcess().catch(()=>{})
       hahaProcess().catch(()=>{})
+      if(proxyList().length)proxyProbeAll().catch(()=>{})
       await orders.tick()
       if(++tickCount%100===0){try{db.exec('PRAGMA wal_checkpoint(PASSIVE)')}catch{}}
     }finally{tickBusy=false}

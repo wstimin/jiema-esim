@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {randomBytes} from 'node:crypto'
 import {openStore} from '../store.js'
 import {fakeVendor} from './vendor.mjs'
+import {Declined} from '../providers.js'
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function until(fn,ms=3000){
@@ -30,7 +31,7 @@ function bandFixture(t,tiers){
 }
 const CARD={uses:3,price:15,name:'三次卡',count:1,validity:'forever',manual:true,allServices:true,allCountries:true}
 
-test('全局手动价格区间：区间外的档位不选，区间内取最低，下单上限为区间上限',async t=>{
+test('全局手动价格区间：区间外的档位不选，区间内取最低，下单上限锁到最低档',async t=>{
   const tiers=[{service:'mail',country:'12',stock:5,cost:50000},{service:'mail',country:'12',stock:5,cost:200000},{service:'mail',country:'12',stock:5,cost:400000}]
   const {store,admin,log}=bandFixture(t,tiers)
   await admin('directory',{id:1})
@@ -42,8 +43,8 @@ test('全局手动价格区间：区间外的档位不选，区间内取最低�
   assert.equal(view.countries.length,1)
   assert.equal(view.countries[0].stock,5)
   await store.redeem({code,claim:true,revision:0,service:'mail',country:'12'})
-  // 0.05 被下限挡掉、0.40 被上限挡掉；下单传给上游的最高价就是区间上限 0.30
-  assert.deepEqual(log[0],['buy','mail','12',300000])
+  // 0.05 被下限挡掉、0.40 被上限挡掉；下单上限锁到最低档 0.20
+  assert.deepEqual(log[0],['buy','mail','12',200000])
 })
 
 test('全局手动价格区间只设下限时只挡掉低于下限的档位，上限不限',async t=>{
@@ -57,7 +58,8 @@ test('全局手动价格区间只设下限时只挡掉低于下限的档位，�
   // 0.05 被下限挡掉；0.20 和 0.40 都在区间内
   assert.equal(view.countries[0].stock,10)
   await store.redeem({code,claim:true,revision:0,service:'mail',country:'12'})
-  assert.deepEqual(log[0],['buy','mail','12',99999000000])
+  // 区间内最低档是 0.20，下单上限锁到 0.20 而不是整个区间
+  assert.deepEqual(log[0],['buy','mail','12',200000])
 })
 
 test('全局价格区间下限高于上限或格式有误会被拒绝',async t=>{
@@ -168,4 +170,66 @@ test('账号工具并发数可设，作业返回统计',async t=>{
   assert.equal(typeof job.stats.running,'number')
   assert.equal(typeof job.stats.free,'number')
   assert.equal(typeof job.stats.queued,'number')
+})
+
+test('下单从最低档开始，没号时逐档往上试',async t=>{
+  const tiers=[{service:'mail',country:'12',stock:5,cost:50000},{service:'mail',country:'12',stock:5,cost:200000},{service:'mail',country:'12',stock:5,cost:400000}]
+  const caps=[]
+  const store=openStore(':memory:',randomBytes(32),()=>{
+    const mock=fakeVendor()
+    return {
+      directory:async()=>({services:[{code:'mail',name:'邮箱'}],countries:[{code:'12',name:'美国'}]}),
+      prices:async()=>tiers.map(x=>({...x})),
+      buy:async b=>{caps.push(b.cap);if(b.cap<400000)throw new Declined('当前库存不足或成本超过上限');return {...await mock.buy({country:'12'}),cost:400000}},
+      poll:async ref=>mock.poll(ref),
+      cancel:async ref=>mock.cancel(ref)
+    }
+  })
+  t.after(()=>store.close())
+  store.admin('source',{kind:'grizzly',name:'通道1',secret:'test'})
+  await store.admin('directory',{id:1})
+  store.admin('project',{name:'邮箱',enabled:true,regions:['12'],links:[{pid:1,local:'mail',active:true}]})
+  store.admin('settings',{section:'price',price_manual_min:'0.1',price_manual_max:'0.5'})
+  const [code]=store.admin('createCards',CARD).codes
+  const r=await store.redeem({code,claim:true,revision:0,service:'mail',country:'12'})
+  assert.deepEqual(caps,[200000,400000],'先按最低档 0.20 下单，上游没号再升到 0.40')
+  assert.equal(r.state,'waiting')
+  assert.equal(store.admin('overview',{view:'orders'}).ledger[0].cost,400000)
+})
+
+test('换号时原国家没货自动换同项目其他国家',async t=>{
+  let now=Date.parse('2026-01-01T15:59:45Z')
+  t.mock.method(Date,'now',()=>now)
+  let stock12=true
+  const store=openStore(':memory:',randomBytes(32),()=>{
+    const mock=fakeVendor()
+    return {
+      directory:async()=>({services:[{code:'chat',name:'聊天'}],countries:[{code:'12',name:'美国'},{code:'16',name:'英国'}]}),
+      prices:async()=>[
+        ...(stock12?[{service:'chat',country:'12',stock:5,cost:200000}]:[]),
+        {service:'chat',country:'16',stock:5,cost:150000}
+      ],
+      buy:async b=>{const x=await mock.buy({country:b.country});return {...x,cost:b.country==='16'?150000:200000}},
+      poll:async()=>({state:'waiting'}),
+      cancel:async ref=>mock.cancel(ref)
+    }
+  })
+  t.after(()=>store.close())
+  store.admin('source',{kind:'grizzly',name:'通道1',secret:'test'})
+  await store.admin('directory',{id:1})
+  store.admin('project',{name:'聊天',enabled:true,regions:[],links:[{pid:1,local:'chat',active:true}]})
+  const [code]=store.admin('createCards',{...CARD,manual:true}).codes
+  // 用户选美国：第一次取到美国号
+  const r=await store.redeem({code,claim:true,revision:0,service:'chat',country:'12'})
+  assert.equal(r.state,'waiting')
+  assert.match(r.phone,/^\+1 202/)
+  // 美国没货后点取消并换号：自动换到英国号，不用用户重新选
+  stock12=false
+  await store.redeem({code,switch:true,revision:r.revision})
+  now+=61000 // 超过 60 秒报价缓存，换号时重新拉价发现美国没货
+  await store.tick()
+  const cur=await store.redeem({code})
+  assert.equal(cur.state,'waiting')
+  assert.match(cur.phone,/^\+44/,'自动换到同项目的其他国家')
+  assert.equal(cur.used,0)
 })

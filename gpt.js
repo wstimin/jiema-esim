@@ -3,6 +3,7 @@
 import {request as httpRequest} from 'node:http'
 import {request as httpsRequest} from 'node:https'
 import net from 'node:net'
+import tls from 'node:tls'
 import {createHash, createHmac, randomBytes, randomUUID} from 'node:crypto'
 import {execFile} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
@@ -647,6 +648,44 @@ export async function gptLogin({ email, password, secret, proxy, getCode, onStep
   step('打开 GPT 登录')
   const out = await loginFlow({ email, password, totpSecret: totpLike ? clean : '', proxy, getCode, step, phone })
   return { tokens: out.tokens, code: out.code, mode: 'login' }
+}
+
+// 代理连通性检测：经代理连到 chatgpt.com:443 并完成 TLS 握手，返回耗时或失败原因
+export function proxyProbe(proxy,{host='chatgpt.com',port=443,timeout=10000}={}){
+  return new Promise(resolve=>{
+    const started=Date.now()
+    let done=false,socket=null
+    const finish=(ok,error)=>{
+      if(done)return
+      done=true
+      clearTimeout(timer)
+      try{socket&&socket.destroy()}catch{}
+      resolve({ok,ms:Date.now()-started,...(error?{error:String(error.message||error).slice(0,120)}:{})})
+    }
+    const timer=setTimeout(()=>finish(false,new Error('timeout')),timeout)
+    const handshake=tun=>{
+      socket=tun
+      const t=tls.connect({socket:tun,servername:host},()=>finish(true))
+      socket=t
+      t.on('error',e=>finish(false,e))
+    }
+    try{
+      if(/^socks/i.test(String(proxy).trim())){
+        socks5Tunnel(proxy,host,port,timeout).then(handshake,e=>finish(false,e))
+      }else{
+        const p=new URL(proxy)
+        const auth=p.username?'Basic '+Buffer.from(decodeURIComponent(p.username)+':'+decodeURIComponent(p.password)).toString('base64'):null
+        const tunnel=httpRequest({host:p.hostname,port:Number(p.port||80),method:'CONNECT',path:host+':'+port,headers:auth?{'Proxy-Authorization':auth}:{}})
+        tunnel.setTimeout(timeout,()=>{tunnel.destroy();finish(false,new Error('proxy timeout'))})
+        tunnel.on('connect',(res,tun)=>{
+          if(res.statusCode!==200){tun.destroy();finish(false,new Error('代理连接失败 '+res.statusCode));return}
+          handshake(tun)
+        })
+        tunnel.on('error',e=>finish(false,e))
+        tunnel.end()
+      }
+    }catch(e){finish(false,e)}
+  })
 }
 
 // 供账号工具（tools.js）复用的底层会话与认证步骤
