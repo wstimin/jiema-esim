@@ -59,9 +59,15 @@ test('tools login kind stores Codex tokens and exports sub2api / cpa formats', a
   assert.equal(f.type, 'codex'); assert.equal(f.access_token, accessToken); assert.equal(f.refresh_token, 'rt-1')
   assert.equal(f.account_id, 'acc-1'); assert.equal(f.email, 'a@b.com'); assert.equal(f.plan_type, 'plus')
 
-  const csv = await s.toolsExport(out.job_id, out.token, 'csv')
-  assert.match(csv, /邮箱登录/)
+  await assert.rejects(s.toolsExport(out.job_id, out.token, 'csv'), /不支持的导出格式/)
   assert.match(await s.toolsExport(out.job_id, out.token, 'txt'), /a@b\.com----pw/)
+  assert.match(await s.toolsExport(out.job_id, out.token), /a@b\.com----pw/, '默认导出 TXT')
+  const ck = await s.toolsExport(out.job_id, out.token, 'cockpit')
+  assert.equal(ck.filename, 'tools-job-' + out.job_id + '-cockpit.json')
+  const ckArr = JSON.parse(ck.body)
+  assert.equal(ckArr.length, 1); assert.equal(ckArr[0].email, 'a@b.com'); assert.equal(ckArr[0].auth_mode, 'oauth')
+  assert.equal(ckArr[0].account_id, 'acc-1'); assert.equal(ckArr[0].tokens.access_token, accessToken)
+  assert.equal(ckArr[0].tokens.refresh_token, 'rt-1')
 
   // HTTP download route returns the binary zip and JSON
   const server = createApp(s, randomBytes(16).toString('hex'))

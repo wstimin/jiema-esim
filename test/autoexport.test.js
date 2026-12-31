@@ -128,9 +128,14 @@ test('auto export: http routes for user and admin',async t=>{
   assert.equal(r6.status,200);assert.match(r6.headers.get('content-type'),/application\/json/)
   assert.equal(JSON.parse(await r6.text())[0].account_id,'acc-1')
   const r7=await fetch(base+'/api/admin/autoExport?job_id='+job.job_id+'&format=csv',{headers:{cookie}})
-  assert.equal(r7.status,200);assert.match(r7.headers.get('content-type'),/text\/csv/)
-  const admin=await s.adminAutoExport(job.job_id,'csv')
-  assert.match(admin.body,/账号,类型,手机号/)
+  assert.equal(r7.status,400,'CSV 导出已去掉')
+  const r8=await fetch(base+'/api/admin/autoExport?job_id='+job.job_id+'&format=txt',{headers:{cookie}})
+  assert.equal(r8.status,200);assert.match(r8.headers.get('content-type'),/text\/plain/)
+  const admin=await s.adminAutoExport(job.job_id,'txt')
+  assert.equal(admin.body,'a@b.com----pw----http://example.com/sms\n')
+  await assert.rejects(s.autoExport(job.job_id,job.token,'csv'),/不支持的导出格式/)
+  const def=await s.autoExport(job.job_id,job.token)
+  assert.equal(def.filename,'auto-job-'+job.job_id+'.txt')
 })
 test('auto export: txt lines in original submission format',async t=>{
   const tokens=sampleTokens()
@@ -141,7 +146,7 @@ test('auto export: txt lines in original submission format',async t=>{
   assert.equal(txt.body,'a@b.com----pw----http://example.com/sms\n')
 })
 
-test('tools export: csv default and txt lines in submission format',async t=>{
+test('tools export: txt default, csv removed, conversion formats only for login',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'mayu-tools-export-'))
   const file=join(dir,'t.sqlite')
   const s=openStore(file,randomBytes(32))
@@ -153,7 +158,12 @@ test('tools export: csv default and txt lines in submission format',async t=>{
   db.close()
   const txt=await s.toolsExport(out.job_id,out.token,'txt')
   assert.equal(txt,'a@b.com----pw----NEWSECRET----http://example.com/code\n')
-  const csv=await s.toolsExport(out.job_id,out.token)
-  assert.match(csv,/操作/)
+  assert.equal(await s.toolsExport(out.job_id,out.token),txt,'默认格式为 TXT')
+  await assert.rejects(s.toolsExport(out.job_id,out.token,'csv'),/不支持的导出格式/)
   await assert.rejects(s.toolsExport(out.job_id,out.token,'nope'),/不支持的导出格式/)
+  // 开启2FA / 更换2FA / 换绑邮箱 不支持转换格式
+  await assert.rejects(s.toolsExport(out.job_id,out.token,'sub2api'),/仅邮箱转换格式任务支持该格式/)
+  await assert.rejects(s.toolsExport(out.job_id,out.token,'cpa'),/仅邮箱转换格式任务支持该格式/)
+  await assert.rejects(s.toolsExport(out.job_id,out.token,'cpa-text'),/仅邮箱转换格式任务支持该格式/)
+  await assert.rejects(s.toolsExport(out.job_id,out.token,'cockpit'),/仅邮箱转换格式任务支持该格式/)
 })

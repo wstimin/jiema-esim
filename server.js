@@ -101,9 +101,8 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(m==='POST'&&(mm=url.match(/^\/api\/v1\/auto\/jobs\/(\d+)\/confirm$/)))return ok(await store.autoConfirm({...body,job_id:Number(mm[1])}))
       if(m==='POST'&&(mm=url.match(/^\/api\/v1\/auto\/jobs\/(\d+)\/cancel$/)))return ok(await store.autoCancel({...body,job_id:Number(mm[1])}))
       if(m==='GET'&&(mm=url.match(/^\/api\/v1\/auto\/jobs\/(\d+)\/export$/))){
-        const id=Number(mm[1]),fmt=String(q.get('format')||'csv').toLowerCase()
+        const id=Number(mm[1]),fmt=String(q.get('format')||'txt').toLowerCase()
         const r=await store.autoExport(id,q.get('token')||'',fmt)
-        if(typeof r==='string')return ok({format:fmt,filename:'auto-job-'+id+'.csv',mime:'text/csv;charset=utf-8',encoding:'utf8',content:r})
         return ok({format:fmt,filename:r.filename,mime:r.type,encoding:Buffer.isBuffer(r.body)?'base64':'utf8',content:Buffer.isBuffer(r.body)?r.body.toString('base64'):r.body})
       }
       if(m==='GET'&&(mm=url.match(/^\/api\/v1\/tools\/jobs\/(\d+)$/))){
@@ -111,9 +110,9 @@ export function createApp(store,adminKey,secure=true,options={}) {
         return job?ok(job):fail(404,'作业不存在','not_found')
       }
       if(m==='GET'&&(mm=url.match(/^\/api\/v1\/tools\/jobs\/(\d+)\/export$/))){
-        const id=Number(mm[1]),fmt=String(q.get('format')||'csv').toLowerCase()
+        const id=Number(mm[1]),fmt=String(q.get('format')||'txt').toLowerCase()
         const r=await store.toolsExport(id,q.get('token')||'',fmt)
-        if(typeof r==='string')return ok({format:fmt,filename:'tools-job-'+id+'.'+(fmt==='txt'?'txt':'csv'),mime:fmt==='txt'?'text/plain;charset=utf-8':'text/csv;charset=utf-8',encoding:'utf8',content:r})
+        if(typeof r==='string')return ok({format:fmt,filename:'tools-job-'+id+'.txt',mime:'text/plain;charset=utf-8',encoding:'utf8',content:r})
         return ok({format:fmt,filename:r.filename,mime:r.type,encoding:Buffer.isBuffer(r.body)?'base64':'utf8',content:Buffer.isBuffer(r.body)?r.body.toString('base64'):r.body})
       }
       return fail(404,'接口不存在','not_found')
@@ -181,19 +180,18 @@ export function createApp(store,adminKey,secure=true,options={}) {
       // 自动接码 API（允许 GET，但查询作业必须携带作业凭证 token）
       if(url==='/api/auto/export'){
         const q=new URL(req.url,'http://x').searchParams
-        const fmt=String(q.get('format')||'csv').toLowerCase()
+        const fmt=String(q.get('format')||'txt').toLowerCase()
         const out=await store.autoExport(Number(q.get('job_id')),q.get('token'),fmt)
-        return sendDownload(res,typeof out==='string'?{filename:'auto-job-'+Number(q.get('job_id')||0)+'.csv',type:'text/csv;charset=utf-8',body:out}:out)
+        return sendDownload(res,out)
       }
       const autoJobMatch=url.match(/^\/api\/auto\/job\/(\d+)$/)
       if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
       if(url==='/api/tools/export'){
         const q=new URL(req.url,'http://x').searchParams
-        const fmt=String(q.get('format')||'csv').toLowerCase()
+        const fmt=String(q.get('format')||'txt').toLowerCase()
         const out=await store.toolsExport(Number(q.get('job_id')),q.get('token'),fmt)
         if(typeof out!=='string')return sendDownload(res,out)
-        if(fmt==='txt'){res.writeHead(200,{'Content-Type':'text/plain;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.txt"'});return res.end(out)}
-        res.writeHead(200,{'Content-Type':'text/csv;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.csv"'})
+        res.writeHead(200,{'Content-Type':'text/plain;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.txt"'})
         return res.end(out)
       }
       const toolsJobMatch=url.match(/^\/api\/tools\/job\/(\d+)$/)
@@ -206,7 +204,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
         const q=new URL(req.url,'http://x').searchParams
         const cookie=req.headers.cookie?.match(/(?:^|; *)mayu=([a-f0-9]+)/)?.[1]
         if(!cookie||!(sessions.get(sessionHash(cookie))>Date.now()))return json({error:'请登录管理后台'},401)
-        return sendDownload(res,store.adminAutoExport(Number(q.get('job_id')),String(q.get('format')||'csv').toLowerCase()))
+        return sendDownload(res,store.adminAutoExport(Number(q.get('job_id')),String(q.get('format')||'txt').toLowerCase()))
       }
       if(req.method!=='POST'||req.headers['content-type']!=='application/json'||
         (req.headers.origin && new URL(req.headers.origin).host!==req.headers.host))return json({error:'请求来源不匹配'},403)

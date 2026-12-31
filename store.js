@@ -1142,16 +1142,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,now,id)
     return {ok:true}
   }
-  function autoCsv(job){
-    const rows=all('SELECT account,type,phone,code,status,result,created,finished,tokens FROM auto_accounts WHERE job_id=? ORDER BY id',job.id)
-    const header='账号,类型,手机号,验证码,状态,结果,创建时间,完成时间,访问令牌,刷新令牌\n'
-    const body=rows.map(r=>{
-      let at='',rt=''
-      if(r.tokens){try{const t=JSON.parse(decrypt(r.tokens));at=t.access_token||'';rt=t.refresh_token||''}catch{}}
-      return [r.account,r.type||'auto',r.phone||'',r.code||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).concat([at,rt].map(v=>'"'+String(v).replace(/"/g,'""')+'"')).join(',')
-    }).join('\n')
-    return header+body
-  }
   // ---------- 账号导出：sub2api / CLIProxyAPI(cpa) / cockpit-tools ----------
   const EXPORT_CLIENT_ID='app_EMoamEEZ73f0CkXaXp7hrann'
   const rfc3339=ms=>new Date(ms).toISOString().replace(/\.\d{3}Z$/,'Z')
@@ -1291,14 +1281,12 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   async function autoExport(jobId,token,format){
     const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
     check(job,'作业不存在')
-    if(format&&format!=='csv')return autoExportFile(job,format)
-    return autoCsv(job)
+    return autoExportFile(job,String(format||'txt').toLowerCase())
   }
   function adminAutoExport(jobId,format){
     const job=one('SELECT * FROM auto_jobs WHERE id=?',Number(jobId))
     check(job,'作业不存在')
-    if(!format||format==='csv')return {filename:'auto-job-'+job.id+'.csv',type:'text/csv;charset=utf-8',body:autoCsv(job)}
-    return autoExportFile(job,format)
+    return autoExportFile(job,String(format||'txt').toLowerCase())
   }
   function adminAutoJobs(b){
     const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
@@ -1318,7 +1306,6 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const r=one('SELECT tools_enabled,tools_cdk,tools_price FROM settings WHERE id=1')||{}
     return {enabled:!!r.tools_enabled,cdk:!!r.tools_cdk,price:Number(r.tools_price||0)}
   }
-  const TOOL_KIND_LABELS={'2fa':'开启2FA',change2fa:'更换2FA',email:'换绑邮箱',login:'邮箱登录'}
   const toolsCardOf=code=>one('SELECT * FROM tools_cards WHERE hash=?',codeHash(String(code||'')))
   const codeWaiters=new Map()
   function waitForCode(accId,label='新邮箱验证码'){
@@ -1416,24 +1403,21 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   async function toolsExport(jobId,token,format){
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(jobId),String(token||''))
     check(job,'任务不存在')
-    const fmt=String(format||'csv').toLowerCase()
-    if(fmt==='sub2api'||fmt==='cpa'||fmt==='cpa-text'){
+    const fmt=String(format||'txt').toLowerCase()
+    if(fmt==='sub2api'||fmt==='cpa'||fmt==='cpa-text'||fmt==='cockpit'){
+      // 只有「邮箱转换格式」任务会拿到 OAuth 令牌，其他工具类型不支持转换格式
+      check(job.kind==='login','仅邮箱转换格式任务支持该格式')
       const records=toolsRecords(job.id),base='tools-job-'+job.id
       if(fmt==='sub2api')return {filename:base+'-sub2api.json',type:'application/json;charset=utf-8',body:JSON.stringify(sub2apiExport(records),null,2)+'\n'}
+      if(fmt==='cockpit')return {filename:base+'-cockpit.json',type:'application/json;charset=utf-8',body:JSON.stringify(cockpitExport(records),null,2)+'\n'}
       const files=cpaFiles(records)
       if(fmt==='cpa-text')return {filename:base+'-cpa.jsonl',type:'application/x-ndjson;charset=utf-8',body:files.map(f=>f.line).join('\n')+(files.length?'\n':'')}
       return {filename:base+'-cpa.zip',type:'application/zip',body:zipStore(files)}
     }
+    if(fmt!=='txt')throw new Problem('不支持的导出格式')
     const rows=all('SELECT kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',job.id)
-    if(fmt==='txt'){
-      const lines=rows.filter(r=>r.status==='done'&&r.result).map(r=>r.result)
-      return lines.join('\n')+(lines.length?'\n':'')
-    }
-    if(fmt!=='csv')throw new Problem('不支持的导出格式')
-    const header=['操作','邮箱','新邮箱','状态','结果','创建时间','完成时间']
-    const label=k=>TOOL_KIND_LABELS[k]||TOOL_KIND_LABELS['2fa']
-    const lines=rows.map(r=>[label(r.kind),r.email,r.new_email||'',r.status,r.result||'',new Date(r.created).toISOString(),r.finished?new Date(r.finished).toISOString():''].map(csvCell).join(','))
-    return '\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'
+    const lines=rows.filter(r=>r.status==='done'&&r.result).map(r=>r.result)
+    return lines.join('\n')+(lines.length?'\n':'')
   }
   async function toolsRunAccount(job,acc){
     const proxy=proxyFor(proxyList(),acc.email||acc.id,0)

@@ -303,14 +303,16 @@ function paintMs(root){
   }
 }
 const TOOLS_EXPORT_EXT=EXPORT_EXT
-const EXTRA_EXPORT=['sub2api','cpa','cpa-text']
+const EXTRA_EXPORT=['sub2api','cpa','cpa-text','cockpit']
 let jobKind=''
 function syncExportOptions(){
   const s=$('#exportFmt');if(!s)return
-  for(const o of s.options)if(EXTRA_EXPORT.includes(o.value))o.disabled=jobKind!=='login'
-  if(s.selectedOptions[0]&&s.selectedOptions[0].disabled)s.value='csv'
+  // 只有「邮箱转换格式」任务会拿到 OAuth 令牌，其他工具类型只保留 TXT 选项
+  const login=jobKind==='login'
+  for(const o of s.options)if(EXTRA_EXPORT.includes(o.value)){o.hidden=!login;o.disabled=!login}
+  if(!login&&EXTRA_EXPORT.includes(s.value))s.value='txt'
 }
-const toolsExportFmt=()=>{const s=$('#exportFmt');return s&&TOOLS_EXPORT_EXT[s.value]&&!(s.selectedOptions[0]&&s.selectedOptions[0].disabled)?s.value:'csv'}
+const toolsExportFmt=()=>{const s=$('#exportFmt');return s&&TOOLS_EXPORT_EXT[s.value]&&!(s.selectedOptions[0]&&s.selectedOptions[0].hidden)?s.value:'txt'}
 const toolsExportUrl=fmt=>'/api/tools/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)+'&format='+encodeURIComponent(fmt)
 $('#export').onclick=()=>{
   const fmt=toolsExportFmt()

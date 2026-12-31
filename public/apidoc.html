@@ -39,11 +39,11 @@
 <tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}?token=</code></td><td>查询作业进度。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/confirm</code></td><td>确认待处理账号：<code>{"token":"…","account_id":1,"action":"continue"|"cancel"}</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/cancel</code></td><td>取消作业：<code>{"token":"…"}</code>。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>csv</code> / <code>txt</code> / <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code>。</td></tr>
+<tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>txt</code>（默认）/ <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/tools/validate</code></td><td>账号工具：校验 CDK，<code>{"code":"TK-…"}</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/tools/jobs</code></td><td>提交账号工具：<code>{"code":"TK-…","kind":"2fa"|"change2fa"|"email"|"login","accounts":[…]}</code> → <code>job_id</code>、<code>token</code>。<code>login</code> 为邮箱转换格式，<code>accounts</code> 字段：<code>email</code>、<code>password</code>、<code>secret</code>（2FA 密钥或 Refresh Token，可选）、<code>sms_url</code>（可选，填了自动读码，留空则等待手动输入验证码）。<code>kind=change2fa</code> 的 <code>secret</code>（旧 2FA 密钥）必填。后台关闭 CDK 收费时 <code>code</code> 可选。</td></tr>
 <tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}?token=</code></td><td>查询作业进度；需要手动输入验证码的账号返回 <code>need_code:true</code> 与 <code>code_label</code>，用 <code>/api/v1/tools/code</code> 提交 4 至 10 位数字。返回 <code>stats</code>（资源数、进行中、空闲、排队）。账号的 <code>result</code> 为结果行，令牌不会通过接口返回。</td></tr>
-<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>csv</code> / <code>txt</code> / <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code>；返回 <code>filename</code>、<code>mime</code>、<code>encoding</code>（<code>utf8</code> 或 <code>base64</code>）与 <code>content</code>，<code>cpa</code> 的 zip 为 base64。</td></tr>
+<tr><td>GET</td><td><code>/api/v1/tools/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>txt</code>（默认，所有类型通用）/ <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code>（仅 <code>kind=login</code> 邮箱转换格式任务）；返回 <code>filename</code>、<code>mime</code>、<code>encoding</code>（<code>utf8</code> 或 <code>base64</code>）与 <code>content</code>，<code>cpa</code> 的 zip 为 base64。</td></tr>
 </table>
 <h3>调用示例</h3>
 <pre>curl -s https://你的域名/api/v1/auto/validate \
@@ -73,13 +73,13 @@ curl -s "https://你的域名/api/v1/tools/jobs/7/export?token=作业token&forma
 <h3>导出格式说明（账号工具）</h3>
 <table>
 <tr><th>format</th><th>内容</th></tr>
-<tr><td><code>csv</code></td><td>作业内全部账号的表格（操作、邮箱、新邮箱、状态、结果、时间）。</td></tr>
 <tr><td><code>txt</code></td><td>成功账号的结果行，每行一个。</td></tr>
 <tr><td><code>sub2api</code></td><td><code>sub2api-data</code> v1 JSON，含 <code>access_token</code>、<code>refresh_token</code>、<code>id_token</code>、<code>chatgpt_account_id</code> 等凭据。</td></tr>
 <tr><td><code>cpa</code></td><td>CLIProxyAPI 单账号 JSON（<code>codex-&lt;hash&gt;-&lt;email&gt;-&lt;plan&gt;.json</code>）打成的 zip，v1 返回 base64。</td></tr>
 <tr><td><code>cpa-text</code></td><td>每行一个上述 JSON 的 JSONL 文本。</td></tr>
+<tr><td><code>cockpit</code></td><td><code>cockpit-tools</code> 的 CodexAccount JSON 数组。</td></tr>
 </table>
-<p><code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> 只包含登录成功且令牌可解析的账号，由 <code>kind=login</code>（邮箱转换格式）任务产生；<code>csv</code> / <code>txt</code> 对所有类型通用。</p>
+<p><code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code> 只包含登录成功且令牌可解析的账号，仅 <code>kind=login</code>（邮箱转换格式）任务可用，其他类型返回错误；<code>txt</code> 对所有类型通用。</p>
 <h3>错误码</h3>
 <table>
 <tr><th>HTTP</th><th>code</th><th>说明</th></tr>

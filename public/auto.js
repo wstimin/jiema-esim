@@ -252,8 +252,8 @@ async function storeFetchJob(id){
   if(!res.ok)return null
   return res.json()
 }
-const EXPORT_EXT={csv:'.csv',txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
-const exportFmt=()=>{const s=$('#exportFmt');return s&&EXPORT_EXT[s.value]?s.value:'csv'}
+const EXPORT_EXT={txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
+const exportFmt=()=>{const s=$('#exportFmt');return s&&EXPORT_EXT[s.value]?s.value:'txt'}
 const exportUrl=fmt=>'/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)+'&format='+encodeURIComponent(fmt)
 $('#export').onclick=()=>{
   const fmt=exportFmt()

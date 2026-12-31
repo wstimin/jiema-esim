@@ -247,9 +247,9 @@ function toolsAdmin(){
       j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—'
     ]),'暂无账号工具任务'))
 }
-let autoExportFmt='csv'
+let autoExportFmt='txt'
 const AUTO_EXPORT_EXT=EXPORT_EXT
-const AUTO_EXPORT_OPTS=[['csv','CSV 表格'],['sub2api','sub2api 数据包'],['cpa','CLIProxyAPI 压缩包'],['cpa-text','CLIProxyAPI 文本'],['cockpit','cockpit-tools']]
+const AUTO_EXPORT_OPTS=[['txt','TXT 文本'],['sub2api','sub2api 数据包'],['cpa','CLIProxyAPI 压缩包'],['cpa-text','CLIProxyAPI 文本'],['cockpit','cockpit-tools']]
 function autoJobsPage(){
   const jobs=d.autoJobs||[]
   const fmtSelect='<select id="autoExportFmt" aria-label="导出格式">'+AUTO_EXPORT_OPTS.map(([k,v])=>'<option value="'+k+'"'+(k===autoExportFmt?' selected':'')+'>'+v+'</option>').join('')+'</select>'

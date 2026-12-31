@@ -25,7 +25,10 @@ test('auto job endpoints require the job token returned at submit',async t=>{
   assert.equal(job.accounts.length,1)
   await assert.rejects(s.autoExport(r.job_id,''),/作业不存在/)
   await assert.rejects(s.autoExport(r.job_id,'nope'),/作业不存在/)
-  assert.match(await s.autoExport(r.job_id,r.token),/账号,类型,手机号/)
+  const exp=await s.autoExport(r.job_id,r.token)
+  assert.equal(exp.filename,'auto-job-'+r.job_id+'.txt')
+  assert.match(exp.type,/text\/plain/)
+  await assert.rejects(s.autoExport(r.job_id,r.token,'csv'),/不支持的导出格式/)
 
   const password=randomBytes(16).toString('hex')
   const server=createApp(s,password)
@@ -36,9 +39,11 @@ test('auto job endpoints require the job token returned at submit',async t=>{
   assert.equal(await noTok.text(),'null')
   assert.equal((await fetch(base+'/api/auto/job/'+r.job_id+'?token='+r.token)).status,200)
   assert.equal((await fetch(base+'/api/auto/account/1')).status,403)
-  const csv=await fetch(base+'/api/auto/export?job_id='+r.job_id+'&token='+r.token)
-  assert.equal(csv.status,200)
-  assert.match(csv.headers.get('content-type'),/text\/csv/)
+  const dl=await fetch(base+'/api/auto/export?job_id='+r.job_id+'&token='+r.token)
+  assert.equal(dl.status,200)
+  assert.match(dl.headers.get('content-type'),/text\/plain/)
+  const csvReq=await fetch(base+'/api/auto/export?job_id='+r.job_id+'&token='+r.token+'&format=csv')
+  assert.equal(csvReq.status,400,'CSV 导出已去掉')
 })
 
 test('auto submit counts in-flight accounts against the CDK and rejects over-submission',async t=>{

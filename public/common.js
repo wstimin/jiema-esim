@@ -25,4 +25,4 @@ export const labels={fresh:'待领取',buying:'分配中',waiting:'等待短信'
 export const TOOL_KINDS={'2fa':'开启 2FA',change2fa:'更换 2FA',email:'换绑邮箱',login:'邮箱转换格式'}
 export const toolKindLabel=k=>TOOL_KINDS[k]||TOOL_KINDS['2fa']
 export const JOB_STATES={pending:'待处理',running:'处理中',done:'已完成',failed:'失败',cancelled:'已取消'}
-export const EXPORT_EXT={csv:'.csv',txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
+export const EXPORT_EXT={txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}

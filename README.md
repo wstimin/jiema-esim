@@ -49,7 +49,7 @@ curl -fsS http://127.0.0.1:18766/health
 - 兼容供应商需支持美元计价和 getServicesList、getCountries、getPrices、getNumberV2、getStatus、setStatus、getBalance 方法。全部项目需支持无筛选报价。详见 [接口文档](https://grizzlysms.com/cn/docs)。
 - 「haha 接码」通道对接 haha66.space REST API（`https://haha66.space/api/v1`，Bearer `sk-haha-...`）。同一个 Key 下按渠道钱包独立记次：目录与国家来自 `/balance` 的 `wallets[]`（international 国际随机、us 美国实卡、vip 国际尊享、country:XX 指定国家），取号时按所选渠道传 `channel`。它不提供美元报价，添加通道时须填写「每次成本（美元）」（可按渠道用「分渠道成本」覆盖，如 `us=0.35`），用于成本与利润统计。后台「囤货 CDK」填 haha 的 CDK（每行一张），系统约每 30 秒检查一次渠道余额，低于「低余额自动充值阈值」时自动调用 `/topup` 充进同一个 Key 并移除已用 CDK。取消/换号需满 60 秒，未满时自动进入待退号队列到点重试。该通道只支持手动接码（不支持自动接码和 GPT 手机验证）。
 
-自动接码作业结束后，`/auto` 页面和后台「自动接码任务」都能导出结果，可选 CSV 表格、sub2api 数据包（`sub2api-data` v1 JSON）、CLIProxyAPI 凭证（一账号一个 `codex-<hash>-<email>-<plan>.json`，打成一个 zip 或 JSONL 文本）、cockpit-tools 账号数组（CodexAccount JSON）。每种格式都可直接下载，或按所选格式复制到剪贴板；导出只包含已成功登录且令牌可解析的账号。
+自动接码作业结束后，`/auto` 页面和后台「自动接码任务」都能导出结果，可选 TXT 文本（默认，原格式账号行，仅成功账号）、sub2api 数据包（`sub2api-data` v1 JSON）、CLIProxyAPI 凭证（一账号一个 `codex-<hash>-<email>-<plan>.json`，打成一个 zip 或 JSONL 文本）、cockpit-tools 账号数组（CodexAccount JSON）。每种格式都可直接下载；后台「自动接码任务」的复制按钮按所选格式复制，前台 /auto 的复制固定复制 TXT 账号行。导出不再提供 CSV；凭证类格式只包含已成功登录且令牌可解析的账号。
 
 ## 4. 核销账本
 
@@ -113,11 +113,11 @@ docker compose exec app node -e "const db=new (require('node:sqlite').DatabaseSy
 | GET | `/api/v1/auto/jobs/{id}?token=` | 查进度 |
 | POST | `/api/v1/auto/jobs/{id}/confirm` | `{"token":"…","account_id":1,"action":"continue"|"cancel"}` |
 | POST | `/api/v1/auto/jobs/{id}/cancel` | `{"token":"…"}` |
-| GET | `/api/v1/auto/jobs/{id}/export?token=&format=` | `format` 为 `csv`/`txt`/`sub2api`/`cpa`/`cpa-text`/`cockpit`；`content` 为 utf8 文本（`cpa` 的 zip 返回 base64） |
+| GET | `/api/v1/auto/jobs/{id}/export?token=&format=` | `format` 为 `txt`（默认）/`sub2api`/`cpa`/`cpa-text`/`cockpit`；`content` 为 utf8 文本（`cpa` 的 zip 返回 base64） |
 | POST | `/api/v1/tools/validate` | 账号工具：校验 CDK `{"code":"TK-…"}` |
 | POST | `/api/v1/tools/jobs` | `{"code":"TK-…","kind":"2fa"|"change2fa"|"email"|"login","accounts":[…]}` → `job_id`、`token`；`login` 为邮箱转换格式（邮箱登录导出 sub2api/cpa）；后台关闭 CDK 收费时 `code` 可省略 |
 | GET | `/api/v1/tools/jobs/{id}?token=` | 查进度；换绑邮箱未提供新邮箱接码地址时，等待验证码的账号带 `need_code:true` |
-| GET | `/api/v1/tools/jobs/{id}/export?token=&format=csv|txt|sub2api|cpa|cpa-text` | 导出；`sub2api`/`cpa-text` 为 utf8 文本，`cpa` 的 zip 返回 base64 |
+| GET | `/api/v1/tools/jobs/{id}/export?token=&format=` | `format` 为 `txt`（默认，所有类型通用）或 `sub2api`/`cpa`/`cpa-text`/`cockpit`（仅 `kind=login` 邮箱转换格式任务，其他类型返回错误）；`sub2api`/`cpa-text` 为 utf8 文本，`cpa` 的 zip 返回 base64 |
 
 调用示例：
 
@@ -139,6 +139,6 @@ curl -s -X POST https://你的域名/api/v1/redeem \
 
 限制：每个密钥默认 120 次/分钟；客户端密钥不能调发卡接口，发卡密钥不能调客户端接口；可在后台为密钥设置有效期与 IP 白名单，停用后立即失效。请求体上限 256 KB。
 
-账号工具的 `kind=login`（邮箱转换格式）`accounts` 字段为 `email`、`password`（必填）、`secret`（2FA 密钥或 Refresh Token，可选，账号有 2FA 密钥就要加上）、`sms_url`（可选，填了自动读码，留空则等待手动输入验证码）；导出 `format` 支持 `sub2api` / `cpa` / `cpa-text`（`cpa` 的 zip 在 v1 返回 base64），只包含登录成功且令牌可解析的账号。
+账号工具的 `kind=login`（邮箱转换格式）`accounts` 字段为 `email`、`password`（必填）、`secret`（2FA 密钥或 Refresh Token，可选，账号有 2FA 密钥就要加上）、`sms_url`（可选，填了自动读码，留空则等待手动输入验证码）；导出 `format` 支持 `txt`（默认）/ `sub2api` / `cpa` / `cpa-text` / `cockpit`（`cpa` 的 zip 在 v1 返回 base64），只包含登录成功且令牌可解析的账号；开启 2FA / 更换 2FA / 换绑邮箱只支持 TXT，不支持转换格式。
 
-前台「API 对接文档」是独立页面 `/api-doc`（导航「API 对接文档」进入），只展示客户端公开接口，不含发卡网。后台「站点设置 → 站点信息」或「API 密钥」页的开关可启用/关闭该页面，默认开启；关闭后前台隐藏导航入口，直接访问 `/api-doc` 显示「未开放」。换绑邮箱时新邮箱接码地址可选，处理到需要验证码时在进度页手动输入收到的 4 至 10 位验证码（10 分钟未输入自动失败，等待期间让出并发名额）。账号工具与自动接码的接码地址都改为可选：填了自动读码，留空或读不到码时挂起等待手动输入。后台「站点设置 → 资源与并发」可分别设置自动接码与账号工具的并发数（资源数），进度接口返回资源数、进行中、空闲、排队。后台「站点设置 → 价格区间（全局）」可分别设置手动接码与自动接码的最低价/最高价（美元，留空不限）：对所有前台项目和国家统一生效，低于下限或高于上限的上游档位不再采购；自动接码最高价留空按 0.5 美元兜底。 自动接码「站点设置 → GPT 手机号验证」新增「手机验证通道」：可按服务代码走灰熊/兼容接口，也可选 haha 美国实卡、haha 国际随机或两者按价格自动选（选 haha 时无需服务代码，成本按 haha 通道的每次成本/分渠道成本）。「站点设置 → 自助接码代理 IP」支持每行一个代理节点（http:// 或 socks5://，最多 100 个）：每个账号固定使用一个节点（一号一 IP），节点连接或 TLS 握手失败自动换下一个节点重试，连续失败 3 次冷却 5 分钟；开启代理池时自动接码并发不超过节点数 × 2。后台可点「检测代理节点」逐个测试连通性。账号工具新增「邮箱转换格式」类型（`kind=login`）：按 `邮箱----密码----2FA密钥(可选)----接码地址(可选)` 用邮箱密码登录并换取 Codex 令牌，成功后导出 sub2api JSON、CLIProxyAPI(cpa) zip 或 cpa jsonl；需要手机号验证的账号会失败且不扣次。它与账号工具其他类型共用同一套后台「账号工具」设置（启用入口、CDK 收费、默认售价）和同一批 TK- CDK：开启 CDK 收费后成功 1 个账号扣 1 次，失败不扣次。
+前台「API 对接文档」是独立页面 `/api-doc`（导航「API 对接文档」进入），只展示客户端公开接口，不含发卡网。后台「站点设置 → 站点信息」或「API 密钥」页的开关可启用/关闭该页面，默认开启；关闭后前台隐藏导航入口，直接访问 `/api-doc` 显示「未开放」。换绑邮箱时新邮箱接码地址可选，处理到需要验证码时在进度页手动输入收到的 4 至 10 位验证码（10 分钟未输入自动失败，等待期间让出并发名额）。账号工具与自动接码的接码地址都改为可选：填了自动读码，留空或读不到码时挂起等待手动输入。后台「站点设置 → 资源与并发」可分别设置自动接码与账号工具的并发数（资源数），进度接口返回资源数、进行中、空闲、排队。后台「站点设置 → 价格区间（全局）」可分别设置手动接码与自动接码的最低价/最高价（美元，留空不限）：对所有前台项目和国家统一生效，低于下限或高于上限的上游档位不再采购；自动接码最高价留空按 0.5 美元兜底。 自动接码「站点设置 → GPT 手机号验证」新增「手机验证通道」：可按服务代码走灰熊/兼容接口，也可选 haha 美国实卡、haha 国际随机或两者按价格自动选（选 haha 时无需服务代码，成本按 haha 通道的每次成本/分渠道成本）。「站点设置 → 自助接码代理 IP」支持每行一个代理节点（http:// 或 socks5://，最多 100 个）：每个账号固定使用一个节点（一号一 IP），节点连接或 TLS 握手失败自动换下一个节点重试，连续失败 3 次冷却 5 分钟；开启代理池时自动接码并发不超过节点数 × 2。后台可点「检测代理节点」逐个测试连通性。账号工具新增「邮箱转换格式」类型（`kind=login`）：按 `邮箱----密码----2FA密钥(可选)----接码地址(可选)` 用邮箱密码登录并换取 Codex 令牌，成功后导出 sub2api JSON、CLIProxyAPI(cpa) zip / jsonl 或 cockpit-tools JSON（TXT 为默认）；需要手机号验证的账号会失败且不扣次。它与账号工具其他类型共用同一套后台「账号工具」设置（启用入口、CDK 收费、默认售价）和同一批 TK- CDK：开启 CDK 收费后成功 1 个账号扣 1 次，失败不扣次。
