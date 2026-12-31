@@ -47,6 +47,7 @@ curl -fsS http://127.0.0.1:18766/health
 - 领取号码后等待短信时可点击「取消并换号」：进入 10 秒缓冲（显示「正在申请…」），缓冲期内继续查询上游，收到验证码立即核销扣 1 次；10 秒仍未收到验证码则立刻释放冻结次数并用同一张卡换一个新号码（1 次卡同样支持）。旧号不再显示在前台，只记入后台订单记录（订单详情和导出 CSV 可见号码）并进入后台「待退号」队列由系统自动处理，到达 [灰熊 V2](https://grizzlysms.com/docs/activation-api-request-a-number-v2) 返回的最早取消时间后自动向上游退号；上游确认退款（ACCESS_CANCEL / STATUS_CANCEL / STATUS_REFUNDED）后结束，长期退不掉则记入成本。未到可取消时间前手动点「取消并退号」仍会被上游拒绝，次数保持冻结。
 - 等待短信超时后继续核对约两分钟，未确认则保持冻结并自动向上游查询，上游确认退款后立即自动恢复；无明确结果时后台可在「CDK 管理」按尾号查找并人工点击「已确认退款」。旧版单次卡保留原服务和地区。
 - 兼容供应商需支持美元计价和 getServicesList、getCountries、getPrices、getNumberV2、getStatus、setStatus、getBalance 方法。全部项目需支持无筛选报价。详见 [接口文档](https://grizzlysms.com/cn/docs)。
+- 「haha 接码」通道对接 haha66.space REST API（`https://haha66.space/api/v1`，Bearer `sk-haha-...`）。同一个 Key 下按渠道钱包独立记次：目录与国家来自 `/balance` 的 `wallets[]`（international 国际随机、us 美国实卡、vip 国际尊享、country:XX 指定国家），取号时按所选渠道传 `channel`。它不提供美元报价，添加通道时须填写「每次成本（美元）」（可按渠道用「分渠道成本」覆盖，如 `us=0.35`），用于成本与利润统计。后台「囤货 CDK」填 haha 的 CDK（每行一张），系统约每 30 秒检查一次渠道余额，低于「低余额自动充值阈值」时自动调用 `/topup` 充进同一个 Key 并移除已用 CDK。取消/换号需满 60 秒，未满时自动进入待退号队列到点重试。该通道只支持手动接码（不支持自动接码和 GPT 手机验证）。
 
 自动接码作业结束后，`/auto` 页面和后台「自动接码任务」都能导出结果，可选 CSV 表格、sub2api 数据包（`sub2api-data` v1 JSON）、CLIProxyAPI 凭证（一账号一个 `codex-<hash>-<email>-<plan>.json`，打成一个 zip 或 JSONL 文本）、cockpit-tools 账号数组（CodexAccount JSON）。每种格式都可直接下载，或按所选格式复制到剪贴板；导出只包含已成功登录且令牌可解析的账号。
 

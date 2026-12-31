@@ -23,6 +23,29 @@ function serviceOf(b) {
   check(/^[a-zA-Z0-9_-]+$/.test(service) && /^\d+$/.test(country),'请填写服务代码及数字国家代码')
   return {service,country}
 }
+// haha 通道配置（加密存于 sources.secret）：{key,cost,costs,threshold,cdks}
+function hahaConfig(raw,prev={}){
+  let c
+  try{c=typeof raw==='string'?JSON.parse(raw):raw}catch{throw new Problem('haha 配置格式有误')}
+  check(c&&typeof c==='object'&&!Array.isArray(c),'haha 配置格式有误')
+  const key=String(c.key||'').trim()||String(prev.key||'').trim()
+  check(key&&key.length<=200,'请填写 API 密钥')
+  const amount=(v,msg)=>{const s=String(v??'').trim();check(/^\d{1,5}(\.\d{1,6})?$/.test(s)&&Number(s)>0,msg);return s}
+  const cost=amount(c.cost,'请填写每次成本（美元）')
+  const costs={}
+  for(const [k,v] of Object.entries(c.costs||{})){
+    const ch=String(k).trim()
+    if(!ch)continue
+    check(/^[\w:.-]{1,40}$/.test(ch),'分渠道成本格式有误')
+    if(String(v??'').trim()==='')continue
+    costs[ch]=amount(v,'分渠道成本格式有误')
+  }
+  const threshold=Math.round(Number(c.threshold))
+  check(Number.isFinite(threshold)&&threshold>=0&&threshold<=100000,'请填写低余额阈值（0 表示不自动充值）')
+  const cdks=[...new Set((Array.isArray(c.cdks)?c.cdks:[]).map(x=>String(x||'').trim()).filter(Boolean))]
+  check(cdks.length<=5000&&cdks.every(x=>x.length<=200),'囤货 CDK 数量或长度超出限制')
+  return {key,cost,costs,threshold,cdks}
+}
 export function openStore(path,key,make=adapter,login=gptLogin) {
   const db=new DatabaseSync(path)
   db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON")
@@ -223,7 +246,13 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         const view=String(b.view||'')
         const want=(...names)=>!view||names.includes(view)
         const out={...settings(),slug:slug(),strategy:registry.strategy(),
-          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id")}
+          sources:all("SELECT id,name,kind,url,enabled,priority,balance,checked,synced,secret FROM sources LEFT JOIN directories ON pid=id WHERE kind!='demo' ORDER BY priority,id").map(s=>{
+            const {secret,...rest}=s
+            if(s.kind!=='haha')return rest
+            let cfg={}
+            try{cfg=JSON.parse(decrypt(s.secret))||{}}catch{}
+            return {...rest,haha:{cost:cfg.cost||'',costs:cfg.costs||{},threshold:cfg.threshold??20,cdks:Array.isArray(cfg.cdks)?cfg.cdks:[]}}
+          })}
         if(want('goods','api','cards'))out.goods=all("SELECT * FROM goods WHERE pid IS NULL OR pid IN (SELECT id FROM sources WHERE kind!='demo') ORDER BY id DESC").map(g=>({...g,plan:JSON.parse(g.plan)}))
         if(want('home','finance','orders'))Object.assign(out,orders.report(b,{args:['%'+q.slice(-6),'%'+q+'%',state,state],size,offset,view}))
         if(want('home','cards')){
@@ -335,11 +364,29 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
       case 'source':{
         const name=field(b.name),kind=b.kind
-        check(['grizzly','compatible'].includes(kind),'请选择供应商类型')
+        check(['grizzly','compatible','haha'].includes(kind),'请选择供应商类型')
         const url=kind==='grizzly'?grizzly:endpoint(b.url)
         const priority=Number(b.priority??100)
         check(Number.isInteger(priority)&&priority>0&&priority<=9999,'优先级应为 1 至 9999 的整数')
         check(!one('SELECT id FROM sources WHERE name=? AND id!=?',name,id||0),'供应商名称重复')
+        if(kind==='haha'){
+          const old=id?one('SELECT * FROM sources WHERE id=?',id):null
+          check(!id||(old&&old.kind==='haha'&&old.url===url),'更换平台或地址请新建供应商')
+          let prev={}
+          if(old){try{prev=JSON.parse(decrypt(old.secret))||{}}catch{}}
+          const cfg=hahaConfig(b.secret,prev)
+          const keyChanged=!old||cfg.key!==prev.key
+          if(old&&keyChanged)check(!one("SELECT id FROM orders WHERE pid=? AND state IN ('buying','waiting','review')",id),'请先处理该通道未结束的订单')
+          if(old){
+            run('UPDATE sources SET name=?,priority=?,secret=? WHERE id=?',name,priority,encrypt(JSON.stringify(cfg)),id)
+            if(keyChanged)run('UPDATE sources SET balance=NULL,checked=NULL WHERE id=?',id)
+            listings.invalidate(id)
+          }else{
+            run('INSERT INTO sources(name,kind,url,secret,priority) VALUES(?,?,?,?,?)',name,kind,url,encrypt(JSON.stringify(cfg)),priority)
+          }
+          registry.invalidate()
+          return one('SELECT id FROM sources WHERE name=?',name)
+        }
         if(id){
           const old=one('SELECT * FROM sources WHERE id=?',id)
           check(old&&old.kind===kind&&old.url===url,'更换平台或地址请新建供应商')
@@ -361,10 +408,15 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         run('UPDATE goods SET plan=? WHERE id=?',JSON.stringify({...plan,manual:!plan.manual}),id)
         break
       }
-      case 'balance':return source(id).balance().then(balance=>{
-        run('UPDATE sources SET balance=?,checked=? WHERE id=?',balance,Date.now(),id)
-        return {balance}
-      })
+      case 'balance':{
+        const api=source(id)
+        return api.balance().then(async balance=>{
+          run('UPDATE sources SET balance=?,checked=? WHERE id=?',balance,Date.now(),id)
+          const out={balance}
+          if(typeof api.wallets==='function'){try{out.wallets=await api.wallets()}catch{}}
+          return out
+        })
+      }
       case 'quote':return source(b.pid).quote(serviceOf(b))
       case 'sync':{
         const g=one('SELECT * FROM goods WHERE id=?',id)
@@ -1363,6 +1415,62 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
     }
   }
+  // haha 通道：渠道余额低于阈值时，用后台囤的 haha CDK 自动 topup 进同一个 Key
+  const hahaRefresh=new Set()
+  let hahaBusy=false,hahaAt=0
+  async function hahaProcess(){
+    if(hahaBusy||Date.now()-hahaAt<30000)return
+    hahaBusy=true;hahaAt=Date.now()
+    try{
+      // 充值后等该通道没有在途订单时再刷新目录，避免目录版本变化打断正在进行的取号
+      for(const sid of [...hahaRefresh]){
+        if(one("SELECT 1 FROM orders WHERE pid=? AND state IN ('buying','waiting','review') LIMIT 1",sid))continue
+        hahaRefresh.delete(sid)
+        listings.invalidate(sid)
+        try{await listings.directory(sid,true)}catch{}
+      }
+      for(const {id} of all("SELECT id FROM sources WHERE kind='haha' AND enabled=1")){
+        try{await hahaTopup(id)}catch{}
+      }
+    }finally{hahaBusy=false}
+  }
+  async function hahaTopup(sid){
+    const row=one('SELECT * FROM sources WHERE id=?',sid)
+    if(!row||row.kind!=='haha')return
+    let cfg
+    try{cfg=JSON.parse(decrypt(row.secret))||{}}catch{return}
+    const api=source(sid)
+    let wallets=await api.wallets()
+    const threshold=Math.max(0,Math.round(Number(cfg.threshold)||0))
+    let changed=false,topped=false
+    if(threshold>0){
+      const cdks=Array.isArray(cfg.cdks)?cfg.cdks.slice():[]
+      for(const w of wallets){
+        while(w.available<threshold&&cdks.length){
+          const cdk=cdks[0],before=w.available
+          try{
+            const res=await api.topup(cdk)
+            cdks.shift();changed=true;topped=true
+            // CDK 按类型自动入账，刷新所有渠道余额；充到别的渠道就换下一个渠道检查
+            const list=Array.isArray(res.wallets)&&res.wallets.length?res.wallets:await api.wallets()
+            for(const x of list){const cur=wallets.find(y=>y.channel===x.channel);if(cur)cur.available=x.available}
+            if(w.available<=before)break
+          }catch(e){
+            // 无效/已用/冲突的 CDK 直接丢弃，网络类错误留待下次重试
+            if(e&&[400,404,409].includes(e.status)){cdks.shift();changed=true;continue}
+            break
+          }
+        }
+      }
+      if(changed){cfg.cdks=cdks;run('UPDATE sources SET secret=? WHERE id=?',encrypt(JSON.stringify(cfg)),sid)}
+    }
+    if(topped)hahaRefresh.add(sid)
+    const money=v=>{try{return dollars(String(v??'').trim())}catch{return 0}}
+    const costOf=channel=>money(cfg.costs&&cfg.costs[channel]!=null?cfg.costs[channel]:cfg.cost)
+    let total=0
+    for(const w of wallets)total+=w.available*costOf(w.channel)
+    run('UPDATE sources SET balance=?,checked=? WHERE id=?',Math.round(total/1e4)/100,Date.now(),sid)
+  }
   let tickBusy=false,tickCount=0
   async function tick(){
     if(tickBusy)return
@@ -1373,6 +1481,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       autoProcess().catch(()=>{})
       phoneRefundProcess().catch(()=>{})
       toolsProcess().catch(()=>{})
+      hahaProcess().catch(()=>{})
       await orders.tick()
       if(++tickCount%100===0){try{db.exec('PRAGMA wal_checkpoint(PASSIVE)')}catch{}}
     }finally{tickBusy=false}

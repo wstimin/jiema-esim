@@ -170,7 +170,7 @@ function sources(){
   block(toolbar('名称或域名',btn('syncAll',0,'同步全部目录')+mainButton('add','添加供应商'))+
     directoryList(d.sources,r=>r.name+' '+r.url,'|供应商|余额（美元）|优先级|目录同步|状态|操作',r=>[
       '<input type="checkbox" data-pick="'+r.id+'" aria-label="选择供应商 '+e(r.name)+'">',
-      '<strong>'+e(r.name)+'</strong><small>'+(r.kind==='grizzly'?'GrizzlySMS':'兼容接口')+'</small>',
+      '<strong>'+e(r.name)+'</strong><small>'+(r.kind==='grizzly'?'GrizzlySMS':r.kind==='haha'?'haha 接码':'兼容接口')+'</small>',
       (r.balance==null?'—':'$'+r.balance)+btn('balance',r.id,'查询'),r.priority,r.synced?time(r.synced):'尚未同步',status(r.enabled),btn('edit',r.id,'管理')],'添加供应商后，系统将自动同步项目和国家'))
 }
 function directoryPage(){
@@ -331,25 +331,35 @@ function openSheet(title,body){
 }
 const details=rows=>'<dl>'+rows.map(([k,v,format=e])=>'<div><dt>'+k+'</dt><dd>'+format(v??'—')+'</dd></div>').join('')+'</dl>'
 function supplier(id){
-  const p=d.sources.find(x=>x.id===+id)
+  const p=d.sources.find(x=>x.id===+id),h=p?.haha||{}
+  const costsText=Object.entries(h.costs||{}).map(([k,v])=>k+'='+v).join('\n')
+  const cdksText=(h.cdks||[]).join('\n')
   openSheet(p?'管理供应商':'添加供应商',`<form id="source" data-id="${p?.id||''}">
     <div class="fields">${field('name','供应商名称','例如 灰熊主通道',p?.name||'GrizzlySMS','maxlength="40"')}
     ${field('priority','优先级（数字小的优先）','',p?.priority??100,'type="number" min="1" max="9999"')}
-    ${select('kind','接口类型',option('grizzly','GrizzlySMS · 灰熊')+option('compatible','兼容接口 · USD'))}
+    ${select('kind','接口类型',option('grizzly','GrizzlySMS · 灰熊')+option('compatible','兼容接口 · USD')+option('haha','haha 接码 · 多渠道路由'))}
     <label>API 密钥<input type="password" name="secret" maxlength="512" autocomplete="new-password" placeholder="${p?'留空保留原密钥':'加密保存'}" ${p?'':'required'}></label>
-    <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label></div>
+    <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label>
+    <label class="hahaOnly" hidden>每次成本（美元）<input name="hahaCost" inputmode="decimal" placeholder="例如 0.10" value="${e(h.cost||'')}"></label>
+    <label class="hahaOnly" hidden>低余额自动充值阈值（次数）<input type="number" name="hahaThreshold" min="0" max="100000" value="${e(String(h.threshold??20))}"></label>
+    <label class="full hahaOnly" hidden>分渠道成本（可选，每行 渠道=美元）<textarea name="hahaCosts" rows="2" placeholder="us=0.35&#10;vip=0.5">${e(costsText)}</textarea></label>
+    <label class="full hahaOnly" hidden>囤货 CDK（每行一张，haha 的 CDK，自动充值用）<textarea name="hahaCdks" rows="3" placeholder="粘贴 haha 的 CDK，每行一张">${e(cdksText)}</textarea></label></div>
     <p>同优先级下优先选择低价。更换平台或账号请添加新通道，已有订单始终由原通道处理。</p>
     ${submit(p?'保存更改':'保存并同步')}</form>`+
-    (p?details([['上次目录同步',time(p.synced)],['上次查询余额',time(p.checked)],['余额',p.balance==null?'未查询':'$'+p.balance]])+
+    (p?details([['上次目录同步',time(p.synced)],['上次查询余额',time(p.checked)],['余额',p.balance==null?'未查询':'$'+p.balance],
+      ...(p.kind==='haha'?[['囤货 CDK',(h.cdks?.length||0)+' 张 · 阈值 '+(h.threshold??20)+' 次']]:[])])+
     '<div class="tools">'+btn('directory',id,'同步目录')+btn('balance',id,'查询余额')+btn('sources',id,p.enabled?'停用通道':'启用通道')+'</div>':''))
   const {kind,url}= $('#source').elements
   kind.value=p?.kind||'grizzly';kind.disabled=!!p
+  const sync=()=>{for(const el of $('#source').querySelectorAll('.hahaOnly'))el.hidden=kind.value!=='haha'}
   url.readOnly=!!p||kind.value==='grizzly'
+  sync()
   kind.onchange=()=>{
     url.readOnly=kind.value==='grizzly'
-    url.value=url.readOnly?'https://api.grizzlysms.com/stubs/handler_api.php':''
+    url.value=url.readOnly?'https://api.grizzlysms.com/stubs/handler_api.php':kind.value==='haha'?'https://haha66.space/api/v1':''
     $('#source').elements.secret.value=''
-    $('#source').elements.name.value=url.readOnly?'GrizzlySMS':''
+    $('#source').elements.name.value=url.readOnly?'GrizzlySMS':kind.value==='haha'?'haha 接码':''
+    sync()
   }
 }
 function unitDetails(id){
@@ -664,6 +674,15 @@ document.onsubmit=ev=>{
       let action=id
       if(id.startsWith('settings-'))action='settings'
       if(id==='source'&&f.dataset.id)Object.assign(b,{id:f.dataset.id,kind:f.elements.kind.value})
+      if(id==='source'&&b.kind==='haha'){
+        const costs={}
+        for(const line of String(b.hahaCosts||'').split(/\r?\n/)){
+          const m=/^\s*([^=\s]+)\s*=\s*(\S+)\s*$/.exec(line)
+          if(m)costs[m[1]]=m[2]
+        }
+        b.secret=JSON.stringify({key:b.secret||'',cost:String(b.hahaCost||'').trim(),costs,threshold:Number(b.hahaThreshold)||0,
+          cdks:String(b.hahaCdks||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean)})
+      }
       if(id==='plan'||id==='createCards')Object.assign(b,f.selection())
       if(id==='rename'||id==='move'){
         action='unit'
@@ -825,7 +844,7 @@ document.addEventListener('click',ev=>{
     if(action==='unitToggle')await post('unit',{action:'toggle',id})
     else if(action==='directory'){const r=await post('directory',{id,force:true});notify('已同步 '+r.services.length+' 个项目、'+r.countries.length+' 个国家')}
     else if(action==='manual')await post('manual',{id})
-    else if(action==='balance'){const r=await post('balance',{id});notify('当前余额 $'+r.balance)}
+    else if(action==='balance'){const r=await post('balance',{id});notify('当前余额 $'+r.balance+(r.wallets?.length?'（'+r.wallets.map(w=>w.label+' '+w.available+' 次').join('，')+'）':''))}
     else if(action==='week'){range={from:new Date(Date.parse(d.today)-(Number(id)-1)*86400000).toISOString().slice(0,10),to:d.today};return refresh()}
     else if(action==='csv')return saveText('核销日报-'+d.to+'.csv','\uFEFF日期,次数,收入,采购成本,支出,利润\r\n'+d.summary.map(x=>[x.day,x.count,...[x.sales,x.spend,x.expense,x.profit].map(v=>(v/100).toFixed(2))].join(',')).join('\r\n'))
     else if(action==='sync'){const r=await post('sync',{id});notify('报价 '+usd(r.cost)+'，上游库存 '+r.stock)}

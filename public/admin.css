@@ -3,6 +3,7 @@
 body{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-height:100vh;background:radial-gradient(ellipse 55% 420px at 8% 0,rgba(120,214,190,.22),transparent),radial-gradient(ellipse 50% 420px at 96% 100%,rgba(140,180,240,.20),transparent),linear-gradient(155deg,#eaf7f2 0%,#e9f3f7 48%,#e6eefa 100%);background-attachment:fixed}
 body:has(dialog[open]){overflow:hidden}
 *{min-width:0}
+[hidden]{display:none!important}
 a,button,summary{min-height:44px}
 button{font-weight:550}
 :focus-visible,input:focus-visible,select:focus-visible{outline:3px solid rgba(47,191,154,.5);outline-offset:2px}

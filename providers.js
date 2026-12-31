@@ -55,7 +55,140 @@ export function dollars(value) {
   if(!/^\d{1,5}(\.\d{1,6})?$/.test(String(value))) throw new Problem('美元金额格式有误')
   return Math.round(Number(value)*1e6)
 }
+export const hahaDefault='https://haha66.space/api/v1'
+// haha66.space REST API v1：一个专属 Key 下按渠道（international / us / vip / country:XX）独立记次
+export function hahaAdapter(p,fetchImpl=fetch){
+  const base=String(p.url||hahaDefault).replace(/\/+$/,'')
+  let cfg={}
+  try{cfg=JSON.parse(p.secret||'{}')||{}}catch{cfg={}}
+  const key=String(cfg.key||'')
+  const money=v=>{try{return dollars(String(v??'').trim())}catch{return 0}}
+  const costOf=channel=>money(cfg.costs&&cfg.costs[channel]!=null?cfg.costs[channel]:cfg.cost)
+  const countryCode=channel=>'haha:'+channel
+  const channelOf=country=>{const c=String(country||'');return c.startsWith('haha:')?c.slice(5):c}
+  function label(channel,w){
+    const name=String(w?.channelLabel||'').trim().replace(/通道$/,'')
+    if(name)return name.slice(0,100)
+    if(channel==='international')return '国际随机高稳'
+    if(channel==='us')return '美国实卡'
+    if(channel==='vip')return '国际尊享'
+    if(channel.startsWith('country:'))return channel.slice(8)+' 专享'
+    return channel
+  }
+  function walletsOf(data){
+    const list=Array.isArray(data?.wallets)?data.wallets:[]
+    const out=[]
+    for(const w of list){
+      const channel=String(w?.channel||'').trim()
+      if(!channel)continue
+      out.push({channel,label:label(channel,w),available:Number(w.available??0)||0,quota:Number(w.quota??0)||0,used:Number(w.used??0)||0})
+    }
+    if(!out.length&&data?.card&&typeof data.card==='object'){
+      const channel=String(data.card.channel||'international')
+      out.push({channel,label:label(channel,data.card),available:Number(data.card.available??0)||0,quota:Number(data.card.quota??0)||0,used:Number(data.card.used??0)||0})
+    }
+    return out
+  }
+  async function call(method,path,body){
+    let res
+    try{
+      res=await fetchImpl(base+path,{method,headers:{Authorization:'Bearer '+key,'Content-Type':'application/json',Accept:'application/json'},
+        body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(20000)})
+    }catch{throw new Problem('供应商连接异常，请检查地址或网络')}
+    let data=null
+    try{data=await res.json()}catch{}
+    if(!res.ok||!data||data.ok===false){
+      const msg=typeof data?.error==='string'&&data.error.trim()?data.error.trim().slice(0,80):'供应商响应异常'
+      const err=res.status===409||res.status===503?new Declined(msg):new Problem(msg)
+      err.status=res.status
+      throw err
+    }
+    return data
+  }
+  return {
+    async directory(){
+      const data=await call('GET','/balance')
+      const wallets=walletsOf(data)
+      return {
+        services:[{code:'haha',name:'随机接码',alias:'国际 随机 接码 短信 SMS'}],
+        countries:wallets.map(w=>({code:countryCode(w.channel),name:w.label,alias:w.channel}))
+      }
+    },
+    async prices(service){
+      if(service&&service!=='haha')return []
+      const data=await call('GET','/balance')
+      return walletsOf(data).map(w=>({service:'haha',country:countryCode(w.channel),cost:costOf(w.channel),stock:w.available}))
+    },
+    async balance(){
+      const data=await call('GET','/balance')
+      let total=0
+      for(const w of walletsOf(data))total+=w.available*costOf(w.channel)
+      return Math.round(total/1e4)/100
+    },
+    async quote({service,country}){
+      const data=await call('GET','/balance')
+      const channel=channelOf(country)
+      const w=walletsOf(data).find(x=>x.channel===channel)
+      if(!w)throw new Problem('无匹配报价，请核对渠道')
+      return {stock:w.available,cost:costOf(channel)}
+    },
+    async wallets(){
+      const data=await call('GET','/balance')
+      return walletsOf(data)
+    },
+    async topup(cdk){
+      const data=await call('POST','/topup',{cdk:String(cdk)})
+      return {added:Number(data.added||0)||0,wallets:walletsOf(data)}
+    },
+    async buy({country}){
+      const channel=channelOf(country)
+      const res=await call('POST','/sms/acquire',{channel})
+      let order=res.order||{}
+      const id=String(order.id||'')
+      if(!id)throw new Problem('上游未返回订单号')
+      const deadline=Date.now()+25000
+      while(order.state==='acquiring'&&!order.phone&&Date.now()<deadline){
+        await sleep(1500)
+        const r=await call('GET','/sms/orders/'+encodeURIComponent(id))
+        order=r.order||order
+      }
+      if(!order.phone||!['waiting_sms','received'].includes(String(order.state))){
+        try{await call('POST','/sms/orders/'+encodeURIComponent(id)+'/cancel',{})}catch{}
+        throw new Problem(String(order.error||'上游暂未分配号码').slice(0,80))
+      }
+      const now=Date.now()
+      const ttl=Number(order.expiresAt)>now?Math.min(Number(order.expiresAt)-now,86400000):1200000
+      const delay=Number(order.replaceAvailableAt)>now?Number(order.replaceAvailableAt)-now:0
+      return {ref:id,cost:costOf(channel),phone:String(order.phone),ttl,...(delay?{cancelDelay:delay}:{})}
+    },
+    async poll(id){
+      const data=await call('GET','/sms/orders/'+encodeURIComponent(id))
+      const o=data.order||{}
+      const state=String(o.state||'')
+      if(state==='received'||state==='completed'){
+        const sms=String(o.smsCode||'').trim().slice(0,1000)
+        if(sms){
+          if(state==='received'){try{await call('POST','/sms/orders/'+encodeURIComponent(id)+'/complete',{})}catch{}}
+          return {state:'done',sms}
+        }
+        return state==='received'?{state:'waiting'}:{state:'refunded'}
+      }
+      if(state==='waiting_sms'||state==='acquiring')return {state:'waiting'}
+      if(state==='cancelled'||state==='expired')return {state:'refunded'}
+      throw new Problem('上游状态待确认')
+    },
+    async cancel(id){
+      try{await call('POST','/sms/orders/'+encodeURIComponent(id)+'/cancel',{})}
+      catch(e){
+        if(e&&e.status===429)throw new Problem('上游暂不允许取消，请稍后再试')
+        throw e
+      }
+      return {state:'refunded'}
+    }
+  }
+}
 export function adapter(p,send=request) {
+  if(p.kind==='haha')return hahaAdapter(p)
   async function call(action,params={},url=p.url,{retries=1,timeout=12000}={}) {
     const u=new URL(url)
     u.search=new URLSearchParams({api_key:p.secret,action,...params})
