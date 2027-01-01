@@ -249,6 +249,7 @@ test('账号工具开启 CDK 收费后，工具卡扣次收入并入总表；未
 })
 
 test('接码地址读取拒绝内网与非法协议（SSRF 防护）',async t=>{
-  await assert.rejects(safeFetchText('http://127.0.0.1:80/'),/address|链接|HTTP/)
+  await assert.rejects(safeFetchText('http://127.0.0.1:80/'),/address/)
+  await assert.rejects(safeFetchText('http://10.0.0.1/'),/address/)
   await assert.rejects(safeFetchText('ftp://example.com/x'),/http/)
 })
