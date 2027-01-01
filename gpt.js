@@ -145,7 +145,12 @@ function rawRequestOnce(url, { method = 'GET', headers = {}, body = null, proxy 
     }
     const respond = res => {
       const chunks = []
-      res.on('data', c => chunks.push(c))
+      let size = 0
+      res.on('data', c => {
+        size += c.length
+        if (size > 16 * 1024 * 1024) { res.destroy(); fail(new Error('响应过大')); return }
+        chunks.push(c)
+      })
       res.on('end', () => {
         if (done) return
         done = true
@@ -326,7 +331,8 @@ function sentinelFrameHeaders() {
 function runSentinel(payload) {
   return new Promise((resolve, reject) => {
     const child = execFile(process.execPath, [RUNNER], {
-      env: { ...process.env, OPENAI_SENTINEL_SDK_FILE: SDK, TZ: PROFILE.timezone },
+      // 子进程只给最小环境变量，不把 DATA_KEY / ADMIN_PASSWORD 等主进程密钥传进去
+      env: { PATH: process.env.PATH || '', SystemRoot: process.env.SystemRoot || '', OPENAI_SENTINEL_SDK_FILE: SDK, TZ: PROFILE.timezone },
       cwd: HERE, timeout: 90000, maxBuffer: 8 * 1024 * 1024
     }, (err, stdout, stderr) => {
       if (err) return reject(new Error('sentinel 运行失败: ' + String(stderr || err.message).slice(0, 200)))
@@ -334,6 +340,7 @@ function runSentinel(payload) {
       if (!out) return reject(new Error('sentinel 输出无效'))
       resolve(out)
     })
+    if (typeof child.stdin.on === 'function') child.stdin.on('error', () => {})
     child.stdin.end(JSON.stringify(payload))
   })
 }

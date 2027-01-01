@@ -1,4 +1,5 @@
 import {createServer} from 'node:http'
+import {BlockList,isIP} from 'node:net'
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto'
 import {gzipSync} from 'node:zlib'
 import {promisify} from 'node:util'
@@ -13,6 +14,17 @@ const derive=promisify(scrypt)
 const parameters={N:32768,r:8,p:3,maxmem:64*1024*1024}
 const same=(a,b)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)))
 
+// 受信代理：只有来自本机或 TRUSTED_PROXIES 里列出的代理地址时才采信 x-real-ip / x-forwarded-for
+const trustedProxies=new BlockList()
+trustedProxies.addAddress('127.0.0.1','ipv4');trustedProxies.addAddress('::1','ipv6')
+for(const t of String(process.env.TRUSTED_PROXIES||'').split(',').map(x=>x.trim()).filter(Boolean)){
+  try{
+    if(t.includes('/')){const [ip,n]=t.split('/');const v=isIP(ip)===6?'ipv6':'ipv4';trustedProxies.addSubnet(ip,Number(n),v)}
+    else trustedProxies.addAddress(t,isIP(t)===6?'ipv6':'ipv4')
+  }catch{}
+}
+const peerTrusted=addr=>{const a=String(addr||'').replace(/^::ffff:/,'');return !!a&&(trustedProxies.check(a,'ipv4')||trustedProxies.check(a,'ipv6'))}
+const clientIp=(req,secure)=>{const remote=String(req.socket.remoteAddress||'');if(!secure||!peerTrusted(remote))return remote.replace(/^::ffff:/,'');const fwd=String(req.headers['x-real-ip']||String(req.headers['x-forwarded-for']||'').split(',')[0]||'').trim();return fwd||remote.replace(/^::ffff:/,'')}
 export function createApp(store,adminKey,secure=true,options={}) {
   if(!adminKey || adminKey.length<8)throw new Error('管理密码必须至少 8 位')
   const {sessions}=store,limits=new Map()
@@ -67,7 +79,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       const key=store.apiKeyAuth(token)
       if(!key)return fail(401,'API Key 无效','unauthorized')
       if(key.error)return fail(403,key.error,'forbidden')
-      const ip=String(req.socket.remoteAddress||'').replace(/^::ffff:/,'')
+      const ip=clientIp(req,secure)
       if(key.ip_whitelist&&!key.ip_whitelist.split(',').map(s=>s.trim()).filter(Boolean).includes(ip))return fail(403,'IP 不在白名单','forbidden')
       if(limited('key:'+key.id,'v1',120))return fail(429,'请求过于频繁','rate_limited')
       store.apiKeyTouch(key.id)
@@ -125,9 +137,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
   }
   return createServer(async(req,res)=>{
     const url=req.url.split('?')[0]
-    const remote=req.socket.remoteAddress||''
-    const loopback=remote==='127.0.0.1'||remote==='::1'||remote==='::ffff:127.0.0.1'
-    const ip=secure&&loopback?req.headers['x-real-ip']||remote:remote
+    const ip=clientIp(req,secure)
     res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Referrer-Policy','no-referrer')

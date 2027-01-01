@@ -1,8 +1,41 @@
+import http from 'node:http'
 import https from 'node:https'
 import {lookup} from 'node:dns'
 import {BlockList} from 'node:net'
 
 export const grizzly = 'https://api.grizzlysms.com/stubs/handler_api.php'
+
+// 读取用户填写的接码地址（任意 http/https）：DNS 解析后拒绝内网/回环地址，手动跟随最多 3 次重定向并逐跳校验，响应大小有上限
+export function safeFetchText(rawUrl,{timeout=15000,maxBytes=262144,redirects=3}={}){
+  return new Promise((resolve,reject)=>{
+    let hops=0
+    const go=url=>{
+      let u
+      try{u=new URL(url)}catch{return reject(new Error('链接格式有误'))}
+      if(!/^https?:$/.test(u.protocol))return reject(new Error('仅支持 http 或 https 链接'))
+      const mod=u.protocol==='https:'?https:http
+      const req=mod.get(u,{agent:false,family:4,signal:AbortSignal.timeout(timeout),
+        lookup(host,opts,cb){lookup(host,{family:4},(err,ip)=>{if(err||blocked.check(ip)){const e=new Error('address');e.noRetry=true;return cb(e)}cb(null,ip,4)})}
+      },res=>{
+        if([301,302,303,307,308].includes(res.statusCode)&&res.headers.location){
+          res.resume()
+          if(hops++>=redirects)return reject(new Error('重定向次数过多'))
+          let next
+          try{next=new URL(res.headers.location,u).href}catch{return reject(new Error('重定向地址有误'))}
+          return go(next)
+        }
+        if(res.statusCode!==200){res.resume();return reject(new Error('HTTP '+res.statusCode))}
+        const chunks=[];let size=0
+        res.on('data',c=>{size+=c.length;if(size>maxBytes){req.destroy(new Error('响应过大'));return}chunks.push(c)})
+        res.on('end',()=>resolve(Buffer.concat(chunks).toString('utf8')))
+        res.on('error',reject)
+      })
+      req.on('error',reject)
+    }
+    go(rawUrl)
+  })
+}
+
 export class Problem extends Error {}
 export class Declined extends Problem {}
 

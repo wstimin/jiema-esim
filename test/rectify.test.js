@@ -6,7 +6,7 @@ import {mkdtempSync, rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {openStore} from '../store.js'
-import {hahaAdapter, Declined} from '../providers.js'
+import {hahaAdapter, Declined, safeFetchText} from '../providers.js'
 import {fakeVendor} from './vendor.mjs'
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -246,4 +246,9 @@ test('账号工具开启 CDK 收费后，工具卡扣次收入并入总表；未
   assert.equal(Number(ov.totals.count),1)
   const fin=s.admin('overview',{view:'finance'})
   assert(fin.breakdown.some(x=>x.provider==='账号工具'&&Number(x.sales)===500))
+})
+
+test('接码地址读取拒绝内网与非法协议（SSRF 防护）',async t=>{
+  await assert.rejects(safeFetchText('http://127.0.0.1:80/'),/address|链接|HTTP/)
+  await assert.rejects(safeFetchText('ftp://example.com/x'),/http/)
 })

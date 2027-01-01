@@ -1,6 +1,7 @@
 // 账号工具协议（chatgpt.com 网页会话）：开启 2FA(TOTP) 与 邮箱换绑。
 // 流程参考 E:\gpt注册 的 core/account_export.py(setup_2fa) 与 core/email_change_service.py。
 import {pathToFileURL} from 'node:url'
+import {safeFetchText} from './providers.js'
 import {
   createSession, req, follow, commonHeaders, authHeaders, navHeaders, totp,
   pageType, continueUrl, factorId, isMfaStep, isEmailOtpStep,
@@ -52,8 +53,7 @@ function otpReader(smsUrl, { timeoutMs = 180000, manual = null } = {}) {
     const deadline = Date.now() + timeoutMs
     while (smsUrl) {
       try {
-        const res = await fetch(smsUrl, { signal: AbortSignal.timeout(15000) })
-        const text = await res.text()
+        const text = await safeFetchText(smsUrl)
         const found = [...text.matchAll(/(?<!\d)(\d{6})(?!\d)/g)].map(m => m[1]).filter(c => !used.has(c))
         if (found.length) {
           const code = found[found.length - 1]

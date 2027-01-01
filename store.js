@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {gptLogin,PhoneRejectedError,proxyProbe} from './gpt.js'
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto'
 import {crc32} from 'node:zlib'
-import {adapter,grizzly,endpoint,Problem,dollars} from './providers.js'
+import {adapter,grizzly,endpoint,Problem,dollars,safeFetchText} from './providers.js'
 import {market,planDetails,sourceRange,NO_CAP,chinaDay} from './market.js'
 import {openProjects} from './projects.js'
 import {openDirectory} from './directory.js'
@@ -837,8 +837,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const deadline=Date.now()+timeoutMs
     for(;;){
       try{
-        const res=await fetch(smsUrl,{signal:AbortSignal.timeout(15000)})
-        const text=await res.text()
+        const text=await safeFetchText(smsUrl)
         const m=text.match(/(\d{6})/)
         if(m)return m[1]
       }catch{}
