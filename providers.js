@@ -15,7 +15,7 @@ export function safeFetchText(rawUrl,{timeout=15000,maxBytes=262144,redirects=3}
       if(!/^https?:$/.test(u.protocol))return reject(new Error('仅支持 http 或 https 链接'))
       // 直接写 IP 的主机不会走 DNS lookup，需要单独拦截内网/回环地址
       const host=u.hostname.replace(/^\[|\]$/g,'')
-      if(isIP(host)&&!(blocked.check(host,isIP(host)===6?'ipv6':'ipv4')))return reject(new Error('address'))
+      if(isIP(host)&&blocked.check(host,isIP(host)===6?'ipv6':'ipv4'))return reject(new Error('address'))
       const mod=u.protocol==='https:'?https:http
       const req=mod.get(u,{agent:false,family:4,signal:AbortSignal.timeout(timeout),
         lookup(host,opts,cb){lookup(host,{family:4},(err,ip)=>{if(err||blocked.check(ip)){const e=new Error('address');e.noRetry=true;return cb(e)}cb(null,ip,4)})}
