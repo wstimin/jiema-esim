@@ -1,5 +1,5 @@
 {
-  "name":"mayu-sms","version":"1.22.0","private":true,"type":"module",
+  "name":"mayu-sms","version":"1.23.0","private":true,"type":"module",
   "engines":{"node":">=24.0.0"},
-  "scripts":{"test":"node --test test/*.test.js","start":"node launcher.js"}
+  "scripts":{"verify:local":"node --test --test-isolation=none test/verify-local.test.js","test":"node --test test/*.test.js","start":"node launcher.js"}
 }
