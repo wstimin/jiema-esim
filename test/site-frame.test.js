@@ -18,6 +18,10 @@ test('one public shell with keyboard skip, correct local anchors and no admin na
     for(const token of ['<header ','<footer ','<main ','aria-current="page"','href="#top"','id="brand"','/site-frame.css']){
       assert.equal(html.split(token).length,2,file+' '+token)
     }
+    for(const token of ['class="paperPlane"','class="contours"','class="skyModes"','data-motion="on"','data-motion="off"']){
+      assert.equal(html.split(token).length,2,file+' '+token)
+    }
+    assert.match(html,/class="skyModes"[^>]* hidden>/)
     assert.match(html,/class="skipLink" href="#desk"/)
     assert.match(html,/<main id="desk" tabindex="-1">/)
     assert.ok(html.indexOf('<footer ')>html.indexOf('</main>'))
@@ -90,12 +94,27 @@ test('sky uses a single clock, pauses when hidden or offscreen, and releases all
   for(const key of ['matchMedia','ResizeObserver','IntersectionObserver'])env(key,win[key])
   env('requestAnimationFrame',schedule(frames));env('cancelAnimationFrame',id=>frames.delete(id))
   env('setTimeout',schedule(timers));env('clearTimeout',id=>timers.delete(id))
-  const stop=mountSky({append(){}},{particles:true,mobileParticles:false})
+  const buttons=['off','on'].map(motion=>({
+    dataset:{motion},setAttribute(key,value){this[key]=value}
+  }))
+  const modes=Object.assign(new EventTarget(),{querySelectorAll:()=>buttons,closest:()=>buttons[0]})
+  let saved
+  env('localStorage',{getItem:()=>saved,setItem:(_,value)=>{saved=value}})
+  const stop=mountSky({append(){},querySelector:()=>modes},{particles:true,mobileParticles:false})
   const idle=()=>assert.equal(frames.size+timers.size,0)
   idle()
   intersect(true);intersect(true);step(frames)
   assert.ok(points>0&&points<=198)
   step(timers);step(frames)
+  modes.dispatchEvent(new Event('click'))
+  idle()
+  assert.equal(saved,'off')
+  assert.equal(buttons[0]['aria-pressed'],'true')
+  modes.closest=()=>buttons[1]
+  modes.dispatchEvent(new Event('click'))
+  assert.equal(saved,'on')
+  assert.equal(buttons[1]['aria-pressed'],'true')
+  step(frames)
   intersect(false);idle()
   intersect(true)
   doc.hidden=true;doc.dispatchEvent(new Event('visibilitychange'));idle()
@@ -105,6 +124,10 @@ test('sky uses a single clock, pauses when hidden or offscreen, and releases all
     m.matches=false;m.dispatchEvent(new Event('change'));step(frames)
   }
   stop();stop()
+  assert.equal(modes.hidden,true)
+  modes.closest=()=>buttons[0]
+  modes.dispatchEvent(new Event('click'))
+  assert.equal(saved,'on')
   doc.dispatchEvent(new Event('visibilitychange'));idle()
   assert.equal(removed,1)
   assert.equal(unsubscribed,2)

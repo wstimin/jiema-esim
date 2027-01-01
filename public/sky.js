@@ -16,21 +16,21 @@ export function skyBudget(width,height,dpr,compact=false){
 // then project it with a depth-dependent scale, including the radius of each point.
 function ribbon(ctx,w,h,grid,phase,color){
   const {columns,rows}=grid
-  const size=Math.min(1.85,Math.max(1.42,w/310))
   ctx.clearRect(0,0,w,h)
-  ctx.fillStyle=color
+  const small=grid.fps===15
   for(let j=0;j<rows;j++){
-    const v=j/(rows-1)-.5
-    ctx.globalAlpha=.28+.5*(v+.5)
+    const v=j/(rows-1)
+    ctx.globalAlpha=.24+.36*v
+    ctx.fillStyle=j<3?'#469fbf':color
     ctx.beginPath()
     for(let i=0;i<=columns;i++){
-      const u=i/columns,t=u*6.6+phase
-      const angle=t*.86+phase*.18
-      const depth=.46+v*.68*Math.cos(angle)+.11*Math.sin(t)
-      const k=1/(1+.6*depth)
-      const lift=.24*Math.sin(t)+.068*Math.sin(t*1.82-phase*.67)+v*.39*Math.sin(angle)
-      const x=w*(.5+(u-.5)*k*1.08),y=h*(.51+lift*k)
-      const radius=size*k*(.55+.45*u)
+      const u=(i+v*.75)/columns
+      const a=u*9.4+phase+1.3*v
+      const depth=.16*Math.sin(u*5+v*2.1+phase*.76)
+      const k=1/(1-depth)
+      const lift=.18+.13*Math.sin(a)+(.14+.16*v)*Math.cos(u*7.2-1.5+phase*.64)+.19*v
+      const x=w*(.5+(u-.5)*1.16*k),y=h*(.5+lift*k)
+      const radius=(small ? .76 : 1.05)*(.65+.64*v)*k
       ctx.moveTo(x+radius,y)
       ctx.arc(x,y,radius,0,Math.PI*2)
     }
@@ -51,6 +51,17 @@ export function mountSky(host,site){
   canvas.setAttribute('aria-hidden','true')
   let ctx,frame,timer,grid,w,h,last=0,phase=0,visible=!window.IntersectionObserver
   let disposed=false,suspended=false
+  const modes=host.querySelector?.('.skyModes')
+  let paused=false
+  try{paused=localStorage.getItem('mayu.sky')==='off'}catch{}
+  function choose(event){
+    const button=event.target.closest('button[data-motion]')
+    if(!button)return
+    paused=button.dataset.motion==='off'
+    try{localStorage.setItem('mayu.sky',paused?'off':'on')}catch{}
+    sync()
+  }
+  modes?.addEventListener('click',choose)
   host.append(canvas)
 
   function cancel(){
@@ -71,6 +82,13 @@ export function mountSky(host,site){
     if(disposed)return
     canvas.hidden=reduced.matches||contrast.matches||!!connection?.saveData||
       (small.matches&&!site.mobileParticles)
+    const fixed=!window.IntersectionObserver||navigator.hardwareConcurrency<=2
+    if(modes){
+      modes.hidden=canvas.hidden||fixed
+      for(const button of modes.querySelectorAll('button')){
+        button.setAttribute('aria-pressed',String(button.dataset.motion===(paused?'off':'on')))
+      }
+    }
     if(canvas.hidden||suspended||document.hidden||!visible)return
     w=canvas.clientWidth;h=canvas.clientHeight
     if(!w||!h)return
@@ -82,7 +100,7 @@ export function mountSky(host,site){
       canvas.height=grid.height
     }
     ctx.setTransform(grid.width/w,0,0,grid.height/h,0,0)
-    if(!window.IntersectionObserver||navigator.hardwareConcurrency<=2){
+    if(fixed||paused){
       ribbon(ctx,w,h,grid,phase,color)
       return
     }
@@ -107,6 +125,10 @@ export function mountSky(host,site){
     resize.disconnect()
     intersection?.disconnect()
     for(const [node,type,handler] of events)node.removeEventListener(type,handler)
+    if(modes){
+      modes.hidden=true
+      modes.removeEventListener('click',choose)
+    }
     canvas.remove()
   }
   for(const [node,type,handler] of events)node.addEventListener(type,handler)

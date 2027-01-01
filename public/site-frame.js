@@ -18,6 +18,8 @@ export function applySite(site,page,{summary=true}={}){
   document.title=(site.title||brand)+' · '+page
   $('#brand').textContent=brand
   $('#brand').title=brand
+  const mark=$('.wordmark')
+  if(mark)mark.hidden=brand!=='码屿'
   const buy=$('#buy')
   if(buy){
     const href=externalUrl(site.buyUrl)

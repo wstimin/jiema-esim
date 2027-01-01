@@ -6,8 +6,8 @@
   --text-note:.8125rem;
   --text-body:.875rem;
   --text-label:1rem;
-  --text-heading:1.125rem;
-  --text-page:2rem;
+  --text-heading:1.0625rem;
+  --text-page:1.8125rem;
   --space-1:4px;
   --space-2:8px;
   --space-3:12px;
@@ -19,23 +19,21 @@
   --section-gap:var(--space-5);
   --field-gap:var(--space-4);
   --panel-pad:var(--space-6);
-  --panel-radius:18px;
-  --control-radius:10px;
+  --panel-radius:14px;
+  --control-radius:6px;
   --control-size:44px;
   --field-text:var(--text-body);
-  --ink:#213632;
-  --sub:#4d635e;
+  --ink:#172f31;
+  --sub:#475f60;
   --muted:#596d69;
-  --line:#e0eae7;
-  --line-2:#c6d6d2;
-  --field-border:#7d948d;
+  --line:#d9e8e4;
+  --line-2:#c6dcd7;
+  --field-border:#79958e;
   --field-bg:#fff;
-  --card:rgba(255,255,255,.96);
-  --canvas:radial-gradient(ellipse 58% 440px at 8% 0,#c4eee47d,transparent),
-    radial-gradient(ellipse 50% 440px at 100% 100%,#dce8ff85,transparent),
-    linear-gradient(145deg,#edf8f5,#eef5f8 55%,#e9f0fa);
-  --shadow:0 6px 22px #193e380a,0 1px 3px #193e3806;
-  --shadow-sm:0 2px 8px #193e380a;
+  --card:#fff;
+  --canvas:#f7faf9;
+  --shadow:0 2px 6px #173b3405;
+  --shadow-sm:0 1px 3px #193e3808;
   --fog:#7fb6e8;
   --fog-soft:#e8f2fb;
   --gold:#915d15;
@@ -44,12 +42,12 @@
   --coral-soft:#fff0ed;
   font-family:var(--font-ui);
   color:var(--ink);
-  background:#eef5f8;
+  background:var(--canvas);
   -webkit-text-size-adjust:100%;
 }
 :root,[data-tone=mint]{
-  --mint:#13826d;--mint-2:#35caa7;--mint-dark:#076752;--soft:#e4f7f1;
-  --grad-main:linear-gradient(125deg,#0b7a65,#076752);
+  --mint:#007c69;--mint-2:#31c8a5;--mint-dark:#006c5b;--soft:#dcf5ec;
+  --grad-main:linear-gradient(110deg,#007d6a,#007763);
 }
 [data-tone=ocean]{
   --mint:#1f75a7;--mint-2:#59a6d1;--mint-dark:#165e8c;--soft:#e4f1fd;
@@ -153,7 +151,7 @@ textarea{resize:vertical}
 @media(max-width:820px){
   :root{
     --field-text:1rem;--text-page:1.75rem;--field-gap:var(--space-3);
-    --panel-pad:var(--space-4);--panel-radius:16px;--page-gutter:var(--space-4);
+    --panel-pad:var(--space-4);--panel-radius:12px;--page-gutter:var(--space-4);
   }
 }
 @media(max-width:600px){

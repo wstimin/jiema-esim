@@ -10,7 +10,7 @@ small,.panel p,dialog p{font-size:var(--text-note);line-height:1.75}
 #login{min-height:100vh;display:grid;place-items:center;background:radial-gradient(ellipse 70% 70% at 50% 0,rgba(120,214,190,.35),transparent)}
 #auth{width:min(410px,100% - 2 * var(--page-gutter));padding:var(--space-8)}#auth p{text-align:center;margin:var(--space-3) 0 var(--space-6)}#auth .link{margin-top:var(--section-gap)}
 .shell{--side:238px;min-height:100dvh;padding-left:var(--side)}
-aside{display:flex;flex-direction:column;position:fixed;inset:0 auto 0 0;z-index:5;width:var(--side);padding:18px 14px 12px;background:rgba(255,255,255,.66);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);color:var(--sub);border-right:1px solid rgba(255,255,255,.7);overflow-y:auto}
+aside{display:flex;flex-direction:column;position:fixed;inset:0 auto 0 0;z-index:5;width:var(--side);padding:18px 14px 12px;background:white;color:var(--sub);border-right:1px solid var(--line);overflow-y:auto}
 aside p{color:var(--muted);letter-spacing:2px;font-size:var(--text-caption);margin:4px 13px 8px}
 aside a{justify-content:flex-start;gap:var(--space-3);padding:9px 14px;font-weight:500;border-radius:var(--control-radius)}
 aside a:hover{background:var(--soft);color:var(--mint-dark)}
@@ -36,7 +36,7 @@ aside .brand img{flex:none}aside .brand{flex:1;justify-content:flex-start;overfl
 .navSearch:focus-within{outline:var(--ring);outline-offset:2px}
 #navFind{border:0;box-shadow:none;outline:0;padding:0;min-height:var(--control-size);width:100%;font-size:var(--field-text);background:transparent}
 #navEmpty{letter-spacing:0;color:var(--sub);padding:6px 0}
-#nav a[aria-current]{color:#116952;background:var(--mint-soft);box-shadow:inset 3px 0 #1a987c}
+#nav a[aria-current]{color:var(--mint-dark);background:var(--soft);font-weight:700}
 .headingPath{display:flex;align-items:center;gap:var(--space-3)}
 #navSection{font-size:var(--text-note);font-weight:500;color:var(--sub)}
 #navSection:after{content:'/';margin-left:12px;opacity:.5}

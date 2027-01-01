@@ -1,23 +1,62 @@
-/* The privacy and billing panels share the public theme. */
-.manualTerms{
-  border-block:1px solid var(--line-2);
-  background:rgba(255,255,255,.58);
-  border-radius:var(--panel-radius);
-  padding:var(--space-2) var(--panel-pad) var(--space-4);
-  margin-bottom:var(--section-gap);
-}
+/* Manual workspace. Keep the original form, result nodes and live regions. */
+.manualPage .hero{padding-block:18px}
+.manualPage .hero .mastCopy{width:554px;max-width:65%}
+.mastCopy{display:grid;gap:8px}
+#claim{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.voucher{position:relative;min-width:0;flex:1}
+.voucher label,#paste{position:absolute;top:0;min-height:44px;display:flex;align-items:center;color:var(--sub)}
+.voucher label{left:13px}
+#paste{right:8px;padding:0 5px;color:var(--mint-dark)}
+#code{margin:0;padding:10px 80px 10px 40px;line-height:22px;border-color:var(--line-2)}
+#code:focus{border-color:var(--mint)}
+#go{min-height:44px;padding:8px 16px;white-space:nowrap}
+.redeem,.serviceGuide{display:flex;flex-direction:column}
+.redeem .tabs{margin-top:2px}
+.redeem .tabs button{font-size:var(--text-note)}
+.manualTerms{margin-top:8px;padding-top:var(--space-3)}
 .manualTerms .row,.manualInfo .row,.privacyBar{flex-wrap:wrap}
 .manualTerms h2{font-size:var(--text-label)}
-.manualTerms dl{
-  display:grid;grid-template-columns:1fr 1.15fr 1.4fr;
-  gap:var(--field-gap);margin:var(--space-1) 0 0;
+.manualTerms dl{margin:4px 0 0;display:grid;gap:8px}
+.manualTerms dl>div{
+  display:grid;grid-template-columns:6em minmax(0,1fr);gap:10px;align-items:baseline;
+  padding:16px 14px;border-radius:8px;background:var(--canvas);
 }
-.manualTerms dl>div+div{border-inline-start:1px solid var(--line-2);padding-left:var(--field-gap)}
 .manualTerms dt{font-weight:650;color:var(--mint-dark)}
-.manualTerms dd{margin:var(--space-1) 0 0;text-wrap:pretty;font-size:var(--text-note);color:var(--sub)}
+.manualTerms dd{margin:0;font-size:var(--text-note);color:var(--sub);text-wrap:pretty}
+.journey{list-style:none;padding:0;margin:4px 0 0;counter-reset:step;flex:1}
+.journey li{counter-increment:step;position:relative;padding:0 0 14px 42px;min-height:56px}
+.journey li:before{
+  content:counter(step);position:absolute;left:0;top:0;display:grid;place-items:center;
+  width:26px;height:26px;border-radius:50%;font:600 13px var(--font-code);
+  border:1px solid var(--line-2);background:var(--card);color:var(--mint-dark);
+}
+.journey li:not(:last-child):after{content:"";position:absolute;left:12px;top:26px;bottom:0;width:2px;background:var(--line)}
+.manualPage:has(#wallet:empty) .journey li:first-child:before{background:var(--mint);color:white;border-color:var(--mint);box-shadow:0 0 0 4px var(--soft)}
+.journey p{font-size:var(--text-note);margin-top:2px}
+.serviceGuide{padding-bottom:12px}
+.receive{
+  margin-top:var(--section-gap);display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+  align-items:center;gap:12px 20px;padding-block:14px;
+}
+.resultHead{display:contents}
+.resultHead h2{grid-row:1;grid-column:1}
+.resultHead .switch{grid-row:1;grid-column:3;justify-self:end}
+#messages{grid-row:1;grid-column:2;min-width:0}
+#messages .empty,.receive .bottom{display:flex;align-items:center;gap:9px;color:var(--sub);font-size:var(--text-note)}
+#messages .empty{justify-content:center}
+#messages .empty strong{font-weight:500}
+.receive .bottom{grid-row:1;grid-column:2;justify-self:end}
+.receive:has(.empty) .empty p,.receive:has(.empty) .bottom span{display:none}
+.receive:not(:has(.empty)) #messages:focus-visible{outline:var(--ring)}
+.receive:has(.empty) .empty{padding-inline:72px}
+.receive .bottom button:disabled{color:var(--sub);opacity:.72}
+.receive:not(:has(.empty)) #messages{
+  grid-row:2;grid-column:1/-1;border-top:1px solid var(--line);max-height:460px;overflow:auto
+}
+.receive:not(:has(.empty)) .bottom{grid-row:3;grid-column:1/-1;justify-self:stretch;justify-content:space-between}
 .privacyBar{
   display:flex;align-items:center;justify-content:space-between;gap:0 var(--space-3);
-  border-top:1px solid var(--line);margin-top:var(--space-4);padding-top:var(--space-2)
+  border-top:1px solid var(--line);padding-top:var(--space-2)
 }
 .privacyBar p{flex:1 1 150px;font-size:var(--text-note)}
 [data-clear-view]{text-decoration:underline;text-underline-offset:4px}
@@ -31,10 +70,13 @@
 #manualFeedback p{font-size:var(--text-note);color:inherit}
 #manualFeedback a{grid-column:2;grid-row:1/3;color:inherit;text-decoration:underline;text-underline-offset:4px}
 .manualInfo{margin-top:var(--section-gap)}
+.receiptTotal{min-width:24px;border-radius:6px;padding:3px 6px;text-align:center;font:600 12px var(--font-code);color:var(--mint-dark);background:var(--soft)}
 .recordPrivacy,#historyHint{font-size:var(--text-note)}
-#historyHint{
-  padding:var(--space-3) var(--space-4);margin-top:var(--space-4);
-  color:var(--sub);border-radius:var(--control-radius);background:var(--soft)
+.historyNote{display:flex;align-items:baseline;justify-content:space-between;gap:4px 14px;flex-wrap:wrap}
+.historyNote #historyHint{color:var(--mint-dark);font-weight:600}
+.manualInfo:not(:has(#recordList li)) #historyHint{
+  width:100%;padding:var(--space-3) var(--space-4);margin-top:var(--space-4);
+  color:var(--sub);border-radius:var(--control-radius);background:var(--canvas)
 }
 #recordList{list-style:none;margin:0;padding:0}
 #recordList li{
@@ -51,18 +93,66 @@
 .manualPage .pass .row{flex-wrap:wrap}
 .manualPage .counters{grid-template-columns:repeat(4,minmax(0,1fr))}
 .manualPage .counters span+span{padding-left:var(--space-2)}
+.receiptFilters{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.receiptFilters button{border-radius:6px;min-width:44px;padding-inline:9px;font-size:var(--text-note);color:var(--sub);font-weight:500}
+.receiptFilters [aria-pressed=true]{background:var(--soft);color:var(--mint-dark);font-weight:650}
+#receiptQuery{width:176px;margin:0 0 0 6px;border-color:var(--line-2)}
+.receiptEmpty{padding:14px 0;text-align:center;font-size:var(--text-note)}
+.recordColumns{display:none}
+@media(max-width:660px){
+  .manualInfo>.row:first-child{padding-block:12px}
+  .receiptFilters{width:100%;justify-content:space-between}
+  #receiptQuery{width:100%;margin:0 0 6px}
+  .receiptFilters button{padding-inline:5px;flex:1;white-space:nowrap}
+}
+.manualInfo:has(#recordList li) .recordColumns{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(120px,auto);
+  margin-top:12px;gap:12px;padding:10px 16px;background:var(--canvas);
+  border-radius:6px;color:var(--sub);font-size:var(--text-note);
+}
+.recordColumns span:last-child{text-align:right}
 @media(max-width:800px){
-  .manualTerms dl{grid-template-columns:minmax(0,1fr);gap:var(--space-2)}
-  .manualTerms dl>div{display:grid;grid-template-columns:6em 1fr;gap:var(--space-2)}
-  .manualTerms dl>div+div{border:0;padding:0}
-  .manualTerms dd{margin:0}
-  .manualPage .steps b{flex:none}
-  .manualPage .steps>div{min-width:0}
-  .manualPage .receive{min-height:0}
-  .manualPage .empty img{width:108px}
-  .manualPage .empty{padding:var(--space-3) 0}
+  .manualPage .hero{padding:14px 16px}
+  .manualPage .hero .mastCopy{width:100%;max-width:none}
+  .manualPage .mastTitle{min-height:78px;align-content:center;max-width:62%;flex-wrap:wrap;gap:2px 8px}
+  .manualPage .hero .skyModes{top:10px;bottom:auto;right:10px}
+  .manualPage .paperPlane{top:24%;right:130px;width:min(34%,237px)}
+  .manualPage .sky,.manualPage .contours{height:60%}
+  .voucher label{left:9px}
+  #code{padding-inline:34px 58px}
+  #paste{right:0;min-width:48px}
+  #paste i{display:none}
+  #go{padding-inline:12px}
+  .manualTerms{padding-top:0}
+  .manualTerms dl>div{padding:10px;gap:6px}
+  .journey li{padding-left:36px}
+  .receive{grid-template-columns:1fr auto;gap:8px;padding-block:8px}
+  .resultHead .switch{grid-column:2}
+  .receive:has(.empty) #messages{grid-row:2;grid-column:1}
+  .receive:has(.empty) .empty{justify-content:flex-start;padding:0}
+  .receive:has(.empty) .bottom{grid-row:2}
+}
+@media(max-width:650px){
+  .manualPage .paperPlane{top:39%;width:150px;right:8%}
+  .manualPage .mastTitle{display:block;padding-top:8px}
+  .manualPage .hero .mastTitle>span{display:block}
+}
+@media(max-width:520px){
+  #go .ic,#go i{display:none}
+  .manualPage .mastTitle{display:block;padding-top:8px;min-height:82px}
+  .manualPage .hero .mastTitle>span{display:block;padding:0;margin-top:3px;border:none;font-size:12px}
+  .manualPage .hero p{font-size:12px}
+  .manualPage .hero .skyModes button{min-height:40px}
+  .manualPage .paperPlane{top:37%;width:min(42%,144px);right:5%}
+  .manualTerms dt{font-size:var(--text-note)}
+}
+@media(max-width:375px){
+  .voucher label{display:none}
+  #code{padding-left:8px}
+  #go{padding-inline:9px;font-size:13px}
 }
 @media(max-width:600px){
+  .manualInfo:has(#recordList li) .recordColumns{display:none}
   .manualTerms .row,.manualInfo .row{column-gap:6px;row-gap:0}
   .manualInfo h2,.manualTerms h2{font-size:var(--text-label);gap:6px}
   #recordList li{grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding-inline:0}
@@ -74,5 +164,5 @@
   .manualPage .counters span:nth-child(odd){border:0;padding-left:0}
 }
 @media print{
-  .manualPage :is(.pair,.manualInfo,#manualFeedback),body:has(.manualPage) #toast{display:none!important}
+  .manualPage :is(.hero,.pair,.receive,.manualInfo,#manualFeedback),body:has(.manualPage) #toast{display:none!important}
 }
