@@ -46,6 +46,9 @@ class Jar {
         if (k === 'domain' && v) domain = v.replace(/^\./, '').toLowerCase()
         if (k === 'path' && v) path = v
       }
+      // 只接受属于当前主机的 Cookie（域名必须是主机本身或上级域），忽略其他域的 Set-Cookie
+      const h = host.toLowerCase()
+      if (domain !== h && !h.endsWith('.' + domain)) continue
       this._set({ name, value, domain, path })
     }
   }
@@ -267,7 +270,8 @@ async function follow(s, url, { headers = {}, method = 'GET', max = 15, stopAt =
     const r = await req(s, cur, { method, headers })
     const loc = r.headers.location
     if (r.status >= 300 && r.status < 400 && loc) {
-      const next = new URL(loc, cur).href
+      let next
+      try { next = new URL(loc, cur).href } catch { return { ...r, url: cur } }
       if (stopAt && stopAt(next)) return { ...r, url: next, stopped: true }
       if ([301, 302, 303].includes(r.status)) { method = 'GET' }
       cur = next
@@ -504,7 +508,9 @@ async function selectWorkspace(s, data) {
   if (!wid) return null
   const r = await req(s, AUTH + '/api/accounts/workspace/select', { method: 'POST', headers: authHeaders(AUTH + '/sign-in-with-chatgpt/codex/consent'), body: JSON.stringify({ workspace_id: wid }) })
   const loc = r.headers.location
-  if (loc && isCallback(new URL(loc, AUTH).href)) return new URL(loc, AUTH).href
+  let locUrl = null
+  if (loc) { try { locUrl = new URL(loc, AUTH).href } catch {} }
+  if (locUrl && isCallback(locUrl)) return locUrl
   const j = tryParse(r.body) || {}
   let next = j.redirect_url || j.continue_url || j.url || j.next || j.location || loc || ''
   if (!next) return null
@@ -634,7 +640,7 @@ async function loginFlow({ email, password, totpSecret, proxy, getCode, step, ph
   const code = cu.searchParams.get('code')
   if (!code) throw new Error('授权回调缺少 code')
   const st = cu.searchParams.get('state')
-  if (st && st !== state) throw new Error('state 不匹配')
+  if (st !== state) throw new Error('state 不匹配或缺失')
 
   step('换取令牌')
   const tokens = await exchangeCode(s, code, verifier)

@@ -388,7 +388,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
             try{u=new URL(buyUrl)}catch{throw new Problem('购买链接格式有误，示例 https://example.com/buy')}
             check(['http:','https:'].includes(u.protocol),'购买链接仅支持 http 或 https')
           }
-          run('UPDATE settings SET brand=?,contact=?,notice=?,fx=?,buy_url=?,api_doc=?',field(b.brand,16),contact,notice,fx,buyUrl,b.api_doc?1:0)
+          run('UPDATE settings SET brand=?,contact=?,notice=?,fx=?,buy_url=?',field(b.brand,16),contact,notice,fx,buyUrl)
+          // 只有显式带上 api_doc 才改文档开关，避免只改站点信息时把它覆盖成关闭
+          if(b.api_doc!==undefined)run('UPDATE settings SET api_doc=?',b.api_doc?1:0)
         }
         if(section==='all'||section==='proxy'){
           const lines=proxyPool(b.auto_proxy)
@@ -785,7 +787,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const now=Date.now()
     const until=cardUntilOf(card,plan)
     check(until==null||until>now,'卡片已过期')
-    const accounts=Array.isArray(b.accounts)?b.accounts.filter(a=>typeof a==='object'&&a.account):[]
+    const accounts=Array.isArray(b.accounts)?b.accounts.filter(a=>a&&typeof a==='object'&&a.account):[]
     check(accounts.length>0&&accounts.length<=500,'账号数量须在 1 至 500 之间')
     const need=accounts.length
     const inflight=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code')`,hash).n
@@ -838,8 +840,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     for(;;){
       try{
         const text=await safeFetchText(smsUrl)
-        const m=text.match(/(\d{6})/)
-        if(m)return m[1]
+        const all=[...text.matchAll(/(?<!\d)(\d{6})(?!\d)/g)].map(x=>x[1])
+        if(all.length)return all[all.length-1]
       }catch{}
       if(!wait||Date.now()>=deadline)return ''
       await new Promise(r=>setTimeout(r,3000))
@@ -1093,10 +1095,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           return !!st&&['processing','need_code'].includes(st.astatus)&&['pending','running'].includes(st.jstatus)
         }
         const smsUrl=acc.sms_url
-        const password=acc.password?decrypt(acc.password):''
-        const secret=acc.secret?decrypt(acc.secret):''
         let manualCode=false
         try{
+          const password=acc.password?decrypt(acc.password):''
+          const secret=acc.secret?decrypt(acc.secret):''
           if(password||secret||smsUrl){
             // GPT 流程：协议登录 -> 邮箱验证码(接码地址) -> 手机号验证(如需要) -> 换取令牌
             const pool=proxyList()
@@ -1529,11 +1531,11 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   }
   async function toolsRunAccount(job,acc){
     const proxy=proxyFor(proxyList(),acc.email||acc.id,0)
-    const password=acc.password?decrypt(acc.password):''
-    const secret=acc.secret?decrypt(acc.secret):''
     const onStep=s=>{try{run('UPDATE tools_accounts SET step=? WHERE id=?',String(s).slice(0,80),acc.id)}catch{}}
     const manualCode=label=>waitForCode(acc.id,label)
     try{
+      const password=acc.password?decrypt(acc.password):''
+      const secret=acc.secret?decrypt(acc.secret):''
       let result='',tokens=null
       if(job.kind==='email'){
         const getNewCode=acc.new_sms_url?undefined:()=>waitForCode(acc.id,'新邮箱验证码')

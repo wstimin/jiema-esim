@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomBytes} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
-import {mkdtempSync, rmSync} from 'node:fs'
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {openStore} from '../store.js'
@@ -252,4 +252,19 @@ test('接码地址读取拒绝内网与非法协议（SSRF 防护）',async t=>{
   await assert.rejects(safeFetchText('http://127.0.0.1:80/'),/address/)
   await assert.rejects(safeFetchText('http://10.0.0.1/'),/address/)
   await assert.rejects(safeFetchText('ftp://example.com/x'),/http/)
+})
+
+test('保存站点信息不会覆盖 API 文档开关，损坏的 state.json 按空状态处理',async t=>{
+  const {s}=setup(t)
+  s.admin('settings',{section:'apiDoc',api_doc:true})
+  assert.equal(s.catalog().apiDoc,true)
+  s.admin('settings',{section:'basic',brand:'码屿',fx:7.2,contact:'',notice:'',buy_url:''})
+  assert.equal(s.catalog().apiDoc,true,'未带 api_doc 时保持原值')
+  s.admin('settings',{section:'basic',brand:'码屿',fx:7.2,contact:'',notice:'',buy_url:'',api_doc:false})
+  assert.equal(s.catalog().apiDoc,false)
+  const root=mkdtempSync(join(tmpdir(),'mayu-state-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  writeFileSync(join(root,'state.json'),'{bad json')
+  const {readState}=await import('../updates.js')
+  assert.deepEqual(readState(root),{})
 })

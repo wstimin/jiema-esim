@@ -163,7 +163,10 @@ async function loginSession(s, { email, password, totpSecret = '', getCode, step
 async function submitEmailOtpWithRetry(s, getCode, step) {
   let lastErr = null
   for (let attempt = 1; attempt <= 3; attempt++) {
-    if (attempt > 1) { try { await sendEmailOtp(s) } catch {} }
+    if (attempt > 1) {
+      try { await sendEmailOtp(s) }
+      catch (e) { throw new Error('重新发送邮箱验证码失败：' + String(e?.message || e).slice(0, 120)) }
+    }
     step('等待邮箱验证码')
     const code = await getCode()
     step('提交邮箱验证码')
@@ -190,20 +193,23 @@ async function reauthForTotp(s, email, getCode, step) {
     step('等待邮箱验证码')
     const code = await getCode()
     step('提交邮箱验证码')
-    try {
-      const data = await validateEmailOtp(s, code)
-      const cont = continueUrl(data)
-      if (!cont) throw new Error('重认证响应缺少 continue_url')
-      await followContinue(s, cont)
-      const sess = await fetchSession(s)
-      return sess.accessToken
-    } catch (e) {
+    let data
+    try { data = await validateEmailOtp(s, code) }
+    catch (e) {
+      // 只有验证码被拒（400/422）才重发重试；401 等会话问题直接抛出，不空等
+      if (![400, 422].includes(e.status)) throw e
       lastErr = e
-      if (![400, 401, 422].includes(e.status)) throw e
       step('验证码无效，重新发送')
       await sleep(1000)
-      await sendEmailOtp(s)
+      try { await sendEmailOtp(s) }
+      catch (re) { throw new Error('重新发送邮箱验证码失败：' + String(re?.message || re).slice(0, 120)) }
+      continue
     }
+    const cont = continueUrl(data)
+    if (!cont) throw new Error('重认证响应缺少 continue_url')
+    await followContinue(s, cont)
+    const sess = await fetchSession(s)
+    return sess.accessToken
   }
   throw lastErr || new Error('重认证邮箱验证码失败')
 }
@@ -249,7 +255,10 @@ export async function enable2FA({ email, password, smsUrl, proxy = null, onStep 
   step('注册 2FA')
   const enrolled = await enrollTotp(s, token)
   step('激活 2FA')
-  await activateTotp(s, token, enrolled.secret, enrolled.session_id)
+  try { await activateTotp(s, token, enrolled.secret, enrolled.session_id) }
+  catch (e) {
+    throw new Error('激活 2FA 失败：新密钥 ' + enrolled.secret + ' 已注册但未激活，请先确认账号可用登录方式（' + String(e?.message || e).slice(0, 100) + '）')
+  }
   let verified = null
   try { verified = await mfaInfo(s, token) } catch {}
   return { secret: enrolled.secret, mfaEnabled: verified ? totpEnabled(verified) : null }
@@ -276,7 +285,7 @@ export async function changeEmail({ email, password, totpSecret = '', smsUrl, ne
   const oldCode = otpReader(smsUrl, { timeoutMs, manual: manualCode })
   const newCode = newSmsUrl ? otpReader(newSmsUrl, { timeoutMs, manual: manualCode }) : null
   const getOld = () => oldCode('邮箱验证码')
-  const getNew = () => (newCode ? newCode('新邮箱验证码') : getNewCode())
+  const getNew = () => (newCode ? newCode('新邮箱验证码') : (getNewCode ? getNewCode() : (async () => { throw new Error('未提供新邮箱接码地址') })()))
   const s = createSession(proxy)
   step('登录原账号')
   let token = await loginSession(s, { email, password, totpSecret, getCode: getOld, step })
@@ -299,7 +308,8 @@ export async function changeEmail({ email, password, totpSecret = '', smsUrl, ne
   }
   step('新邮箱重新登录')
   if (newCode) {
-    await loginSession(s, { email: newEmail, password, totpSecret, getCode: getNew, step })
+    // 换绑已验证成功；新邮箱重登失败不能把整条记成失败，结果照常返回
+    try { await loginSession(s, { email: newEmail, password, totpSecret, getCode: getNew, step }) } catch {}
   } else {
     // 手动输入验证码只输一次：换绑已验证成功，新邮箱重新登录若还要验证码（或失败）都不再打扰用户
     try { await loginSession(s, { email: newEmail, password, totpSecret, getCode: async () => { throw new Error('需要再次输入验证码') }, step }) } catch {}
@@ -333,11 +343,14 @@ export async function change2FA({ email, password, totpSecret, smsUrl = '', prox
   await activateTotp(s, token, en.secret, en.session_id)
   const newId = String((en.factor && en.factor.id) || '')
   step('移除旧的 2FA 因子')
-  const disabled = []
+  const disabled = [], failed = []
   for (const id of oldIds) {
     if (id === newId) continue
-    await disableFactor(s, token, id)
-    disabled.push(id)
+    try { await disableFactor(s, token, id); disabled.push(id) } catch { failed.push(id) }
+  }
+  if (failed.length) {
+    // 新因子已激活但旧因子没全移除：把新密钥带进错误信息，避免密钥丢失
+    throw new Error('更换 2FA 部分完成：新密钥 ' + en.secret + ' 已激活，旧因子未能全部移除（' + failed.join(',') + '），请先确认账号登录方式并手动移除旧因子')
   }
   let verified = null
   try { verified = await mfaInfo(s, token) } catch {}

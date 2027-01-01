@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {readFileSync,existsSync,writeFileSync,renameSync,mkdirSync,mkdtempSync} from 'node:fs'
+import {readFileSync,existsSync,writeFileSync,renameSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {Problem} from './providers.js'
 
@@ -60,20 +60,31 @@ export async function stage(root,target,report,read=download){
     throw new Problem('更新包文件清单无效')
   mkdirSync(root,{recursive:true})
   const dir=mkdtempSync(join(root,'app-'))
-  mkdirSync(join(dir,'public'))
-  for(const [i,file] of files.entries()){
-    writeFileSync(join(dir,file),Buffer.from(bundle.files[file],'base64'),{flag:'wx'})
-    report(45+Math.floor(27*(i+1)/files.length),'正在写入应用文件 '+(i+1)+' / '+files.length)
+  try{
+    mkdirSync(join(dir,'public'))
+    for(const [i,file] of files.entries()){
+      writeFileSync(join(dir,file),Buffer.from(bundle.files[file],'base64'),{flag:'wx'})
+      report(45+Math.floor(27*(i+1)/files.length),'正在写入应用文件 '+(i+1)+' / '+files.length)
+    }
+    const pkg=JSON.parse(readFileSync(join(dir,'package.json')))
+    if(pkg.name!=='mayu-sms'||pkg.version!==target.version||pkg.type!=='module'||Object.keys(pkg.dependencies||{}).length)
+      throw new Problem('应用版本不匹配或需要重新构建镜像')
+    return dir
+  }catch(e){
+    // 写入或校验失败时清掉临时目录，避免遗留半成品
+    try{rmSync(dir,{recursive:true,force:true})}catch{}
+    throw e
   }
-  const pkg=JSON.parse(readFileSync(join(dir,'package.json')))
-  if(pkg.name!=='mayu-sms'||pkg.version!==target.version||pkg.type!=='module'||Object.keys(pkg.dependencies||{}).length)
-    throw new Problem('应用版本不匹配或需要重新构建镜像')
-  return dir
 }
 
 export function readState(root){
   const file=join(root,'state.json')
-  return existsSync(file)?JSON.parse(readFileSync(file)):{}
+  if(!existsSync(file))return {}
+  try{
+    const s=JSON.parse(readFileSync(file))
+    // 状态文件损坏或格式不对时按空状态处理，不阻止启动
+    return s&&typeof s==='object'&&!Array.isArray(s)?s:{}
+  }catch{return {}}
 }
 export function writeState(root,state){
   const file=join(root,'state.json')

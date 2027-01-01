@@ -19,9 +19,11 @@ if(state.job?.state==='running'){
 }
 function current(){
   const dir=state.active
-  if(!dir||dirname(dir)!==root||!existsSync(join(dir,'package.json')))return base
-  const pkg=JSON.parse(readFileSync(join(dir,'package.json')))
-  return compare(pkg.version,version)>0?dir:base
+  if(typeof dir!=='string'||!dir||dirname(dir)!==root||!existsSync(join(dir,'package.json')))return base
+  try{
+    const pkg=JSON.parse(readFileSync(join(dir,'package.json')))
+    return compare(pkg.version,version)>0?dir:base
+  }catch{return base}
 }
 let worker,stopping=false
 process.on('SIGTERM',()=>{
@@ -43,16 +45,24 @@ function launch(dir,candidate=false){
   const child=worker=fork(join(dir,'server.js'),[],{
     env:{...process.env,DATA_DIR:data,RELEASE_DIR:root},stdio:['ignore','inherit','inherit','ipc']
   })
-  let pending,ready=false
+  let pending,ready=false,confirmed=!candidate,healthy=null
   const timeout=setTimeout(()=>child.kill('SIGKILL'),30000)
   child.on('message',msg=>{
     if(stopping)return
     if(msg.type==='ready'&&!ready){
       if(candidate){
         if(msg.version!==state.job.version)return child.kill('SIGTERM')
-        state.active=dir
-        state.job={...state.job,state:'done',percent:100,message:'新版本已启动'}
+        // 健康观察 5 秒后再把新版本写为 active：观察期内异常退出会保留上一稳定版
+        state.job={...state.job,percent:97,message:'新版本已启动，健康观察中'}
         save()
+        healthy=setTimeout(()=>{
+          healthy=null
+          if(stopping||confirmed)return
+          confirmed=true
+          state.active=dir
+          state.job={...state.job,state:'done',percent:100,message:'新版本已启动'}
+          save()
+        },5000)
       }
       ready=true
       clearTimeout(timeout)
@@ -67,6 +77,7 @@ function launch(dir,candidate=false){
   })
   child.on('exit',()=>{
     clearTimeout(timeout)
+    if(healthy){clearTimeout(healthy);healthy=null}
     if(stopping)process.exit(0)
     if(pending){
       try{
@@ -81,8 +92,8 @@ function launch(dir,candidate=false){
       }catch{
         state.job.message='备份或启动失败，保留原版'
       }
-    }else if(candidate&&!ready){
-      state.job.message='新版本启动失败，已恢复原版本'
+    }else if(candidate&&!confirmed){
+      state.job.message=ready?'新版本启动后异常退出，已恢复上一版本':'新版本启动失败，已恢复原版本'
     }else process.exit(1)
     state.job.state='failed'
     save()

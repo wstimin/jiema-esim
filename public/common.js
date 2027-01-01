@@ -5,8 +5,11 @@ export const money=c=>'¥'+(c/100).toFixed(2)
 export const time=ms=>ms?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'—'
 export async function api(path,body){
   const res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
-  const data=await res.json()
-  if(!res.ok)throw Object.assign(new Error(data.error||'请求失败'),{status:res.status})
+  // 先保留 HTTP 状态再尝试解析 JSON：网关返回 HTML（502/503）时仍能带上状态码
+  let data=null
+  try{data=await res.json()}catch{}
+  if(!res.ok)throw Object.assign(new Error((data&&data.error)||'请求失败 ('+res.status+')'),{status:res.status})
+  if(!data)throw Object.assign(new Error('响应格式有误'),{status:res.status})
   return data
 }
 let timer

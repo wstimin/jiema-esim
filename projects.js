@@ -38,7 +38,7 @@ export function openProjects({db,one,all,run,registry}){
     // Previously every synced row was enabled by default. Only selected scopes indicate intent.
     const codes=new Set()
     for(const g of all('SELECT pid,plan FROM goods WHERE plan IS NOT NULL')){
-      for(const code of JSON.parse(g.plan).services){
+      for(const code of (JSON.parse(g.plan).services||[])){
         const global=g.pid?registry.lookup(g.pid,'services',code)?.code:code
         if(global)codes.add(global)
       }

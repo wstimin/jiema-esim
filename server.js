@@ -86,8 +86,10 @@ export function createApp(store,adminKey,secure=true,options={}) {
       const q=new URL(req.url,'http://x').searchParams
       let body={}
       if(req.method==='POST'){
-        let raw=''
-        for await(const chunk of req){raw+=chunk;if(raw.length>262144)return fail(413,'请求体过大','too_large')}
+        // 按字节收集再整体解码，避免多字节 UTF-8 跨 chunk 被切坏
+        const chunks=[];let size=0
+        for await(const chunk of req){size+=chunk.length;if(size>262144)return fail(413,'请求体过大','too_large');chunks.push(chunk)}
+        const raw=Buffer.concat(chunks).toString('utf8')
         if(raw.trim()){try{body=JSON.parse(raw)}catch{return fail(400,'JSON 格式错误','bad_request')}}
         if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'JSON 格式错误','bad_request')
       }
@@ -217,8 +219,9 @@ export function createApp(store,adminKey,secure=true,options={}) {
         if(!cookie||!(sessions.get(sessionHash(cookie))>Date.now()))return json({error:'请登录管理后台'},401)
         return sendDownload(res,store.adminAutoExport(Number(q.get('job_id')),String(q.get('format')||'txt').toLowerCase()))
       }
-      if(req.method!=='POST'||req.headers['content-type']!=='application/json'||
-        (req.headers.origin && new URL(req.headers.origin).host!==req.headers.host))return json({error:'请求来源不匹配'},403)
+      let originOk=true
+      if(req.headers.origin){try{originOk=new URL(req.headers.origin).host===req.headers.host}catch{originOk=false}}
+      if(req.method!=='POST'||req.headers['content-type']!=='application/json'||!originOk)return json({error:'请求来源不匹配'},403)
       if(limited(ip,'api',180))return json({error:'请求过于频繁，请稍后再试'},429)
       let raw=''
       req.setEncoding('utf8')

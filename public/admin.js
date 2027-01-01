@@ -614,6 +614,14 @@ async function refresh(){
 function safe(fn){
   return Promise.resolve().then(fn).catch(err=>{
     if(err.status===401){editorModal.close();$('#export').close();$('.shell').hidden=true;$('#login').hidden=false;$('#view').innerHTML='';d=null}
+    else if($('.shell').hidden&&$('#login').hidden){
+      // 首屏加载失败（如 503 启动中 / 网关 502 / 断网）：显示提示与重试按钮，不留白屏
+      $('#login').hidden=false
+      const auth=$('#auth')
+      let tip=$('#bootError')
+      if(!tip){tip=document.createElement('p');tip.id='bootError';auth.appendChild(tip)}
+      tip.textContent='加载失败：'+(err.message||'网络异常')+'，请稍后刷新重试'
+    }
     if(editorModal.open){$('#error').textContent=err.message;$('#error').hidden=false;$('#error').scrollIntoView({block:'nearest'})}
     else if(err.message!=='请登录管理后台')notify(err.message)
   })
