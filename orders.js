@@ -1,5 +1,5 @@
 import {Problem,Declined} from './providers.js'
-import {chinaDay} from './market.js'
+import {chinaDay,sourceRange} from './market.js'
 
 const day=86400000
 const POLL_MS=3000
@@ -18,7 +18,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     catch(e){db.exec('ROLLBACK');throw e}
   }
   function find(hash){
-    const row=one(`SELECT c.*,g.name,g.region,g.service,g.country,g.pid,g.plan,g.cap,g.fx,g.mode,CASE WHEN g.plan IS NULL THEN p.enabled ELSE EXISTS(SELECT 1 FROM sources WHERE enabled=1 AND kind!='demo') END enabled,p.kind,p.name provider
+    const row=one(`SELECT c.*,g.name,g.region,g.service,g.country,g.pid,g.plan,g.cap,g.fx,g.mode,g.bind,CASE WHEN g.plan IS NULL THEN p.enabled ELSE EXISTS(SELECT 1 FROM sources WHERE enabled=1 AND kind!='demo') END enabled,p.kind,p.name provider
       FROM cards c JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=g.pid WHERE c.hash=?`,hash)
     check(row&&row.state!=='void','兑换码无效或已停用')
     row.plan=JSON.parse(row.plan)
@@ -99,6 +99,11 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       check(!current.until||now<current.until,'卡片已过期')
       check(current.enabled&&current.used<current.total,'卡片或供应商不可用')
       check(one("SELECT 1 FROM sources WHERE id=? AND enabled=1 AND kind!='demo'",choice.pid),'供应商已停用，请重新选择')
+      if(r.plan){
+        // 询价后上游可能改了价格区间：下单前按该上游当前区间复核
+        const rg=sourceRange(one('SELECT price_manual_min,price_manual_max FROM sources WHERE id=?',choice.pid),'manual')
+        check(!(rg.max&&choice.cost>rg.max)&&!(rg.min&&choice.cost<rg.min),'上游价格区间已变化，请重新选择')
+      }
       check(!r.plan||choice.revision===registry.revision(),'目录或策略已变更，请重新选择')
       check(!r.plan||settings().fx===fx,'汇率已变化，请重新验证')
       check(!r.plan||!b.country||current.plan.manual,'当前套餐仅支持自动分配')
@@ -109,9 +114,17 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     })
     if(!orderId)return
     // 从最低价档位开始下单（上限锁到该档价格），上游没号再逐档往上试，不超过价格区间
+    let lastNote='当前没有可分配的号码'
     for(let i=0;i<cands.length;i++){
       const pick=cands[i]
-      if(i>0)run('UPDATE orders SET pid=?,provider=?,project=?,region=?,svc=?,ctry=? WHERE id=?',
+      // 询价后上游可能被停用或改了价格区间：逐档复核，不合规的档位跳过
+      const src=one('SELECT enabled,kind,price_manual_min,price_manual_max FROM sources WHERE id=?',pick.pid)
+      if(!src||!src.enabled||src.kind==='demo')continue
+      if(r.plan){
+        const rg=sourceRange(src,'manual')
+        if((rg.max&&pick.cost>rg.max)||(rg.min&&pick.cost<rg.min))continue
+      }
+      run('UPDATE orders SET pid=?,provider=?,project=?,region=?,svc=?,ctry=? WHERE id=?',
         pick.pid,pick.provider,pick.project.name,pick.region.name,b.service||'',b.country||'',orderId)
       try{
         const a=await source(pick.pid).buy({service:pick.localService,country:pick.localCountry,cap:r.plan?pick.cost:cap,min})
@@ -119,17 +132,19 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
           run(`UPDATE orders SET state='waiting',ref=?,cost=?,phone=? WHERE id=?`,a.ref,a.cost,encrypt(a.phone),orderId)
           const received=Date.now()
           run(`UPDATE cards SET state='waiting',firstAt=coalesce(firstAt,?),ref=?,phone=?,cost=?,expires=?,last=?,cancelAt=? WHERE id=?`,
-            received,a.ref,encrypt(a.phone),a.cost,now+a.ttl,received,received+(a.cancelDelay??0),r.id)
+            received,a.ref,encrypt(a.phone),a.cost,a.expiresAt||now+a.ttl,received,received+(a.cancelDelay??0),r.id)
         })
         return
       }catch(e){
         const declined=e instanceof Declined
-        if(declined&&i<cands.length-1)continue
-        settle({...r,orderId},{state:declined?'declined':'review',note:e instanceof Problem?e.message:'下单结果不明'})
-        if(declined)throw new Problem('当前没有可分配的号码，本次未扣次数，请重新验证')
+        if(declined){lastNote=e instanceof Problem?e.message:lastNote;continue}
+        settle({...r,orderId},{state:'review',note:e instanceof Problem?e.message:'下单结果不明'})
         return
       }
     }
+    // 所有档位都试完/被跳过且没有成功下单
+    settle({...r,orderId},{state:'declined',note:lastNote})
+    throw new Problem('当前没有可分配的号码，本次未扣次数，请重新验证')
   }
   const polling=new Set()
   // 换号：旧号退号与新号下单在同一个事务里衔接，全程卡片保持冻结（等待短信→分配中），
@@ -252,9 +267,32 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       try{
         const rows=await availability(card,settings().fx)
         Object.assign(result,listings.publicOptions(rows,plan.manual,b.service))
+        if(card.bind){
+          // 卡种绑定了上游/渠道：直接固定对应的项目与渠道，前台不需要用户再选
+          const pick=(b.service?rows.filter(x=>x.service===b.service):rows)[0]||rows[0]
+          if(pick){result.service=pick.service;result.country=pick.country;result.bound={service:pick.service,country:pick.country,project:pick.project.name,region:pick.region.name}}
+        }
       }catch{result.warning='暂时无法加载项目库存，请重新验证'}
     }
     return result
+  }
+  const reviewing=new Set()
+  // 待核对订单限频自动核对：上游明确确认退款才恢复次数，其余仍由后台人工核对
+  async function reviewCheck(r){
+    if(reviewing.has(r.id))return
+    reviewing.add(r.id)
+    try{
+      const order=one("SELECT * FROM orders WHERE cid=? AND state='review' ORDER BY id DESC LIMIT 1",r.id)
+      if(!order||!r.ref||!order.pid)return
+      run('UPDATE cards SET last=? WHERE id=?',Date.now(),r.id)
+      let st
+      try{st=await source(order.pid).poll(r.ref)}catch{return}
+      if(st&&st.state==='refunded'){
+        const cur=find(r.hash)
+        if(cur.state!=='review'||cur.revision!==r.revision)return
+        settle({...cur,orderId:order.id},{state:'refunded',note:'上游确认退款'})
+      }
+    }finally{reviewing.delete(r.id)}
   }
   async function tick(){
     run('UPDATE cards SET phone=NULL,sms=NULL WHERE expires<=? AND (phone IS NOT NULL OR sms IS NOT NULL)',Date.now())
@@ -262,11 +300,15 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     const rows=all("SELECT hash FROM cards WHERE state='waiting' AND (last<=? OR (switchAt IS NOT NULL AND last<=?)) ORDER BY last LIMIT 50",now-POLL_MS,now-2000)
     // 单项异常不阻断其它卡查询与退款队列
     await Promise.all(rows.map(async r=>{try{await update(find(r.hash))}catch{}}))
+    // 待核对且带上游单号的订单：每 30 秒自动核对一次
+    const reviews=all("SELECT hash FROM cards WHERE state='review' AND ref IS NOT NULL AND coalesce(last,0)<=? ORDER BY last LIMIT 20",now-30000)
+    await Promise.all(reviews.map(async x=>{try{await reviewCheck(find(x.hash))}catch{}}))
     try{await processRefunds()}catch{}
   }
   function report(b,{args,size,offset,view=''}){
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today
-    check([from,to].every(s=>/^\d{4}-\d\d-\d\d$/.test(s))&&from<=to&&Date.parse(to)-Date.parse(from)<=365*day,'日期范围须在一年以内')
+    const realDate=s=>/^\d{4}-\d\d-\d\d$/.test(s)&&chinaDay(Date.parse(s+'T00:00:00Z'))===s
+    check([from,to].every(realDate)&&from<=to&&Date.parse(to)-Date.parse(from)<=365*day,'日期范围须在一年以内')
     const v=String(view||'')
     const want=(...names)=>!v||names.includes(v)
     const out={today,from,to}
@@ -276,20 +318,32 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     if(want('home','finance')){
       const daily=all('SELECT o.day,sum('+sold+') count,sum(o.revenue) sales,sum(o.spend) spend'+join+' AND o.day BETWEEN ? AND ? GROUP BY o.day',from,to)
       const expenses=all('SELECT * FROM expenses WHERE day BETWEEN ? AND ? ORDER BY id DESC',from,to)
+      // 账号工具开启 CDK 收费后，工具卡扣次收入并入总表（关闭收费时不统计）
+      const toolsOn=!!settings().tools_cdk
+      const toolsDaily=toolsOn?all('SELECT day,count(*) count,sum(revenue) sales FROM tools_orders WHERE day BETWEEN ? AND ? GROUP BY day',from,to):[]
       const summary=[]
       for(let t=Date.parse(to);t>=Date.parse(from);t-=day){
         const date=chinaDay(t),x=daily.find(r=>r.day===date)||{day:date,count:0,sales:0,spend:0}
+        const td=toolsDaily.find(r=>r.day===date)
+        if(td){x.count=Number(x.count||0)+Number(td.count||0);x.sales=Number(x.sales||0)+Number(td.sales||0)}
         x.expense=expenses.filter(r=>r.day===date).reduce((a,r)=>a+r.amount,0)
         x.profit=x.sales-x.spend-x.expense
         summary.push(x)
       }
       out.summary=summary; out.expenses=expenses
       // totals 只有旧版整包 overview（不带 view）才返回，后台页面均不读取
-      if(!v)out.totals=one('SELECT coalesce(sum('+sold+'),0) count,coalesce(sum(o.revenue),0) sales,coalesce(sum(o.spend),0) spend'+join)
+      if(!v){
+        out.totals=one('SELECT coalesce(sum('+sold+'),0) count,coalesce(sum(o.revenue),0) sales,coalesce(sum(o.spend),0) spend'+join)
+        if(toolsOn){const tt=one('SELECT count(*) count,coalesce(sum(revenue),0) sales FROM tools_orders WHERE day BETWEEN ? AND ?',from,to);out.totals.count+=Number(tt.count||0);out.totals.sales+=Number(tt.sales||0)}
+      }
     }
     if(want('finance')){
       out.breakdown=all('SELECT o.provider,o.project,o.region,sum('+sold+') count,sum(o.revenue) sales,sum(o.spend) spend'+join+
         ' AND o.day BETWEEN ? AND ? GROUP BY p.id,o.provider,o.project,o.region ORDER BY count DESC',from,to)
+      if(settings().tools_cdk){
+        const tt=one('SELECT count(*) count,coalesce(sum(revenue),0) sales FROM tools_orders WHERE day BETWEEN ? AND ?',from,to)
+        if(tt&&Number(tt.count))out.breakdown.push({provider:'账号工具',project:'账号工具',region:'',count:tt.count,sales:tt.sales,spend:0})
+      }
     }
     if(want('orders')){
       const where=` FROM orders o LEFT JOIN cards c ON c.id=o.cid LEFT JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid

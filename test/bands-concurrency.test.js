@@ -31,12 +31,12 @@ function bandFixture(t,tiers){
 }
 const CARD={uses:3,price:15,name:'三次卡',count:1,validity:'forever',manual:true,allServices:true,allCountries:true}
 
-test('全局手动价格区间：区间外的档位不选，区间内取最低，下单上限锁到最低档',async t=>{
+test('上游手动价格区间：区间外的档位不选，区间内取最低，下单上限锁到最低档',async t=>{
   const tiers=[{service:'mail',country:'12',stock:5,cost:50000},{service:'mail',country:'12',stock:5,cost:200000},{service:'mail',country:'12',stock:5,cost:400000}]
   const {store,admin,log}=bandFixture(t,tiers)
   await admin('directory',{id:1})
   admin('project',{name:'邮箱',enabled:true,regions:['12'],links:[{pid:1,local:'mail',active:true}]})
-  admin('settings',{section:'price',price_manual_min:'0.1',price_manual_max:'0.3'})
+  admin('source',{id:1,name:'通道1',kind:'grizzly',price_manual_min:'0.1',price_manual_max:'0.3'})
   const [code]=admin('createCards',CARD).codes
   const view=await store.redeem({code,inspect:true,service:'mail'})
   // 只剩 0.20 这一档有资格：库存 5，而不是三档合计 15
@@ -47,12 +47,12 @@ test('全局手动价格区间：区间外的档位不选，区间内取最低�
   assert.deepEqual(log[0],['buy','mail','12',200000])
 })
 
-test('全局手动价格区间只设下限时只挡掉低于下限的档位，上限不限',async t=>{
+test('上游手动价格区间只设下限时只挡掉低于下限的档位，上限不限',async t=>{
   const tiers=[{service:'mail',country:'12',stock:5,cost:50000},{service:'mail',country:'12',stock:5,cost:200000},{service:'mail',country:'12',stock:5,cost:400000}]
   const {store,admin,log}=bandFixture(t,tiers)
   await admin('directory',{id:1})
   admin('project',{name:'邮箱',enabled:true,regions:['12'],links:[{pid:1,local:'mail',active:true}]})
-  admin('settings',{section:'price',price_manual_min:'0.1'})
+  admin('source',{id:1,name:'通道1',kind:'grizzly',price_manual_min:'0.1'})
   const [code]=admin('createCards',CARD).codes
   const view=await store.redeem({code,inspect:true,service:'mail'})
   // 0.05 被下限挡掉；0.20 和 0.40 都在区间内
@@ -62,23 +62,23 @@ test('全局手动价格区间只设下限时只挡掉低于下限的档位，�
   assert.deepEqual(log[0],['buy','mail','12',200000])
 })
 
-test('全局价格区间下限高于上限或格式有误会被拒绝',async t=>{
+test('上游价格区间下限高于上限或格式有误会被拒绝，留空即清除',async t=>{
   const {admin}=bandFixture(t,[{service:'mail',country:'12',stock:5,cost:200000}])
   await admin('directory',{id:1})
-  assert.throws(()=>admin('settings',{section:'price',price_manual_min:'0.3',price_manual_max:'0.1'}),/下限不能高于上限/)
-  assert.throws(()=>admin('settings',{section:'price',price_auto_min:'0.3',price_auto_max:'0.1'}),/下限不能高于上限/)
-  assert.throws(()=>admin('settings',{section:'price',price_manual_min:'-1'}),/格式有误/)
-  assert.throws(()=>admin('settings',{section:'price',price_auto_max:'abc'}),/格式有误/)
-  admin('settings',{section:'price',price_manual_min:'0.1',price_manual_max:'0.3'})
-  const ov=admin('overview',{})
+  assert.throws(()=>admin('source',{id:1,name:'通道1',kind:'grizzly',price_manual_min:'0.3',price_manual_max:'0.1'}),/下限不能高于上限/)
+  assert.throws(()=>admin('source',{id:1,name:'通道1',kind:'grizzly',price_auto_min:'0.3',price_auto_max:'0.1'}),/下限不能高于上限/)
+  assert.throws(()=>admin('source',{id:1,name:'通道1',kind:'grizzly',price_manual_min:'-1'}),/格式有误/)
+  assert.throws(()=>admin('source',{id:1,name:'通道1',kind:'grizzly',price_auto_max:'abc'}),/格式有误/)
+  admin('source',{id:1,name:'通道1',kind:'grizzly',price_manual_min:'0.1',price_manual_max:'0.3'})
+  let ov=admin('overview',{}).sources[0]
   assert.equal(ov.price_manual_min,'0.1')
   assert.equal(ov.price_manual_max,'0.3')
   // 留空即清除
-  admin('settings',{section:'price',price_manual_min:'',price_manual_max:''})
-  assert.equal(admin('overview',{}).price_manual_max,'')
+  admin('source',{id:1,name:'通道1',kind:'grizzly',price_manual_min:'',price_manual_max:''})
+  assert.equal(admin('overview',{}).sources[0].price_manual_max,null)
 })
 
-test('自动接码价格区间：过滤手机号报价，上限留空按 0.5 美元兜底',async t=>{
+test('自动接码价格区间：按上游单独过滤手机号报价，留空不限',async t=>{
   const tiers=[{service:'chat',country:'12',stock:5,cost:50000},{service:'chat',country:'12',stock:5,cost:300000},{service:'chat',country:'12',stock:5,cost:600000}]
   const buys=[]
   const store=openStore(':memory:',randomBytes(32),()=>{
@@ -86,7 +86,7 @@ test('自动接码价格区间：过滤手机号报价，上限留空按 0.5 美
     return {
       directory:async()=>({services:[{code:'chat',name:'聊天'}],countries:[{code:'12',name:'美国'}]}),
       prices:async()=>tiers.map(x=>({...x})),
-      buy:async b=>{buys.push(b);return {...await mock.buy({country:'12'}),cost:b.cap===500000?300000:200000}},
+      buy:async b=>{buys.push(b);return {...await mock.buy({country:'12'}),cost:300000}},
       poll:async()=>({state:'done',sms:'验证码 123456'}),
       cancel:async ref=>mock.cancel(ref)
     }
@@ -101,14 +101,14 @@ test('自动接码价格区间：过滤手机号报价，上限留空按 0.5 美
   store.admin('settings',{section:'phone',phone_verify:true,phone_service:'chat',phone_wait:10,phone_max:5})
   const g=store.admin('plan',{name:'自动卡',uses:2,price:100,mode:'auto',validity:'forever',allServices:true,allCountries:true,services:[],countries:[],manual:false})
   const code=store.admin('issue',{id:g.id,count:1}).codes[0]
-  // 自动上限留空 → 默认 0.5 美元：0.05 和 0.30 可选，0.60 超上限被挡
+  // 该上游自动价格区间留空 = 不限：最便宜的 0.05 档被选中
   const r=await store.autoSubmit({code,accounts:[{account:'a@b.com',password:'pw'}]})
   await store.tick()
   await until(()=>store.autoJob(r.job_id,r.token).accounts[0].status!=='pending'&&store.autoJob(r.job_id,r.token).accounts[0].status!=='processing')
   assert.equal(buys.length,1)
-  assert.equal(buys[0].cap,500000)
-  // 设置自动区间下限 0.1、上限 0.4：0.05 被下限挡掉，只剩 0.30
-  store.admin('settings',{section:'price',price_auto_min:'0.1',price_auto_max:'0.4'})
+  assert.equal(buys[0].cap,99999000000)
+  // 该上游自动区间下限 0.1、上限 0.4：0.05 被下限挡掉，只剩 0.30；上限锁到 0.40
+  store.admin('source',{id:1,name:'测试通道',kind:'grizzly',price_auto_min:'0.1',price_auto_max:'0.4'})
   const g2=store.admin('plan',{name:'自动卡2',uses:2,price:100,mode:'auto',validity:'forever',allServices:true,allCountries:true,services:[],countries:[],manual:false})
   const code2=store.admin('issue',{id:g2.id,count:1}).codes[0]
   const r2=await store.autoSubmit({code:code2,accounts:[{account:'c@b.com',password:'pw'}]})
@@ -189,7 +189,7 @@ test('下单从最低档开始，没号时逐档往上试',async t=>{
   store.admin('source',{kind:'grizzly',name:'通道1',secret:'test'})
   await store.admin('directory',{id:1})
   store.admin('project',{name:'邮箱',enabled:true,regions:['12'],links:[{pid:1,local:'mail',active:true}]})
-  store.admin('settings',{section:'price',price_manual_min:'0.1',price_manual_max:'0.5'})
+  store.admin('source',{id:1,name:'通道1',kind:'grizzly',price_manual_min:'0.1',price_manual_max:'0.5'})
   const [code]=store.admin('createCards',CARD).codes
   const r=await store.redeem({code,claim:true,revision:0,service:'mail',country:'12'})
   assert.deepEqual(caps,[200000,400000],'先按最低档 0.20 下单，上游没号再升到 0.40')

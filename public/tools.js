@@ -59,7 +59,7 @@ async function load(){
   try{
     const saved=JSON.parse(sessionStorage.getItem(STORE_KEY)||'null')
     if(saved&&saved.code&&tools.cdk){$('#code').value=saved.code;await checkCode(saved.code,true)}
-    if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;setPhase(3);poll()}
+    if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;setPhase(3);schedulePoll(0)}
   }catch{}
 }
 load().catch(()=>notify('暂时无法连接服务器'))
@@ -86,7 +86,7 @@ function parse2fa(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<3||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
     const email=parts[0]
     let password='',sms_url=''
     for(const p of parts.slice(1)){
@@ -128,7 +128,7 @@ function parseEmail(raw){
   const multi=lines.length>1
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<3||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
     const email=parts[0]
     let password='',secret='',newEmail='',urls=[]
     for(const p of parts.slice(1)){
@@ -140,10 +140,9 @@ function parseEmail(raw){
     const sms_url=urls[0]||''
     let newSms=urls[1]||''
     if(!password){invalid.push(idx+1);return}
-    if(!multi){
-      newEmail=$('#newEmail').value.trim()||newEmail
-      newSms=$('#newSms').value.trim()||newSms
-    }
+    // 每行没写新邮箱/新地址时用下方输入框的值（多行也生效）
+    newEmail=newEmail||$('#newEmail').value.trim()
+    newSms=newSms||$('#newSms').value.trim()
     if(!newEmail||!newEmail.includes('@')){invalid.push(idx+1);return}
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
@@ -157,7 +156,7 @@ function parseLogin(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<3||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
     const email=parts[0]
     let password='',secret='',sms_url=''
     for(const p of parts.slice(1)){
@@ -255,7 +254,7 @@ async function submit(){
     lastIdx.clear();$('#accountList').innerHTML=''
     setPhase(3)
     notify('已提交 '+r.total+' 个账号，开始处理')
-    poll()
+    schedulePoll(0)
   }catch(e){notify(e.message||'提交失败')}
   finally{busy=false;$('#submit').disabled=false}
 }
@@ -348,7 +347,7 @@ async function submitCode(accId,code,btn){
     notify('已提交验证码')
     codeDismissed.delete(accId)
     if(codeDlg&&codeDlg.open)codeDlg.close()
-    poll()
+    schedulePoll(0)
   }catch(e){notify(e.message||'提交失败')}
   finally{codeBusy=false;if(btn)btn.disabled=false}
 }
@@ -362,6 +361,8 @@ if(codeDlg){
     submitCode(Number(b.dataset.codeSend),(inp&&inp.value||'').trim(),b)
   })
 }
+let pollTimer=null
+const schedulePoll=(ms=3000)=>{clearTimeout(pollTimer);pollTimer=setTimeout(()=>{pollTimer=null;poll()},ms)}
 async function poll(){
   if(!jobId||isPolling)return
   isPolling=true
@@ -403,5 +404,5 @@ async function poll(){
     }
   }catch(e){notify('进度查询失败：'+(e.message||''))}
   finally{isPolling=false}
-  if(jobId&&st!=='done'&&st!=='failed'&&st!=='cancelled')setTimeout(poll,3000)
+  if(jobId&&st!=='done'&&st!=='failed'&&st!=='cancelled')schedulePoll()
 }

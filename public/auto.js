@@ -45,7 +45,7 @@ async function load(){
   try{
     const saved=JSON.parse(sessionStorage.getItem(STORE_KEY)||'null')
     if(saved&&saved.code){$('#code').value=saved.code;await checkCode(saved.code,true)}
-    if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;setPhase(3);poll()}
+    if(saved&&saved.jobId&&saved.token){jobId=saved.jobId;jobToken=saved.token;setPhase(3);schedulePoll(0)}
   }catch{}
 }
 load().catch(()=>notify('暂时无法连接服务器'))
@@ -111,7 +111,7 @@ function parseAccounts(raw){
 function updateStats(){
   const r=parseAccounts($('#accounts').value)
   $('#accStats small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(r.invalid.length?' · 第 '+r.invalid.slice(0,5).join('、')+' 行格式无效':'')
-  $('#submit').disabled=false
+  $('#submit').disabled=busy
 }
 $('#accounts').oninput=updateStats
 async function checkCode(code,silent){
@@ -141,6 +141,7 @@ async function validate(){
 $('#validate').onclick=validate
 $('#code').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();validate()}}
 async function submit(){
+  if(busy)return
   if(!cdk)return notify('请先验证兑换码')
   const raw=$('#accounts').value.trim()
   if(!raw)return notify('请输入账号列表')
@@ -158,13 +159,14 @@ async function submit(){
     lastIdx.clear();$('#accountList').innerHTML=''
     setPhase(3)
     notify('已提交 '+r.total+' 个账号，开始自动处理')
-    poll()
+    schedulePoll(0)
   }catch(e){
     notify(e.message||'提交失败')
   }finally{busy=false;$('#submit').disabled=false}
 }
 $('#submit').onclick=submit
-let isPolling=false
+let isPolling=false,pollTimer=null
+const schedulePoll=(ms=3000)=>{clearTimeout(pollTimer);pollTimer=setTimeout(()=>{pollTimer=null;poll()},ms)}
 const MS_LOGIN={labels:['打开登录','提交邮箱','验证身份','邮箱验证码','手机验证','换取令牌','完成'],keys:[['打开 GPT 登录'],['提交邮箱'],['提交密码','提交 2FA 动态码'],['等待邮箱验证码','提交邮箱验证码'],['手机号验证','购买手机号','提交手机号','等待手机验证码','提交手机验证码'],['换取令牌'],['登录成功']]}
 const MS_REFRESH={labels:['刷新令牌','完成'],keys:[['刷新令牌'],['登录成功']]}
 const lastIdx=new Map()
@@ -245,7 +247,7 @@ async function poll(){
   finally{
     isPolling=false
   }
-  if(jobId && st !== 'done' && st !== 'failed' && st !== 'cancelled') setTimeout(poll,3000)
+  if(jobId && st !== 'done' && st !== 'failed' && st !== 'cancelled') schedulePoll()
 }
 async function storeFetchJob(id){
   const res=await fetch('/api/auto/job/'+id+'?token='+encodeURIComponent(jobToken))
@@ -286,7 +288,7 @@ async function submitCode(accId,code,btn){
     notify('已提交验证码')
     codeDismissed.delete(accId)
     if(codeDlg&&codeDlg.open)codeDlg.close()
-    poll()
+    schedulePoll(0)
   }catch(e){notify(e.message||'提交失败')}
   finally{codeBusy=false;if(btn)btn.disabled=false}
 }
@@ -308,7 +310,7 @@ $('#accountList').onclick=async ev=>{
   try{
     await api('auto/confirm',{job_id:jobId,token:jobToken,account_id:Number(c.dataset.acc),action:c.dataset.confirm})
     notify(c.dataset.confirm==='cancel'?'已取消并结束该账号':'已确认继续，将换号重试')
-    poll()
+    schedulePoll(0)
   }catch(e){
     notify(e.message||'操作失败')
     c.disabled=false

@@ -130,7 +130,7 @@ function wallet(){
     <div class="row"><strong>${esc(r.name)} · ${esc(r.tail)}</strong><button id="history" ${r.history.length?'':'disabled'}>${icon('History',15)}记录</button></div>
     <div class="counters"><span>可用次数<b>${left}</b></span><span>已使用<b>${r.used}</b></span><span>冻结中<b>${Number(r.locked)}</b></span><span>总次数<b>${r.total}</b></span></div>
     <progress value="${left}" max="${r.total}"></progress><small>${date}</small></div>`+
-    (r.canUse?(r.custom?`<div class="row"><strong>选择项目</strong><button class="link" id="retryOptions">${icon('RefreshCw',14)}刷新项目</button></div>
+    (r.canUse?(r.bound?`<div class="selection">已绑定上游：${esc(r.bound.project)} · ${countryHtml(r.bound.region)} · 成功后扣 1 次</div>`:r.custom?`<div class="row"><strong>选择项目</strong><button class="link" id="retryOptions">${icon('RefreshCw',14)}刷新项目</button></div>
       <input id="serviceSearch" type="search" placeholder="搜索项目名称或分类" aria-label="搜索项目"><div id="services"></div>
       ${r.warning?'<p>'+esc(r.warning)+'</p>':''}
       ${r.manual&&r.service?' <strong>选择国家或地区</strong><input id="regionSearch" type="search" aria-label="搜索国家" placeholder="搜索国家或地区"><div id="countryList"></div>':''}
@@ -138,7 +138,7 @@ function wallet(){
       `<p>固定项目 · ${countryHtml(r.region)}，成功后扣 1 次</p>`)+
       `<button id="take" class="primary wide" ${eligible(r)?'':'disabled'}>${icon('Smartphone')}${pending.has(r)?'正在处理…':'获取手机号码'}</button>`:
       '<p>'+(r.locked?(r.state==='buying'?'正在分配号码，请稍候…':'冻结期间无法重复领取，请查看短信接收区。'):r.used===r.total?'此卡已用完。':r.until&&r.until<=r.serverTime?'此卡已过期。':'通道已暂停。')+'</p>')+batchButton
-  if(!r.canUse||!r.custom)return
+  if(!r.canUse||!r.custom||r.bound)return
   $('#serviceSearch').value=r.filter||''
   $('#serviceSearch').oninput=ev=>{r.filter=ev.target.value;chooseProjects(r,true)}
   chooseProjects(r)

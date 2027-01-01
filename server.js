@@ -91,6 +91,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(m==='POST'&&url==='/api/v1/auto/jobs')return ok(await store.autoSubmit(body))
       if(m==='POST'&&url==='/api/v1/tools/validate')return ok(await store.toolsValidate(body))
       if(m==='POST'&&url==='/api/v1/tools/jobs')return ok(await store.toolsSubmit(body))
+      if(m==='POST'&&url==='/api/v1/tools/code')return ok(store.toolsCode(body))
       if(m==='POST'&&url==='/api/v1/reseller/cards')return ok(store.resellerIssue(key,body.order_no))
       if(m==='GET'&&url==='/api/v1/reseller/stock')return ok(store.resellerStock(key))
       let mm

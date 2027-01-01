@@ -197,3 +197,46 @@ test('自动接码手机验证走 haha 渠道（美国实卡）',async t=>{
   assert.equal(phone.cost,350000,'按 haha 分渠道成本记账')
   assert.equal(phone.code,'123456')
 })
+
+test('卡种绑定 haha 渠道：前台直接固定渠道，不显示国家选择',async t=>{
+  const api=fakeHaha(t)
+  const store=openHaha(t,api)
+  const admin=(a,b={})=>store.admin(a,b)
+  admin('source',{kind:'haha',name:'haha通道',url:'https://haha66.space/api/v1',priority:100,secret:JSON.stringify(CFG)})
+  await admin('directory',{id:1})
+  admin('project',{name:'随机接码',enabled:true,regions:[],links:[{pid:1,local:'haha',active:true}]})
+  const g=admin('plan',{name:'haha美国实卡卡',uses:2,price:10,mode:'manual',validity:'forever',manual:true,allServices:true,allCountries:true,services:[],countries:[],bind:'1:us'})
+  const code=admin('issue',{id:g.id,count:1}).codes[0]
+  const v=await store.redeem({code,inspect:true})
+  assert.equal(v.service,'haha')
+  assert.equal(v.country,'haha:us')
+  assert.equal(v.bound.country,'haha:us')
+  const v2=await store.redeem({code,inspect:true,service:'haha'})
+  assert.deepEqual(v2.countries.map(c=>c.code),['haha:us'],'只显示绑定的渠道')
+  const r=await store.redeem({code,claim:true,revision:v.revision,service:v.service,country:v.country})
+  assert.equal(r.state,'waiting')
+  assert.equal(api.calls.filter(c=>c[1]==='/sms/acquire').at(-1)[2].channel,'us')
+})
+
+test('自动接码手机验证跟随卡种绑定的 haha 渠道（不受全局手机验证通道限制）',async t=>{
+  const api=fakeHaha(t,{international:10,us:5})
+  api.ctl.auto=true
+  const store=openStore(':memory:',randomBytes(32),p=>hahaAdapter(p,api.fetchImpl),async({phone})=>{
+    const num=await phone.buy(0)
+    const code=await phone.waitCode(num)
+    await phone.done(num.id,code)
+    return {tokens:{t:1},code}
+  })
+  t.after(()=>store.close())
+  const admin=(a,b={})=>store.admin(a,b)
+  admin('source',{kind:'haha',name:'haha通道',url:'https://haha66.space/api/v1',priority:100,secret:JSON.stringify(CFG)})
+  await admin('directory',{id:1})
+  admin('project',{name:'随机接码',enabled:true,regions:[],links:[{pid:1,local:'haha',active:true}]})
+  admin('settings',{section:'phone',phone_verify:true,phone_channel:'code',phone_service:'',phone_wait:10,phone_max:3})
+  const g=admin('plan',{name:'自动卡',uses:2,price:100,mode:'auto',validity:'forever',allServices:true,allCountries:true,services:[],countries:[],manual:false,bind:'1:us'})
+  const code=admin('issue',{id:g.id,count:1}).codes[0]
+  const r=await store.autoSubmit({code,accounts:[{account:'a@b.com',password:'pw'}]})
+  await store.tick()
+  await until(()=>store.autoJob(r.job_id,r.token).accounts[0].status==='done')
+  assert.equal(api.calls.filter(c=>c[1]==='/sms/acquire').at(-1)[2].channel,'us','绑定的 haha 美国实卡被使用')
+})

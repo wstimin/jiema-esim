@@ -217,3 +217,33 @@ test('haha 自动充值不回写旧配置（不覆盖管理员同时保存的新
   assert.equal(h.cost,'0.20','管理员改的成本保留')
   assert.deepEqual(h.cdks,['CDK-NEW'],'只移除已核销的旧卡，新卡保留')
 })
+
+test('待核对订单限频自动核对：上游确认退款后恢复次数',async t=>{
+  const {s,db}=setup(t,{vendor:{poll:async()=>({state:'refunded'})}})
+  await s.admin('directory',{id:1})
+  s.admin('project',{name:'chat',enabled:true,regions:[],links:[{pid:1,local:'chat',active:true}]})
+  const g=s.admin('plan',{name:'手动卡',uses:2,price:10,mode:'manual',validity:'forever',manual:true,allServices:true,allCountries:true,services:[],countries:[]})
+  const code=s.admin('issue',{id:g.id,count:1}).codes[0]
+  await s.redeem({code,inspect:true,service:'chat'})
+  db.prepare("UPDATE cards SET state='review',ref='R1',revision=1 WHERE id=1").run()
+  db.prepare("INSERT INTO orders(cid,state,project,region,started,fx,pid,provider,ref) VALUES(1,'review','chat','美国',?,7.2,1,'测试通道','R1')").run(Date.now())
+  await s.tick()
+  await until(()=>db.prepare('SELECT state FROM cards WHERE id=1').get().state==='refunded')
+  assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,0)
+})
+
+test('账号工具开启 CDK 收费后，工具卡扣次收入并入总表；未开启时不统计',async t=>{
+  const {s,db}=setup(t)
+  const now=Date.now()
+  const day=db.prepare('SELECT date(?/1000,\'unixepoch\',\'+8 hours\') d').get(now).d
+  db.prepare('INSERT INTO tools_orders(card_id,revenue,day,created) VALUES(1,500,?,?)').run(day,now)
+  s.admin('toolsSettings',{enabled:'on',price:'9.9'})
+  let ov=s.admin('overview',{})
+  assert.equal(Number(ov.totals.sales||0),0,'未开启 CDK 收费时不计入')
+  s.admin('toolsSettings',{enabled:'on',cdk:'on',price:'9.9'})
+  ov=s.admin('overview',{})
+  assert.equal(Number(ov.totals.sales),500)
+  assert.equal(Number(ov.totals.count),1)
+  const fin=s.admin('overview',{view:'finance'})
+  assert(fin.breakdown.some(x=>x.provider==='账号工具'&&Number(x.sales)===500))
+})

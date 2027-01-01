@@ -165,7 +165,8 @@ export function hahaAdapter(p,fetchImpl=fetch){
       const now=Date.now()
       const ttl=Number(order.expiresAt)>now?Math.min(Number(order.expiresAt)-now,86400000):1200000
       const delay=Number(order.replaceAvailableAt)>now?Number(order.replaceAvailableAt)-now:0
-      return {ref:id,cost:costOf(channel),phone:String(order.phone),ttl,...(delay?{cancelDelay:delay}:{})}
+      const expiresAt=Number(order.expiresAt)>now?Number(order.expiresAt):null
+      return {ref:id,cost:costOf(channel),phone:String(order.phone),ttl,expiresAt,...(delay?{cancelDelay:delay}:{})}
     },
     async poll(id){
       const data=await call('GET','/sms/orders/'+encodeURIComponent(id))
