@@ -122,6 +122,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('auto_accounts','phone_attempts INTEGER DEFAULT 0')
   add('auto_accounts','code_tries INTEGER DEFAULT 0')
   add('auto_accounts','charged INTEGER DEFAULT 0')
+  add('cards','exported INTEGER DEFAULT 0')
   add('auto_jobs','cdk_hash TEXT')
   add('auto_jobs','token TEXT')
   add('settings','tools_enabled INTEGER DEFAULT 0')
@@ -138,6 +139,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   db.exec("CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,prefix TEXT,kind TEXT DEFAULT 'client',card_hash TEXT,gid INTEGER,status INTEGER DEFAULT 1,expires_at INTEGER,ip_whitelist TEXT,created INTEGER,last_used INTEGER,calls INTEGER DEFAULT 0);CREATE TABLE IF NOT EXISTS reseller_cards(id INTEGER PRIMARY KEY,key_id INTEGER,order_no TEXT,card_id INTEGER,tail TEXT,created INTEGER);CREATE UNIQUE INDEX IF NOT EXISTS reseller_order ON reseller_cards(key_id,order_no)")
   db.exec("CREATE TABLE IF NOT EXISTS phone_orders(id INTEGER PRIMARY KEY,job_id INTEGER,account_id INTEGER,pid INTEGER,ref TEXT,phone TEXT,country TEXT,service TEXT,cost INTEGER,cancel_at INTEGER,state TEXT,code TEXT,note TEXT,created INTEGER,finished INTEGER,last INTEGER DEFAULT 0,tries INTEGER DEFAULT 0)")
   add('phone_orders','order_id INTEGER')
+  add('reseller_cards','hash TEXT')
   add('tools_accounts','code TEXT')
   add('tools_accounts','tokens TEXT')
   db.exec('CREATE INDEX IF NOT EXISTS phone_order_order ON phone_orders(order_id)')
@@ -286,6 +288,11 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     return '"'+t.replace(/"/g,'""')+'"'
   }
   const beijing=t=>new Date(t+8*3600000).toISOString().slice(0,19).replace('T',' ')
+  // 换密钥/配置前：该通道不能有未结束订单、待退号订单或待退款手机号（退款要用原配置）
+  function checkSourceIdle(sid){
+    check(!one("SELECT id FROM orders WHERE pid=? AND state IN ('buying','waiting','review','to_refund')",sid),'请先处理该通道未结束的订单或待退号订单')
+    check(!one("SELECT id FROM phone_orders WHERE pid=? AND state IN ('to_refund','review')",sid),'该通道有待退款手机号，请稍后再改')
+  }
   function admin(action,b,nested=false) {
     const id=Number(b.id)
     switch(action) {
@@ -433,7 +440,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           if(old){try{prev=JSON.parse(decrypt(old.secret))||{}}catch{}}
           const cfg=hahaConfig(b.secret,prev)
           const keyChanged=!old||cfg.key!==prev.key
-          if(old&&keyChanged)check(!one("SELECT id FROM orders WHERE pid=? AND state IN ('buying','waiting','review')",id),'请先处理该通道未结束的订单')
+          if(old&&keyChanged)checkSourceIdle(id)
           if(old){
             run('UPDATE sources SET name=?,priority=?,secret=? WHERE id=?',name,priority,encrypt(JSON.stringify(cfg)),id)
             if(keyChanged)run('UPDATE sources SET balance=NULL,checked=NULL WHERE id=?',id)
@@ -448,7 +455,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           const old=one('SELECT * FROM sources WHERE id=?',id)
           check(old&&old.kind===kind&&old.url===url,'更换平台或地址请新建供应商')
           if(b.secret){
-            check(!one("SELECT id FROM orders WHERE pid=? AND state IN ('buying','waiting','review')",id),'请先处理该通道未结束的订单')
+            checkSourceIdle(id)
             run('UPDATE sources SET secret=?,balance=NULL,checked=NULL WHERE id=?',encrypt(field(b.secret,512)),id)
             listings.invalidate(id)
           }
@@ -580,8 +587,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         db.exec('BEGIN IMMEDIATE')
         try{
           for(const cid of ids){
-            const c=one('SELECT id,state FROM cards WHERE id=?',cid)
+            const c=one('SELECT id,state,hash FROM cards WHERE id=?',cid)
             if(!c||c.state==='void'||['buying','waiting','review'].includes(c.state)){skipped++;continue}
+            if(one("SELECT 1 FROM auto_jobs WHERE cdk_hash=? AND status IN ('pending','running') LIMIT 1",c.hash)){skipped++;continue}
             run("UPDATE cards SET state='void',phone=NULL,sms=NULL,note='商家批量作废' WHERE id=?",cid)
             done++
           }
@@ -605,6 +613,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
               {blocked.push({id:cid,tail:c.tail,reason:'订单进行中，不能删除'});continue}
             if(one("SELECT 1 FROM auto_jobs WHERE cdk_hash=? AND status IN ('pending','running') LIMIT 1",c.hash))
               {blocked.push({id:cid,tail:c.tail,reason:'有自动接码任务进行中，不能删除'});continue}
+            if(one('SELECT 1 FROM reseller_cards WHERE card_id=? LIMIT 1',cid))
+              {blocked.push({id:cid,tail:c.tail,reason:'已通过发卡网售出，不能删除'});continue}
             if(voided)run('UPDATE orders SET cid=NULL,card_tail=coalesce(card_tail,?) WHERE cid=?',c.tail,cid)
             run('DELETE FROM cards WHERE id=?',cid)
             deleted++
@@ -635,7 +645,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         return {ok:true,done}
       }
       case 'exportOrders':{
-        const rows=orders.exportRows(b)
+        const allRows=orders.exportRows(b)
+        const rows=allRows.slice(0,5000)
         const header=['订单号','CDK 尾号','卡种','状态','项目','地区','供应商','号码','上游单号','开始时间','结束时间','上游报价（美元）','汇率','核销收入（元）','采购成本（元）','备注']
         const lines=rows.map(r=>[
           r.id,r.tail||'',r.name||'',r.state||'',r.project||'',r.region||'',r.provider||'',r.phone?(()=>{try{return decrypt(r.phone)}catch{return ''}})():'',r.ref||'',
@@ -643,7 +654,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           r.cost==null?'':(r.cost/1e6).toFixed(4),r.fx??'',r.revenue==null?'':(r.revenue/100).toFixed(2),
           r.spend==null?'':(r.spend/100).toFixed(2),r.note||''
         ].map(csvCell).join(','))
-        return {count:rows.length,csv:'\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'}
+        return {count:rows.length,total:allRows.length,truncated:allRows.length>5000,csv:'\uFEFF'+header.map(csvCell).join(',')+'\r\n'+lines.join('\r\n')+'\r\n'}
       }
       case 'exportCards':{
         const rows=cardQuery(b).filter(c=>!b.state||c.view===b.state)
@@ -658,13 +669,20 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         return {code:decrypt(c.code_enc)}
       }
       case 'exportCodes':{
-        const rows=cardQuery(b).filter(c=>!b.state||c.view===b.state).slice(0,5000)
+        // 已通过发卡网发出、或正在自动接码在途的卡不导出；导出未使用的卡后标记已出库，发卡网不再重复发出
+        const rows=cardQuery(b).filter(c=>!b.state||c.view===b.state)
+          .filter(c=>!one('SELECT 1 FROM reseller_cards WHERE card_id=? LIMIT 1',c.id))
+          .filter(c=>!one("SELECT 1 FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id JOIN cards c2 ON c2.hash=j.cdk_hash WHERE c2.id=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code') LIMIT 1",c.id))
+        const total=rows.length
         const lines=[];let skipped=0
-        for(const c of rows){
+        for(const c of rows.slice(0,5000)){
           const r=one('SELECT code_enc FROM cards WHERE id=?',c.id)
-          if(r&&r.code_enc)lines.push(decrypt(r.code_enc));else skipped++
+          if(r&&r.code_enc){
+            lines.push(decrypt(r.code_enc))
+            if(c.state==='fresh'&&Number(c.used)===0)run('UPDATE cards SET exported=1 WHERE id=?',c.id)
+          }else skipped++
         }
-        return {count:lines.length,skipped,txt:lines.join('\n')+(lines.length?'\n':'')}
+        return {count:lines.length,skipped,total,truncated:total>5000,txt:lines.join('\n')+(lines.length?'\n':'')}
       }
       case 'toolsSettings':{
         const enabled=b.enabled?1:0,cdk=b.cdk?1:0
@@ -964,7 +982,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       const total=cur.plan?(JSON.parse(cur.plan)?.uses||1):1
       const used=Number(cur.used||0)
       if(used>=total)return false
-      const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used=? AND used<?',cardId,used,total)
+      const r=run('UPDATE cards SET used=used+1,firstAt=coalesce(firstAt,?) WHERE id=? AND used=? AND used<?',when,cardId,used,total)
       if(!r.changes)return false
       bookAutoCharged(cardId,accountId,total,used,Number(cur.sale||0),'自动接码：已收到验证码但验证未通过，自动扣 1 次',when)
       run('UPDATE auto_accounts SET charged=1 WHERE id=?',accountId)
@@ -1002,6 +1020,8 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
           }else{
             const st=await vendor.poll(o.ref)
             if(st&&st.state==='refunded'){run('UPDATE phone_orders SET state=?,finished=? WHERE id=?','refunded',Date.now(),o.id);releasePhoneCost(o.id)}
+            else if(now-Number(o.created||0)>86400000)
+              run('UPDATE phone_orders SET state=?,finished=?,note=? WHERE id=?','no_refund',now,'待核对超过 24 小时，请人工核对',o.id)
           }
         }catch(e){
           const tries=Number(o.tries||0)+1
@@ -1033,8 +1053,17 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       run('UPDATE auto_jobs SET status=? WHERE id=? AND status=?','running',job.id,'pending')
       for(const acc of pending){
         if(autoActive >= autoConcurrency())break
+        // 原子领取：只有仍是 pending 且作业仍在运行才进入 processing，防止重复执行同一账号
+        const jr=one('SELECT status FROM auto_jobs WHERE id=?',job.id)
+        if(!jr||!['pending','running'].includes(jr.status))break
+        const claim=run("UPDATE auto_accounts SET status='processing' WHERE id=? AND status='pending'",acc.id)
+        if(!claim.changes)continue
         autoActive++
-        run('UPDATE auto_accounts SET status=? WHERE id=?','processing',acc.id)
+        // 领取后若被取消/处理过（账号不再是 processing 或作业已结束），迟到的结果一律不入账
+        const stillActive=()=>{
+          const st=one('SELECT a.status AS astatus,j.status AS jstatus FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE a.id=?',acc.id)
+          return !!st&&['processing','need_code'].includes(st.astatus)&&['pending','running'].includes(st.jstatus)
+        }
         const smsUrl=acc.sms_url
         const password=acc.password?decrypt(acc.password):''
         const secret=acc.secret?decrypt(acc.secret):''
@@ -1076,13 +1105,30 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
               }
             }
             const nowDone=Date.now()
-            if(card)bookAutoSuccess(card.id,acc.id,planUses,acc.account,nowDone)
-            run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),Date.now(),acc.id)
+            if(!stillActive()){
+              // 作业已取消/账号已被处理：迟到成功不入账、不写 done，只记成本
+              bookFailedCost(card?.id,acc.id,'自动接码：作业已取消，迟到成功未入账',nowDone)
+              run("UPDATE auto_accounts SET result=? WHERE id=? AND status!='processing'",'作业已取消，迟到成功未入账',acc.id)
+              continue
+            }
+            const booked=card?bookAutoSuccess(card.id,acc.id,planUses,acc.account,nowDone):null
+            if(card&&!booked){
+              // 次数不足或并发异常：不交付令牌，按失败记成本
+              run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','登录成功但次数不足，未入账',nowDone,acc.id)
+              bookFailedCost(card.id,acc.id,'自动接码：登录成功但次数不足，未入账',nowDone)
+            }else{
+              run('UPDATE auto_accounts SET status=?,result=?,code=?,tokens=?,finished=? WHERE id=?','done','登录成功',out.code||'',encrypt(JSON.stringify(out.tokens)),nowDone,acc.id)
+            }
           }else{
             run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','缺少登录方式',Date.now(),acc.id)
           }
         }catch(e){
           const failedAt=Date.now()
+          if(!stillActive()){
+            // 作业已取消/账号已被处理：迟到失败不入账、不覆盖取消状态，只记成本
+            try{bookFailedCost(card?.id,acc.id,'自动接码：作业已取消，迟到失败未入账',failedAt)}catch{}
+            continue
+          }
           if(e instanceof PhoneRejectedError&&card){
             // 收到验证码即扣 1 次；还有空余次数（扣除同卡其它在途预留）才让用户选取消/继续
             const charged=chargeAutoRejected(card.id,acc.id,failedAt)
@@ -1140,7 +1186,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       // 收到验证码时已自动扣 1 次（charged=1），这里不再重复扣；旧数据里没扣过的确认记录在这里补扣 1 次
       if(!acc.charged){
         check(used<total,'次数已用完')
-        const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used=? AND used<?',card.id,used,total)
+        const r=run('UPDATE cards SET used=used+1,firstAt=coalesce(firstAt,?) WHERE id=? AND used=? AND used<?',now,card.id,used,total)
         check(r.changes,'次数已用完')
         bookAutoCharged(card.id,accountId,total,used,Number(card.sale||0),cancel?'自动接码：已收到验证码但验证未通过，用户取消，扣 1 次':'自动接码：已收到验证码但验证未通过，用户确认继续，本次扣 1 次',now)
         run('UPDATE auto_accounts SET charged=1 WHERE id=?',accountId)
@@ -1158,17 +1204,22 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const id=Number(b.job_id)
     const job=one('SELECT * FROM auto_jobs WHERE id=? AND token=?',id,String(b.token||''))
     check(job,'作业不存在')
+    check(['pending','running'].includes(job.status),'作业已结束，不能取消')
     const now=Date.now()
     const card=job.cdk_hash?one('SELECT id FROM cards WHERE hash=?',job.cdk_hash):null
     const waitingConfirm=all("SELECT id FROM auto_accounts WHERE job_id=? AND status='confirm'",id)
     const waitingCode=[...autoCodeWaiters.entries()].filter(([,w])=>w.jobId===id)
-    run("UPDATE auto_accounts SET status='failed',result='用户已取消作业' WHERE job_id=? AND status IN ('pending','processing','confirm','need_code')",id)
-    // 待确认的账号未扣次，但可能已经买过号码：成本转支出单，退款确认后自动回冲。
-    for(const a of waitingConfirm)bookFailedCost(card?.id,a.id,'自动接码：作业已取消，未扣次',now)
+    orderTxn(()=>{
+      const cur=one('SELECT status FROM auto_jobs WHERE id=?',id)
+      check(cur&&['pending','running'].includes(cur.status),'作业已结束，不能取消')
+      run("UPDATE auto_accounts SET status='failed',result='用户已取消作业' WHERE job_id=? AND status IN ('pending','processing','confirm','need_code')",id)
+      // 待确认的账号在收到验证码时已扣次（新流程）；旧数据里没扣过的在这里只记成本，不扣次。
+      for(const a of waitingConfirm)bookFailedCost(card?.id,a.id,'自动接码：作业已取消，未扣次',now)
+      const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",id).n
+      const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",id).n
+      run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,now,id)
+    })
     for(const [,w] of waitingCode)w.reject(new Error('用户已取消作业'))
-    const succ=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='done'",id).n
-    const fail=one("SELECT COUNT(*) n FROM auto_accounts WHERE job_id=? AND status='failed'",id).n
-    run('UPDATE auto_jobs SET status=?,success=?,fail=?,finished=? WHERE id=?','cancelled',succ,fail,now,id)
     return {ok:true}
   }
   // ---------- 账号导出：sub2api / CLIProxyAPI(cpa) / cockpit-tools ----------
@@ -1539,27 +1590,40 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const api=source(sid)
     let wallets=await api.wallets()
     const threshold=Math.max(0,Math.round(Number(cfg.threshold)||0))
-    let changed=false,topped=false
+    const usedCdks=[]
+    let topped=false
     if(threshold>0){
       const cdks=Array.isArray(cfg.cdks)?cfg.cdks.slice():[]
       for(const w of wallets){
         while(w.available<threshold&&cdks.length){
           const cdk=cdks[0],before=w.available
-          try{
-            const res=await api.topup(cdk)
-            cdks.shift();changed=true;topped=true
-            // CDK 按类型自动入账，刷新所有渠道余额；充到别的渠道就换下一个渠道检查
-            const list=Array.isArray(res.wallets)&&res.wallets.length?res.wallets:await api.wallets()
-            for(const x of list){const cur=wallets.find(y=>y.channel===x.channel);if(cur)cur.available=x.available}
-            if(w.available<=before)break
-          }catch(e){
+          let res
+          try{ res=await api.topup(cdk) }
+          catch(e){
             // 无效/已用/冲突的 CDK 直接丢弃，网络类错误留待下次重试
-            if(e&&[400,404,409].includes(e.status)){cdks.shift();changed=true;continue}
+            if(e&&[400,404,409].includes(e.status)){cdks.shift();usedCdks.push(cdk);continue}
             break
           }
+          cdks.shift();usedCdks.push(cdk);topped=true
+          // 充值成功后再刷新余额；刷新失败不能当成充值失败再丢下一张 CDK
+          try{
+            const list=Array.isArray(res.wallets)&&res.wallets.length?res.wallets:await api.wallets()
+            for(const x of list){const cur=wallets.find(y=>y.channel===x.channel);if(cur)cur.available=x.available}
+          }catch{break}
+          // CDK 按类型自动入账；充到别的渠道就换下一个渠道检查
+          if(w.available<=before)break
         }
       }
-      if(changed){cfg.cdks=cdks;run('UPDATE sources SET secret=? WHERE id=?',encrypt(JSON.stringify(cfg)),sid)}
+    }
+    if(usedCdks.length){
+      // 只从「最新」配置里移除已核销的 CDK，不覆盖管理员期间改过的成本/阈值等配置
+      const fresh=one('SELECT secret FROM sources WHERE id=?',sid)
+      let latest=cfg
+      try{latest=JSON.parse(decrypt(fresh.secret))||cfg}catch{}
+      const remaining=(Array.isArray(latest.cdks)?latest.cdks:[]).filter(x=>!usedCdks.includes(x))
+      latest.cdks=remaining
+      run('UPDATE sources SET secret=? WHERE id=?',encrypt(JSON.stringify(latest)),sid)
+      cfg=latest
     }
     if(topped)hahaRefresh.add(sid)
     const money=v=>{try{return dollars(String(v??'').trim())}catch{return 0}}
@@ -1655,27 +1719,36 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function apiKeyInfo(key){
     return {name:key.name,kind:key.kind,gid:key.gid,expires_at:key.expires_at,created:key.created,calls:key.calls,last_used:key.last_used}
   }
+  // 发卡网可售卡：未使用、有明文、未通过发卡网发出、未被导出占用、未在自动接码在途、未过期（卡种需在架）
+  const resellerFree="SELECT c.id,c.tail,c.code_enc,c.hash,c.created,c.firstAt,c.extraDays FROM cards c WHERE c.gid=? AND c.state='fresh' AND c.used=0 AND c.code_enc IS NOT NULL AND coalesce(c.exported,0)=0 AND NOT EXISTS(SELECT 1 FROM reseller_cards r WHERE r.card_id=c.id) AND NOT EXISTS(SELECT 1 FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id JOIN cards c2 ON c2.hash=j.cdk_hash WHERE c2.id=c.id AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code')) ORDER BY c.id"
+  function resellerSellable(gid,plan,now){
+    return all(resellerFree,gid).filter(c=>{const until=cardUntilOf(c,plan);return until==null||until>now})
+  }
   function resellerIssue(key,orderNo){
     const no=String(orderNo||'').trim()
     check(no&&no.length<=80,'缺少发卡网订单号 order_no')
     const ex=one('SELECT * FROM reseller_cards WHERE key_id=? AND order_no=?',key.id,no)
     if(ex){
-      const c=one('SELECT code_enc,tail FROM cards WHERE id=?',ex.card_id)
-      check(c&&c.code_enc,'该订单的卡密已不可用')
+      const c=one('SELECT code_enc,tail,hash FROM cards WHERE id=?',ex.card_id)
+      // 原卡必须还在且标识一致，绝不能用复用了编号的新卡顶替
+      check(c&&c.code_enc&&(!ex.hash||ex.hash===c.hash),'该订单的卡密已不可用，请联系管理员处理')
       return {code:decrypt(c.code_enc),tail:c.tail,order_no:no,repeated:true}
     }
     const gid=Number(key.gid)
     check(gid,'该密钥未绑定卡种')
     db.exec('BEGIN IMMEDIATE')
     try{
-      let card=one("SELECT id,tail,code_enc FROM cards WHERE gid=? AND state='fresh' AND used=0 AND code_enc IS NOT NULL AND id NOT IN (SELECT card_id FROM reseller_cards) ORDER BY id LIMIT 1",gid)
+      const g=one('SELECT id,enabled,plan FROM goods WHERE id=?',gid)
+      check(g&&g.enabled,'该卡种已下架，暂停发卡')
+      const plan=g.plan?JSON.parse(g.plan):null
+      let card=resellerSellable(gid,plan,Date.now())[0]
       if(!card){
         const r=admin('issue',{id:gid,count:1},true)
         const cid=one('SELECT id FROM cards WHERE hash=?',codeHash(r.codes[0])).id
-        card=one('SELECT id,tail,code_enc FROM cards WHERE id=?',cid)
+        card=one('SELECT id,tail,code_enc,hash FROM cards WHERE id=?',cid)
       }
       check(card&&card.code_enc,'卡密不可用')
-      run('INSERT INTO reseller_cards(key_id,order_no,card_id,tail,created) VALUES(?,?,?,?,?)',key.id,no,card.id,card.tail,Date.now())
+      run('INSERT INTO reseller_cards(key_id,order_no,card_id,tail,hash,created) VALUES(?,?,?,?,?,?)',key.id,no,card.id,card.tail,card.hash||'',Date.now())
       db.exec('COMMIT')
       return {code:decrypt(card.code_enc),tail:card.tail,order_no:no,repeated:false}
     }catch(e){db.exec('ROLLBACK');throw e}
@@ -1683,7 +1756,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function resellerStock(key){
     const gid=Number(key.gid)
     check(gid,'该密钥未绑定卡种')
-    return {gid,available:one("SELECT count(*) n FROM cards WHERE gid=? AND state='fresh' AND used=0 AND code_enc IS NOT NULL AND id NOT IN (SELECT card_id FROM reseller_cards)",gid).n}
+    const g=one('SELECT id,enabled,plan FROM goods WHERE id=?',gid)
+    if(!g||!g.enabled)return {gid,available:0}
+    const plan=g.plan?JSON.parse(g.plan):null
+    return {gid,available:resellerSellable(gid,plan,Date.now()).length}
   }
   const active=()=>claiming>0||!!one("SELECT 1 FROM cards WHERE state IN ('buying','waiting') LIMIT 1")||!!one("SELECT 1 FROM auto_jobs WHERE status IN ('pending','running') LIMIT 1")||!!one("SELECT 1 FROM tools_jobs WHERE status IN ('pending','running') LIMIT 1")
   return {admin,redeem,redeemHash,tick,catalog,slug,sessions,active,projectIcon:projects.icon,close:()=>db.close(),apiKeyAuth,apiKeyTouch,apiKeyInfo,resellerIssue,resellerStock,autoValidateHash,autoSubmitHash,toolsValidateHash,

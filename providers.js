@@ -99,7 +99,9 @@ export function hahaAdapter(p,fetchImpl=fetch){
     try{data=await res.json()}catch{}
     if(!res.ok||!data||data.ok===false){
       const msg=typeof data?.error==='string'&&data.error.trim()?data.error.trim().slice(0,80):'供应商响应异常'
-      const err=res.status===409||res.status===503?new Declined(msg):new Problem(msg)
+      // 409 是明确的业务拒绝；503 只有带业务错误内容时才算明确无号，空 503 结果不明按普通错误处理（转待核对，不重复采购）
+      const explicit=res.status===409||(res.status===503&&typeof data?.error==='string'&&data.error.trim())
+      const err=explicit?new Declined(msg):new Problem(msg)
       err.status=res.status
       throw err
     }
@@ -153,8 +155,12 @@ export function hahaAdapter(p,fetchImpl=fetch){
         order=r.order||order
       }
       if(!order.phone||!['waiting_sms','received'].includes(String(order.state))){
-        try{await call('POST','/sms/orders/'+encodeURIComponent(id)+'/cancel',{})}catch{}
-        throw new Problem(String(order.error||'上游暂未分配号码').slice(0,80))
+        let refunded=false
+        try{await call('POST','/sms/orders/'+encodeURIComponent(id)+'/cancel',{});refunded=true}catch{}
+        const msg=String(order.error||'上游暂未分配号码').slice(0,60)+'（上游单号 '+id+'）'
+        // 明确取消成功才允许换下一档重试；否则把上游单号带进待核对
+        if(refunded)throw new Declined(msg)
+        throw new Problem(msg)
       }
       const now=Date.now()
       const ttl=Number(order.expiresAt)>now?Math.min(Number(order.expiresAt)-now,86400000):1200000
@@ -284,10 +290,14 @@ export function adapter(p,send=request) {
       const params={service,country,maxPrice:String(cap/1e6)}
       if(p.kind==='grizzly'&&min>0)params.minPrice=String(min/1e6)
       const res=parse(await call('getNumberV2',params,p.url,{retries:0,timeout:25000}))
-      const cost=dollars(res?.activationCost)
-      const ref=String(res.activationId)
-      if(Number(res.currency)!==840 || cost>cap || (min>0&&cost<min) || !/^\d{1,24}$/.test(ref) || !/^\+?\d{5,16}$/.test(String(res.phoneNumber)))
-        throw new Problem('订单币种、成本或号码信息不符')
+      const ref=String(res?.activationId??'')
+      let cost=NaN
+      try{cost=dollars(res?.activationCost)}catch{}
+      if(!Number.isFinite(cost)||Number(res.currency)!==840 || cost>cap || (min>0&&cost<min) || !/^\d{1,24}$/.test(ref) || !/^\+?\d{5,16}$/.test(String(res.phoneNumber))){
+        // 已开号但校验不通过：尽力取消并把上游单号带进待核对
+        if(/^\d{1,24}$/.test(ref)){try{await call('setStatus',{id:ref,status:8})}catch{}}
+        throw new Problem('订单币种、成本或号码信息不符'+(ref?'（上游单号 '+ref+'）':''))
+      }
       const duration=Date.parse(res.activationEnd)-Date.parse(res.activationTime)
       const delay=Date.parse(res.activationCancel)-Date.parse(res.activationTime)
       return {ref,cost,phone:'+'+String(res.phoneNumber).replace(/^\+/,''),ttl:duration>0?Math.min(duration,86400000):1200000,

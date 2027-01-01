@@ -539,6 +539,8 @@ async function phoneVerify(s, data, phone, step) {
     })
     if (send.status !== 200 && send.status !== 204) {
       await phone.fail(num.id, 'add-phone/send HTTP ' + send.status + ': ' + String(send.body || '').slice(0, 100))
+      // 账号级错误（登录失效、限流、上游异常）继续换号只会白买，直接结束
+      if (send.status === 401 || send.status === 403 || send.status === 429 || send.status >= 500) throw new Error('提交手机号失败 HTTP ' + send.status + ': ' + String(send.body || '').slice(0, 120))
       continue
     }
     step('等待手机验证码')
@@ -551,6 +553,8 @@ async function phoneVerify(s, data, phone, step) {
     })
     if (val.status !== 200) {
       await phone.fail(num.id, '验证码验证失败 HTTP ' + val.status + ': ' + String(val.body || '').slice(0, 100))
+      // 只有号码/验证码类拒绝才算 PhoneRejectedError（会扣次）；账号级错误直接抛出，不算验证码被拒
+      if (val.status === 401 || val.status === 403 || val.status === 429 || val.status >= 500) throw new Error('提交手机验证码失败 HTTP ' + val.status + ': ' + String(val.body || '').slice(0, 120))
       throw new PhoneRejectedError(num, val.status, val.body)
     }
     await phone.done(num.id, code)

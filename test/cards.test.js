@@ -134,7 +134,13 @@ for(const mode of ['first','issue'])test('validity starts on '+mode,async t=>{
     assert.equal((await a.view()).until,null)
     await a.claim()
     a.advance(86400001)
-    await a.view()
+    const late=await a.view()
+    // 号码过期后才收到验证码：转待核对，不直接核销
+    assert.equal(late.state,'review')
+    assert.equal(late.used,0)
+    assert.equal(late.canUse,false)
+    a.s.admin('resolve',{id:1,state:'fresh',revision:late.revision})
+    assert.equal((await a.view()).used,0)
   }
   assert(!(await a.view()).canUse)
   await assert.rejects(a.claim(mode==='first'?1:0),/过期/)

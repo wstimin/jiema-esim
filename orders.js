@@ -9,7 +9,7 @@ const frozen=state=>['buying','waiting','review'].includes(state)
 const deadline=r=>{
   if(!r.plan||r.plan.validity==='forever')return null
   const start=r.plan.validity==='issue'?r.created:r.firstAt
-  return start==null?null:start+r.plan.days*day
+  return start==null?null:start+(r.plan.days+Number(r.extraDays||0))*day
 }
 export function openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check}){
   function transaction(fn){
@@ -18,7 +18,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     catch(e){db.exec('ROLLBACK');throw e}
   }
   function find(hash){
-    const row=one(`SELECT c.*,g.name,g.region,g.service,g.country,g.pid,g.plan,g.cap,g.fx,CASE WHEN g.plan IS NULL THEN p.enabled ELSE EXISTS(SELECT 1 FROM sources WHERE enabled=1 AND kind!='demo') END enabled,p.kind,p.name provider
+    const row=one(`SELECT c.*,g.name,g.region,g.service,g.country,g.pid,g.plan,g.cap,g.fx,g.mode,CASE WHEN g.plan IS NULL THEN p.enabled ELSE EXISTS(SELECT 1 FROM sources WHERE enabled=1 AND kind!='demo') END enabled,p.kind,p.name provider
       FROM cards c JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=g.pid WHERE c.hash=?`,hash)
     check(row&&row.state!=='void','兑换码无效或已停用')
     row.plan=JSON.parse(row.plan)
@@ -26,11 +26,12 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     row.until=deadline(row)
     return row
   }
-  const last=cid=>one('SELECT * FROM orders WHERE cid=? ORDER BY id DESC LIMIT 1',cid)
+  // 手动接码按「当前未结束订单」推进（one_open 唯一索引保证同一张卡最多一条）；不再用最后一条订单，避免混入自动接码的收入单
+  const openOrder=cid=>one("SELECT * FROM orders WHERE cid=? AND state IN ('buying','waiting','review') ORDER BY id DESC LIMIT 1",cid)
   function settle(row,result){
     return transaction(()=>{
-      const order=last(row.id)
-      if(!order||!frozen(order.state)||order.id!==row.orderId)return
+      const order=row.orderId?one('SELECT * FROM orders WHERE id=?',row.orderId):openOrder(row.id)
+      if(!order||!frozen(order.state)||(row.orderId!=null&&order.id!==row.orderId))return
       const {state,sms,note}=result
       const done=state==='done'
       check(!done||sms,'短信内容为空')
@@ -52,7 +53,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     check(b.revision==null&&!row.plan||Number(b.revision)===row.revision,'状态已变化，请刷新')
     if(row.state==='review'){
       check(['fresh','void'].includes(b.state),'请选择核对结果')
-      settle({...row,orderId:last(id).id},{state:b.state==='fresh'?'refunded':'void',note:b.state==='fresh'?'商家确认无扣费或已退款':'商家作废'})
+      const ord=openOrder(id)
+      check(ord,'找不到待核对的订单')
+      settle({...row,orderId:ord.id},{state:b.state==='fresh'?'refunded':'void',note:b.state==='fresh'?'商家确认无扣费或已退款':'商家作废'})
     }else{
       check(!frozen(row.state)&&b.state==='void'&&row.used<row.total,'该卡不能作废')
       run("UPDATE cards SET state='void',phone=NULL,sms=NULL WHERE id=?",id)
@@ -88,7 +91,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       const current=find(r.hash)
       if(swap){
         // 换号：旧号退号与卡片转入「分配中」在同一事务完成，中途不暴露已退款/空闲状态
-        const old=last(r.id)
+        const old=openOrder(r.id)
         if(current.state!=='waiting'||current.revision!==r.revision||!old||old.state!=='waiting'||old.id!==swap.order.id)return null
         if(swap.refunded)run("UPDATE orders SET state='refunded',finished=?,note='换号退号成功' WHERE id=?",now,old.id)
         else run("UPDATE orders SET state='to_refund',finished=?,cancel_at=?,tries=0,last=0,note='换号待退号' WHERE id=?",now,r.cancelAt||now,old.id)
@@ -132,7 +135,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
   // 换号：旧号退号与新号下单在同一个事务里衔接，全程卡片保持冻结（等待短信→分配中），
   // 只有确实领不到新号时才退回空闲并释放次数；旧号进后台待退号队列到点自动退
   async function switchNumber(r){
-    const order=last(r.id)
+    const order=openOrder(r.id)
     if(!order||order.state!=='waiting')return
     let refunded=false
     try{
@@ -142,7 +145,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     // 领不到新号时的兜底：释放旧号订单并让卡片回到空闲（次数已退回）
     const release=note=>transaction(()=>{
       const cur=one('SELECT state,revision FROM cards WHERE id=?',r.id)
-      const old=last(r.id)
+      const old=openOrder(r.id)
       if(!cur||cur.state!=='waiting'||cur.revision!==r.revision||!old||old.state!=='waiting'||old.id!==order.id)return
       const now=Date.now()
       if(refunded)run("UPDATE orders SET state='refunded',finished=?,note='换号退号成功' WHERE id=?",now,old.id)
@@ -190,7 +193,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
       check(!cancel,'正在查询上游，请稍后再试')
       return
     }
-    const order=last(r.id)
+    const order=openOrder(r.id)
     if(!order){if(cancel)throw new Problem('订单不存在，请稍后重试');return}
     const {id:orderId,pid}=order
     run('UPDATE cards SET last=? WHERE id=?',now,r.id)
@@ -205,6 +208,8 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
         catch{throw new Problem('上游尚未确认取消，请稍后再试。次数仍冻结。')}
       }
       if(result.state==='done'&&!result.sms)result={state:'waiting'}
+      // 号码过期后才确认收到验证码：用户已看不到短信，不直接核销，转待核对
+      if(result.state==='done'&&now>=r.expires)result={state:'review',note:'号码过期后才收到验证码，请核对'}
       if(result.state==='waiting'&&now>=r.expires+120000)result={state:'review'}
       if(['closed','review'].includes(result.state))result={state:'review',note:'请核对上游订单是否已退款'}
       if(result.state!=='waiting'){settle({...r,orderId},result);return}
@@ -214,6 +219,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
   }
   async function redeem(hash,b){
     const r=find(hash)
+    check(r.mode!=='auto','自动接码卡请在自动接码页面使用')
     if(b.cancel){
       check(r.state==='waiting'&&b.revision===r.revision,'订单状态已变化，请重新查询')
       check(Date.now()>=(r.cancelAt||0)&&Date.now()<r.expires,'当前不在可取消时段')
@@ -254,8 +260,9 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     run('UPDATE cards SET phone=NULL,sms=NULL WHERE expires<=? AND (phone IS NOT NULL OR sms IS NOT NULL)',Date.now())
     const now=Date.now()
     const rows=all("SELECT hash FROM cards WHERE state='waiting' AND (last<=? OR (switchAt IS NOT NULL AND last<=?)) ORDER BY last LIMIT 50",now-POLL_MS,now-2000)
-    await Promise.all(rows.map(r=>update(find(r.hash))))
-    await processRefunds()
+    // 单项异常不阻断其它卡查询与退款队列
+    await Promise.all(rows.map(async r=>{try{await update(find(r.hash))}catch{}}))
+    try{await processRefunds()}catch{}
   }
   function report(b,{args,size,offset,view=''}){
     const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today
@@ -304,7 +311,7 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     const q=String(b.q||'').trim().slice(0,80).replace(/[_%]/g,'')
     const state=String(b.state||'')
     const args=['%'+q.slice(-6),'%'+q+'%','%'+q+'%','%'+q+'%',state,state]
-    return all('SELECT o.*,coalesce(c.tail,o.card_tail) AS tail,g.name'+base+" AND (coalesce(c.tail,o.card_tail) LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?) ORDER BY o.id DESC LIMIT 5000",...args)
+    return all('SELECT o.*,coalesce(c.tail,o.card_tail) AS tail,g.name'+base+" AND (coalesce(c.tail,o.card_tail) LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?) ORDER BY o.id DESC LIMIT 5001",...args)
   }
   return {resolve,redeem,tick,report,exportRows}
 }

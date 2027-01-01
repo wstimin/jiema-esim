@@ -745,7 +745,7 @@ document.addEventListener('click',ev=>{
       const r=await post('exportCodes',{...pager,q:pager.q,state:pager.state})
       if(!r.count)return notify(r.skipped?'所选卡均为旧卡，无法还原明文':'没有可导出的卡')
       saveText('CDK明文-'+new Date().toISOString().slice(0,10)+'.txt',r.txt)
-      return notify('已导出 '+r.count+' 张完整 CDK'+(r.skipped?'，跳过 '+r.skipped+' 张旧卡':''))
+      return notify('已导出 '+r.count+' 张完整 CDK'+(r.skipped?'，跳过 '+r.skipped+' 张旧卡':'')+(r.truncated?'（共 '+r.total+' 张，仅导出前 5000 张，请按筛选分批导出）':''))
     }
     if(action==='cardCode'){
       const r=await post('cardCode',{id:+id})
@@ -805,7 +805,7 @@ document.addEventListener('click',ev=>{
       if(action==='exportOrdersSel'&&!ids.length)return notify('请先勾选订单')
       const r=await post('exportOrders',ids.length?{ids}:{q:pager.q,state:pager.state})
       saveText('订单-'+new Date().toISOString().slice(0,10)+'.csv',r.csv)
-      return notify('已导出 '+r.count+' 条订单')
+      return notify('已导出 '+r.count+' 条订单'+(r.truncated?'（共 '+r.total+' 条，仅导出前 5000 条，请按筛选分批导出）':''))
     }
     if(action==='batchDelete'){
       if(!selectedCards.size)return notify('请先勾选要删除的 CDK')
