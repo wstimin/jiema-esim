@@ -100,7 +100,7 @@ test('email change manual code: one prompt, one code, then done', async t => {
   await s.tick()
   let job = await waitJob(state, 'waiting')
   const acc = job.accounts[0]
-  assert.equal(acc.status, 'processing'); assert.equal(acc.step, '等待新邮箱验证码'); assert.equal(acc.need_code, true)
+  assert.equal(acc.status, 'processing'); assert.ok(!Object.hasOwn(acc, 'step')); assert.equal(acc.need_code, true)
   // wrong length is rejected
   assert.equal((await post('/api/tools/code', {job_id: jobId, token, account_id: acc.id, code: '12'})).status, 400)
   // submit the single code
@@ -116,8 +116,8 @@ test('email change manual code: one prompt, one code, then done', async t => {
     await sleep(10)
   }
   const a = job.accounts[0]
-  assert.equal(a.status, 'done'); assert.equal(a.step, '完成'); assert.equal(a.need_code, false)
-  assert.equal(a.result, 'new@b.com----pw----')
+  assert.equal(a.status, 'done'); assert.ok(!Object.hasOwn(a, 'step')); assert.equal(a.need_code, false)
+  assert.ok(!Object.hasOwn(a, 'result'))
 })
 
 test('email change manual code: wrong code fails with 验证码有误', async t => {
@@ -140,7 +140,7 @@ test('email change manual code: wrong code fails with 验证码有误', async t 
     await sleep(10)
   }
   const a = job.accounts[0]
-  assert.equal(a.status, 'failed'); assert.equal(a.result, '验证码有误'); assert.equal(a.need_code, false)
+  assert.equal(a.status, 'failed'); assert.ok(!Object.hasOwn(a, 'result')); assert.equal(a.need_code, false)
 })
 
 test('email change without any URL: old-mail code then new-mail code both prompt manually', async t => {
@@ -172,5 +172,5 @@ test('email change without any URL: old-mail code then new-mail code both prompt
   assert.equal(c.status, 200)
   job = await waitFor(j => ['done', 'failed'].includes(j.accounts[0].status), 'final')
   assert.equal(job.accounts[0].status, 'done')
-  assert.equal(job.accounts[0].result, 'new@b.com----pw----')
+  assert.ok(!Object.hasOwn(job.accounts[0], 'result'))
 })

@@ -10,7 +10,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # 版本号 = package.json 的主.次版本 + 运行序号，保证单调递增且不低于源码版本。
+    # 版本号 = package.json 的 version（发版前手动递增，如 1.23.1），构建前校验严格高于线上最新发布版本。
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,15 +20,16 @@ jobs:
           node-version: '24'
       - name: Stamp build version
         id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           pkg=$(node -p "require('./package.json').version")
-          mm=$(printf '%s' "$pkg" | cut -d. -f1-2)
-          v="$mm.$GITHUB_RUN_NUMBER"
-          node -e "const p=process.argv[1].split('.').map(Number),t=process.argv[2].split('.').map(Number);const d=t[0]-p[0]||t[1]-p[1]||t[2]-p[2];if(d<=0){console.error('构建版本 '+process.argv[2]+' 不高于 package.json 的 '+process.argv[1]+'，请提升 package.json 的版本号');process.exit(1)}" "$pkg" "$v"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "Building v$v (from package.json $pkg)"
-          npm version "$v" --no-git-tag-version
-          test "$(node -p "require('./package.json').version")" = "$v"
+          # 直接使用 package.json 的版本号；必须严格高于线上最新已发布版本，避免重复或回退。
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null | sed 's/^v//' || true)
+          node -e "const ok=v=>/^\d+\.\d+\.\d+$/.test(v),cmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);return x[0]-y[0]||x[1]-y[1]||x[2]-y[2]};const p=process.argv[1],l=process.argv[2];if(!ok(p)){console.error('package.json 版本号格式无效: '+p);process.exit(1)}if(l&&ok(l)&&cmp(p,l)<=0){console.error('package.json 版本 '+p+' 不高于线上最新版本 '+l+'，请先提升版本号');process.exit(1)}" "$pkg" "$latest"
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+          echo "Building v$pkg (latest released: ${latest:-none})"
+          test "$(node -p "require('./package.json').version")" = "$pkg"
       - name: Test application and build packages
         run: |
           npm test

@@ -1,13 +1,10 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>码屿 · API 对接文档</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/apidoc.js"></script></head>
-<body>
-<header><div class="wrap bar">
-<a href="/" class="brand"><img src="/logo.svg" alt="" width="37"><span id="brand">码屿</span></a>
-<nav><a href="/" class="link"><i data-i="ArrowRight" data-size="16" class="flip"></i>返回手动接码</a><a id="buy" class="link" target="_blank" rel="noopener" hidden><i data-i="ShoppingBag" data-size="16"></i>购买 CDK</a></nav>
-</div></header>
-<main id="desk">
+<title>码屿 · API 对接文档</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-frame.css"><script type="module" src="/apidoc.js"></script></head>
+<body id="top" class="publicSite">
+<!-- public-header -->
+<main id="desk" tabindex="-1">
 <div class="wrap">
 <section class="hero"><div>
 <div class="eyebrow"><span></span> API DOCS</div>
@@ -37,8 +34,8 @@
 <tr><td>POST</td><td><code>/api/v1/auto/validate</code></td><td>自动接码：校验 CDK，<code>{"code":"MY-…"}</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/auto/jobs</code></td><td>提交自动接码：<code>{"code":"MY-…","accounts":[{"account":"…","password":"…","secret":"…","sms_url":"…"}]}</code> → <code>job_id</code>、<code>token</code>。</td></tr>
 <tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}?token=</code></td><td>查询作业进度。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/confirm</code></td><td>确认待处理账号：<code>{"token":"…","account_id":1,"action":"continue"|"cancel"}</code>。收到验证码但 GPT 验证未通过时已自动扣 1 次，这里选择继续（换号重试）或取消都不再重复扣次。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/cancel</code></td><td>取消作业：<code>{"token":"…"}</code>。</td></tr>
+<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/confirm</code></td><td>确认待处理账号：<code>{"token":"…","account_id":1,"action":"continue"|"cancel"}</code>。收到验证码但 GPT 验证未通过时已自动扣 1 次，选择继续或取消均不重复扣次。旧版待确认且未扣的记录在单条确认时补扣 1 次，返回的 <code>chargedNow</code> 为本次新增扣次。</td></tr>
+<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/cancel</code></td><td>取消作业 <code>{"token":"…"}</code>。只结束未完成记录，新增扣次为 0，保留原有扣次和成功记录。原 <code>fail</code> 含取消项，<code>billing.failed</code> 和 <code>billing.cancelled</code> 分列失败与取消。</td></tr>
 <tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>txt</code>（默认）/ <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/tools/validate</code></td><td>账号工具：校验 CDK，<code>{"code":"TK-…"}</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/tools/jobs</code></td><td>提交账号工具：<code>{"code":"TK-…","kind":"2fa"|"change2fa"|"email"|"login","accounts":[…]}</code> → <code>job_id</code>、<code>token</code>。<code>login</code> 为邮箱转换格式，<code>accounts</code> 字段：<code>email</code>、<code>password</code>、<code>secret</code>（2FA 密钥或 Refresh Token，可选）、<code>sms_url</code>（可选，填了自动读码，留空则等待手动输入验证码）。<code>kind=change2fa</code> 的 <code>secret</code>（旧 2FA 密钥）必填。后台关闭 CDK 收费时 <code>code</code> 可选。</td></tr>
@@ -94,6 +91,6 @@ curl -s "https://你的域名/api/v1/tools/jobs/7/export?token=作业token&forma
 <h3>限流与限制</h3>
 <p>每个密钥 120 次/分钟；请求体上限 256 KB；密钥可在后台设置有效期和 IP 白名单，停用后立即生效。CDK 的次数、有效期与并发限制与网页端一致。账号工具任务（含邮箱转换格式）每成功处理 1 个账号扣 1 次、失败不扣次；需要手机号验证的账号会失败且不扣次。</p>
 </section>
-<footer><span>仅限本人或经授权的短信验证，请勿用于违规用途。</span><a hidden href="/admin"><i data-i="LockKeyhole" data-size="14"></i>管理后台</a></footer>
 </div></main>
+<!-- public-footer -->
 <div id="toast" role="status" hidden></div></body></html>

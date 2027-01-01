@@ -44,7 +44,8 @@ async function download(url,limit,onProgress){
 export async function findRelease(){
   return latest(JSON.parse(await download(api+'/releases/latest',1024*1024)))
 }
-const required=['server.js','providers.js','updates.js','store.js','package.json','public/index.html','public/admin.html','public/admin.js','public/site.js','public/style.css','public/admin.css','public/common.js']
+const required=['maintenance.js','backup-check.js','accounting.js','team.js','settings-audit.js','configuration.js',
+  'public-receipt.js','task-billing.js','review-desk.js','appearance.js','site-layout.js','server.js','providers.js','updates.js','store.js','package.json','public/index.html','public/admin.html','public/admin.js','public/site.js','public/style.css','public/admin.css','public/common.js']
 export const allowed=name=>/^(?:package\.json|[a-zA-Z0-9_-]+\.js|public\/[a-zA-Z0-9_-]+\.(?:svg|html|js|css|txt|png|webp|woff2))$/.test(name)&&name!=='launcher.js'
 export async function stage(root,target,report,read=download){
   if(!revision.test(target.sha)||compare(target.version,version)<=0)throw new Problem('无法安装此版本')
@@ -92,7 +93,7 @@ export function writeState(root,state){
   renameSync(file+'.tmp',file)
 }
 
-export function updater({root,activate,check=findRelease,prepare=stage,active}){
+export function updater({root,activate,check=findRelease,prepare=stage,active,preflight}){
   let cached,checking,failedAt=0
   let job=null
   const running=()=>job?.state==='running'
@@ -111,6 +112,7 @@ export function updater({root,activate,check=findRelease,prepare=stage,active}){
     if(!cached||cached.sha!==b.sha||cached.version!==b.version||compare(cached.version,version)<=0)
       throw new Problem('版本信息有变化，请重新检测')
     if(active())throw new Problem('尚有正在取号或等待短信的订单，请在订单结束后更新')
+    preflight?.()
     const target=cached
     job={state:'running',version:target.version,percent:3,message:'正在复核版本标签'}
     const report=(percent,message)=>{if(running())Object.assign(job,{percent,message})}
@@ -119,6 +121,14 @@ export function updater({root,activate,check=findRelease,prepare=stage,active}){
       if(release.sha!==target.sha||release.version!==target.version)throw new Problem('版本标签已变化，请重新检测')
       report(9,'正在获取更新包')
       const dir=await prepare(root,target,report)
+      try{
+        if(active())throw new Problem('仍有任务在运行，本次更新已停止')
+        preflight?.()
+      }catch(e){
+        // Only stage()'s own unpublished temporary directory is disposable.
+        if(prepare===stage)try{rmSync(dir,{recursive:true,force:true})}catch{}
+        throw e
+      }
       report(78,'正在切换应用版本')
       activate({dir,job:{...job}})
     })().catch(e=>{

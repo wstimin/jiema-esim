@@ -232,14 +232,14 @@ test('待核对订单限频自动核对：上游确认退款后恢复次数',asy
   assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,0)
 })
 
-test('账号工具开启 CDK 收费后，工具卡扣次收入并入总表；未开启时不统计',async t=>{
+test('工具卡已入账的历史收入不随当前收费开关变化',async t=>{
   const {s,db}=setup(t)
   const now=Date.now()
   const day=db.prepare('SELECT date(?/1000,\'unixepoch\',\'+8 hours\') d').get(now).d
   db.prepare('INSERT INTO tools_orders(card_id,revenue,day,created) VALUES(1,500,?,?)').run(day,now)
   s.admin('toolsSettings',{enabled:'on',price:'9.9'})
   let ov=s.admin('overview',{})
-  assert.equal(Number(ov.totals.sales||0),0,'未开启 CDK 收费时不计入')
+  assert.equal(Number(ov.totals.sales),500,'关闭收费不抹去已入账的历史收入')
   s.admin('toolsSettings',{enabled:'on',cdk:'on',price:'9.9'})
   ov=s.admin('overview',{})
   assert.equal(Number(ov.totals.sales),500)

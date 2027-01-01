@@ -1,17 +1,19 @@
 import {$,icons,api,notify} from './common.js'
+import {applySite} from './site-frame.js'
 icons()
 let site
 async function load(){
   site=await api('catalog')
-  $('#brand').textContent=site.brand
-  const on=!!site.apiDoc
-  $('#doc').hidden=!on
+  applySite(site,'API 对接文档')
+  const doc=$('#doc')
+  const on=site.apiDoc===true&&!!doc
+  if(doc){
+    if(!on)doc.remove()
+    else doc.hidden=false
+  }
   $('#closed').hidden=on
   const base=$('#apiBase')
   if(base)base.textContent=location.origin
-  const buy=$('#buy')
-  if(buy){buy.hidden=!site.buyUrl;if(site.buyUrl)buy.href=site.buyUrl}
-  document.title=site.brand+' · API 对接文档'
 }
 load().catch(()=>{
   $('#closed').hidden=false

@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto'
+import {closeSync,openSync,readSync,fsyncSync,mkdtempSync,lstatSync,chmodSync,rmdirSync} from 'node:fs'
 import {fork} from 'node:child_process'
 import {mkdirSync,readFileSync,renameSync,copyFileSync,existsSync} from 'node:fs'
 import {DatabaseSync} from 'node:sqlite'
@@ -12,7 +14,15 @@ const root=resolve(process.env.RELEASE_DIR||join(data,'versions'))
 mkdirSync(root,{recursive:true})
 const state=readState(root)
 const save=()=>writeState(root,state)
-if(state.job?.state==='running'){
+const database=join(data,'mayu.sqlite')
+const snapshot=database+'.before-update'
+if(Object.hasOwn(state,'rollback')){
+  if(state.job?.state!=='running'||!/^[0-9a-f]{64}$/.test(state.rollback))throw Error('Invalid rollback state')
+  // The candidate was never allowed to serve. Retain the failed files separately.
+  restore()
+  state.job={...state.job,state:'failed',message:'更新在开放访问前中断，已恢复升级前数据库和原版本'}
+  save()
+}else if(state.job?.state==='running'){
   state.job.state='failed'
   state.job.message='更新意外中断，已选择上次可用版本'
   save()
@@ -31,19 +41,54 @@ process.on('SIGTERM',()=>{
   if(worker)worker.kill('SIGTERM')
   else process.exit(0)
 })
+function fingerprint(path){
+  if(!lstatSync(path).isFile())throw Error('Invalid rollback file')
+  const hash=createHash('sha256'),chunk=Buffer.alloc(1024*1024)
+  const fd=openSync(path,'r')
+  try{
+    for(let n;(n=readSync(fd,chunk,0,chunk.length,null))>0;)hash.update(chunk.subarray(0,n))
+    return hash.digest('hex')
+  }finally{closeSync(fd)}
+}
+function checkedCopy(src,dest){
+  copyFileSync(src,dest)
+  chmodSync(dest,0o600)
+  const fd=openSync(dest,'r+')
+  try{fsyncSync(fd)}finally{closeSync(fd)}
+  if(fingerprint(dest)!==fingerprint(src))throw Error('Database copy mismatch')
+}
 function backup(){
-  const dbfile=join(data,'mayu.sqlite')
-  const db=new DatabaseSync(dbfile)
+  if(!lstatSync(database).isFile())throw Error('Missing live database')
+  const db=new DatabaseSync(database)
   try{
     const row=db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
-    if(row.busy)throw Error('database busy')
+    if(row.busy||db.prepare('PRAGMA integrity_check(1)').get().integrity_check!=='ok'||
+       db.prepare('PRAGMA foreign_key_check').get())throw Error('Database not ready')
   }finally{db.close()}
-  copyFileSync(dbfile,dbfile+'.tmp')
-  renameSync(dbfile+'.tmp',dbfile+'.before-update')
+  const dir=mkdtempSync(join(data,'.preflight-')),temp=join(dir,'checked.sqlite')
+  checkedCopy(database,temp)
+  renameSync(temp,snapshot)
+  rmdirSync(dir)
+  return fingerprint(snapshot)
+}
+function restore(){
+  // Fail closed if the checkpoint does not belong to this upgrade. Never
+  // start an older program on top of an unconfirmed schema or its WAL.
+  if(fingerprint(snapshot)!==state.rollback)throw Error('Upgrade copy mismatch. Recovery stopped.')
+  const dir=mkdtempSync(join(data,'.failed-upgrade-'))
+  const checked=join(dir,'restore.tmp')
+  checkedCopy(snapshot,checked)
+  if(fingerprint(checked)!==state.rollback)throw Error('Upgrade copy changed. Recovery stopped.')
+  for(const suffix of ['-shm','-wal','-journal','']){
+    const file=database+suffix
+    if(existsSync(file))renameSync(file,join(dir,'mayu.sqlite'+suffix))
+  }
+  renameSync(checked,database)
+  delete state.rollback
 }
 function launch(dir,candidate=false){
   const child=worker=fork(join(dir,'server.js'),[],{
-    env:{...process.env,DATA_DIR:data,RELEASE_DIR:root},stdio:['ignore','inherit','inherit','ipc']
+    env:{...process.env,DATA_DIR:data,RELEASE_DIR:root,MAYU_DATABASE_GUARD:'1'},stdio:['ignore','inherit','inherit','ipc']
   })
   let pending,ready=false,confirmed=!candidate,healthy=null
   const timeout=setTimeout(()=>child.kill('SIGKILL'),30000)
@@ -52,23 +97,26 @@ function launch(dir,candidate=false){
     if(msg.type==='ready'&&!ready){
       if(candidate){
         if(msg.version!==state.job.version)return child.kill('SIGTERM')
-        // 健康观察 5 秒后再把新版本写为 active：观察期内异常退出会保留上一稳定版
+        // Withhold "serve" during the entire observation window. No user
+        // writes or scheduled jobs may run until rollback is disarmed.
         state.job={...state.job,percent:97,message:'新版本已启动，健康观察中'}
         save()
         healthy=setTimeout(()=>{
           healthy=null
-          if(stopping||confirmed)return
-          confirmed=true
+          if(stopping||confirmed||!child.connected||child.exitCode!==null||child.signalCode!==null)return
           state.active=dir
+          delete state.rollback
           state.job={...state.job,state:'done',percent:100,message:'新版本已启动'}
           save()
+          confirmed=true
+          child.send({type:'serve'})
         },5000)
       }
       ready=true
       clearTimeout(timeout)
-      child.send({type:'serve'})
+      if(!candidate)child.send({type:'serve'})
     }
-    if(msg.type==='activate'&&ready&&!pending&&dirname(msg.dir)===root){
+    if(msg.type==='activate'&&ready&&confirmed&&!pending&&dirname(msg.dir)===root){
       pending=msg.dir
       state.job=msg.job
       save()
@@ -84,7 +132,7 @@ function launch(dir,candidate=false){
         state.job.percent=82
         state.job.message='备份数据库'
         save()
-        backup()
+        state.rollback=backup()
         state.job.percent=92
         state.job.message='正在启动并检查新版本'
         save()
@@ -95,6 +143,10 @@ function launch(dir,candidate=false){
     }else if(candidate&&!confirmed){
       state.job.message=ready?'新版本启动后异常退出，已恢复上一版本':'新版本启动失败，已恢复原版本'
     }else process.exit(1)
+    if(state.rollback){
+      restore()
+      state.job.message='新版本未通过启动检查，已恢复升级前数据库和原版本'
+    }
     state.job.state='failed'
     save()
     launch(current())

@@ -1,12 +1,17 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理后台</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/admin.css"><script type="module" src="/admin.js"></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理后台</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/admin.css"><script type="module" src="/admin.js"></script></head>
 <body>
-<div id="login" hidden><form class="panel" id="auth"><a href="/" class="brand"><img src="/logo.svg" width="40" alt="">商家后台</a><p>请输入当前管理密码</p><label>管理密码<input required type="password" name="password" autocomplete="current-password" placeholder="请输入管理密码"></label><button class="primary wide">登录管理后台</button><a href="/" class="link">返回手动接码</a></form></div>
+<div id="login" hidden><form class="panel" id="auth"><a href="/" class="brand"><img src="/logo.svg" width="40" alt="">商家后台</a><p>主管理员可留空账号，沿用原管理密码。</p><label>管理账号<input name="username" maxlength="32" autocomplete="username" placeholder="admin"></label><label>管理密码<input required type="password" name="password" autocomplete="current-password" placeholder="请输入管理密码"></label><button class="primary wide">登录管理后台</button><a href="/" class="link">返回手动接码</a></form></div>
 <div class="shell" hidden>
-<aside id="sidebar"><a href="/" class="brand"><img width="36" src="/logo.svg" alt=""><span id="brand">码屿</span></a><p>商家工作台</p><nav id="nav"></nav><a href="/" target="_blank" rel="noopener"><i data-i="ArrowUpRight"></i><span>查看前台</span></a></aside>
-<button id="shade" aria-label="收起导航" hidden></button>
-<div class="content"><div class="row top"><button id="menu" class="square" aria-label="切换导航" aria-controls="sidebar" aria-expanded="true"><i data-i="Menu"></i></button><h2 id="heading"></h2><div class="tools"><button aria-label="刷新" id="reload"><i data-i="RefreshCw" data-size="16"></i><span>刷新</span></button><button id="out" aria-label="退出"><i data-i="LogOut" data-size="16"></i><span>退出</span></button></div></div>
-<div id="view"></div></div></div>
+<aside id="sidebar" aria-label="后台导航"><div class="row navBrand"><a href="/" class="brand" aria-label="返回前台"><img width="36" src="/logo.svg" alt=""><span id="brand">码屿</span></a><button class="square" id="closeNav" aria-label="关闭导航"><i data-i="X"></i></button></div>
+<p id="sessionLabel">商家工作台</p>
+<label class="navSearch"><i data-i="Search" data-size="16"></i><input type="search" id="navFind" autocomplete="off" placeholder="查找管理页面" aria-label="查找管理页面" aria-controls="nav"></label>
+<p role="status" id="navEmpty" hidden>没有匹配页面</p>
+<nav id="nav" aria-label="后台页面"></nav><a href="/" aria-label="查看前台" title="查看前台" target="_blank" rel="noopener"><i data-i="ArrowUpRight"></i><span>查看前台</span></a></aside>
+<button id="shade" tabindex="-1" aria-label="收起导航" hidden></button>
+<div class="content"><div class="row top"><button id="menu" class="square" aria-label="切换导航" aria-controls="sidebar" aria-expanded="true"><i data-i="Menu"></i></button><div class="headingPath"><span id="navSection"></span><h1 tabindex="-1" id="heading"></h1></div><div class="tools"><button aria-label="刷新" id="reload"><i data-i="RefreshCw" data-size="16"></i><span>刷新</span></button><button id="out" aria-label="退出"><i data-i="LogOut" data-size="16"></i><span>退出</span></button></div></div>
+<div id="pageStatus" role="status" hidden><span id="pageMessage"></span><button id="pageRetry" class="outline" hidden>重新加载</button></div>
+<div id="view" role="main" aria-labelledby="heading"></div></div></div>
 <dialog id="export"><div class="row"><h2>兑换码已生成</h2><button id="close" class="outline" aria-label="关闭"><i data-i="X"></i></button></div><p>完整兑换码只显示一次，请复制并妥善保存。</p><textarea id="codes" readonly rows="6"></textarea><button class="outline wide" id="download">导出 TXT</button><button class="primary wide" id="copy"><i data-i="Copy"></i>复制全部</button></dialog>
 <dialog id="editorModal" aria-labelledby="sheetTitle"><div class="row sheetTop"><h2 id="sheetTitle"></h2><button class="square" id="x" aria-label="关闭"><i data-i="X"></i></button></div><p role="alert" id="error" hidden></p><div id="sheet"></div></dialog>
 <dialog id="upgrade" aria-labelledby="upgradeTitle">

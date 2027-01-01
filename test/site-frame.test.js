@@ -1,0 +1,111 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {once} from 'node:events'
+import {readFileSync} from 'node:fs'
+import {randomBytes} from 'node:crypto'
+import {openStore} from '../store.js'
+import {createApp} from '../server.js'
+import {publicLayout} from '../site-layout.js'
+import {mountSky,skyBudget} from '../public/sky.js'
+import {allowed} from '../updates.js'
+
+const files=['index.html','auto.html','tools.html','apidoc.html','fees.html']
+const source=file=>readFileSync(new URL('../public/'+file,import.meta.url))
+
+test('one public shell with keyboard skip, correct local anchors and no admin navigation',()=>{
+  for(const file of files){
+    const html=publicLayout(file,source(file)).toString()
+    for(const token of ['<header ','<footer ','<main ','aria-current="page"','href="#top"','id="brand"','/site-frame.css']){
+      assert.equal(html.split(token).length,2,file+' '+token)
+    }
+    assert.match(html,/class="skipLink" href="#desk"/)
+    assert.match(html,/<main id="desk" tabindex="-1">/)
+    assert.ok(html.indexOf('<footer ')>html.indexOf('</main>'))
+    assert.doesNotMatch(html,/<!-- public-|href="\/admin"/)
+    if(file==='index.html'){
+      assert.match(html,/id="toolsEntry" hidden/)
+      assert.match(html,/id="apiDocNav" hidden/)
+    }else assert.doesNotMatch(html,/id="toolsEntry"|id="apiDocNav"/)
+    assert.ok(html.includes('id="help" href="'+(['index.html','fees.html'].includes(file)?'':'/fees.html')+'#support"'))
+    if(file==='fees.html')assert.doesNotMatch(html,/id="buy"/)
+    else assert.match(html,/id="buy" target="_blank" rel="noopener noreferrer" hidden/)
+  }
+  const admin=source('admin.html')
+  assert.equal(publicLayout('admin.html',admin),admin)
+  assert.throws(()=>publicLayout('fees.html',Buffer.from('<main></main>')),/layout/)
+})
+
+test('server preloads assembled public markup before gzip and caching',async t=>{
+  const db=openStore(':memory:',randomBytes(32)),server=createApp(db,randomBytes(16).toString('hex'),false)
+  t.after(()=>{server.close();db.close()})
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const base='http://127.0.0.1:'+server.address().port
+  for(const [i,path] of ['/','/auto','/tools','/api-doc','/fees.html'].entries()){
+    const res=await fetch(base+path,{headers:{'accept-encoding':'gzip'}})
+    assert.equal(res.status,200)
+    assert.equal(res.headers.get('cache-control'),'no-store')
+    assert.equal(await res.text(),publicLayout(files[i],source(files[i])).toString())
+  }
+  assert.equal((await fetch(base+'/site-frame.css')).status,200)
+  for(const name of ['site-layout.js','public/site-frame.css','public/sky.js'])assert.ok(allowed(name))
+})
+
+test('particle grid caps point count and canvas allocation on high-density displays',()=>{
+  for(const [w,h,compact] of [[1920,380,false],[650,152,false],[328,140,true],[160,94,true]]){
+    const grid=skyBudget(w,h,4,compact)
+    assert.ok(grid.width*grid.height<=(compact?100000:480000))
+    assert.ok((grid.columns+1)*grid.rows<=(compact?198:803))
+    assert.equal(grid.fps,compact?15:24)
+  }
+  assert.equal(skyBudget(200,100,3).fps,15)
+})
+
+test('sky uses a single clock, pauses when hidden or offscreen, and releases all observers',t=>{
+  const env=(key,value)=>{
+    const old=Object.getOwnPropertyDescriptor(globalThis,key)
+    Object.defineProperty(globalThis,key,{value,configurable:true})
+    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key]})
+  }
+  const media=new Map(),frames=new Map(),timers=new Map()
+  let serial=0,removed=0,points=0,unsubscribed=0,intersect
+  const schedule=queue=>fn=>{queue.set(++serial,fn);return serial}
+  const step=queue=>{
+    assert.equal(queue.size,1)
+    const [id,fn]=queue.entries().next().value
+    queue.delete(id);fn(42)
+  }
+  const ctx={setTransform(){},clearRect(){},beginPath(){},moveTo(){},arc(){points++},fill(){}}
+  const canvas={setAttribute(){},clientWidth:260,clientHeight:100,getContext:()=>ctx,remove(){removed++}}
+  const doc=Object.assign(new EventTarget(),{createElement:()=>canvas,hidden:false})
+  const win=new EventTarget()
+  win.matchMedia=query=>{
+    const m=Object.assign(new EventTarget(),{matches:false})
+    media.set(query,m)
+    return m
+  }
+  win.ResizeObserver=class{observe(){}disconnect(){unsubscribed++}}
+  win.IntersectionObserver=class extends win.ResizeObserver{constructor(fn){super();intersect=isIntersecting=>fn([{isIntersecting}])}}
+  env('window',win);env('document',doc);env('navigator',{hardwareConcurrency:4})
+  for(const key of ['matchMedia','ResizeObserver','IntersectionObserver'])env(key,win[key])
+  env('requestAnimationFrame',schedule(frames));env('cancelAnimationFrame',id=>frames.delete(id))
+  env('setTimeout',schedule(timers));env('clearTimeout',id=>timers.delete(id))
+  const stop=mountSky({append(){}},{particles:true,mobileParticles:false})
+  const idle=()=>assert.equal(frames.size+timers.size,0)
+  idle()
+  intersect(true);intersect(true);step(frames)
+  assert.ok(points>0&&points<=198)
+  step(timers);step(frames)
+  intersect(false);idle()
+  intersect(true)
+  doc.hidden=true;doc.dispatchEvent(new Event('visibilitychange'));idle()
+  doc.hidden=false;doc.dispatchEvent(new Event('visibilitychange'))
+  for(const m of media.values()){
+    m.matches=true;m.dispatchEvent(new Event('change'));idle()
+    m.matches=false;m.dispatchEvent(new Event('change'));step(frames)
+  }
+  stop();stop()
+  doc.dispatchEvent(new Event('visibilitychange'));idle()
+  assert.equal(removed,1)
+  assert.equal(unsubscribed,2)
+})

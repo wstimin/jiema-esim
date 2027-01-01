@@ -1,43 +1,65 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>码屿 · 手动接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/site.js"></script></head>
-<body>
-<header><div class="wrap bar">
-<a href="/" class="brand"><img src="/logo.svg" alt="" width="37"><span id="brand">码屿</span></a>
-<nav><a href="#desk" class="current"><i data-i="LayoutGrid"></i>手动接码</a><a href="/auto"><i data-i="Zap"></i>自动接码</a><a href="/tools" id="toolsEntry" hidden><i data-i="KeyRound"></i>账号工具</a><button id="price"><i data-i="ShoppingBag"></i>服务价格</button><a href="/api-doc" id="apiDocNav" hidden><i data-i="BookOpen"></i>API 对接文档</a></nav>
-<div class="barActions"><a id="buy" class="outline" target="_blank" rel="noopener" hidden><i data-i="ShoppingBag"></i>购买 CDK</a><button id="help" class="outline"><i data-i="Headphones"></i>联系商家</button></div>
-</div></header>
-<main id="desk">
-<div class="wrap">
+<title>码屿 · 手动接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-frame.css"><link rel="stylesheet" href="/fees.css"><link rel="stylesheet" href="/manual.css"><script type="module" src="/site.js"></script></head>
+<body id="top" class="publicSite">
+<!-- public-header -->
+<main id="desk" tabindex="-1">
+<div class="wrap manualPage">
 <section class="hero"><div><div class="eyebrow"><span></span> MANUAL SMS WORKSPACE</div>
 <h1>手动<span>接码</span></h1>
-<p>凭兑换码领取临时号码，在线接收短信验证码。</p></div></section>
+<p>请保管好兑换码。使用公共设备时，离开前请清除本页信息。</p></div></section>
+<section class="guide" id="steps" aria-label="使用步骤">
+  <div class="steps">
+    <div><b>01</b><div><strong>输入兑换码</strong><p>查看卡片状态和可用次数</p></div></div>
+    <div><b>02</b><div><strong>选择项目</strong><p>核对所选服务与费用</p></div></div>
+    <div><b>03</b><div><strong>接收短信</strong><p>查看处理结果与使用记录</p></div></div>
+  </div>
+</section>
+<section class="manualTerms" aria-labelledby="termsHeading">
+  <div class="row"><h2 id="termsHeading"><i data-i="Ticket"></i>次数怎么算</h2><a class="link" href="#billing">完整计费说明</a></div>
+  <dl>
+    <div><dt>冻结 1 次</dt><dd>取号时暂时占用，明确失败不扣次。</dd></div>
+    <div><dt>扣除 1 次</dt><dd>有效期内收到验证码即扣次，换号缓冲期内也一样。</dd></div>
+    <div><dt>退款与核对</dt><dd>结果不明时可能继续冻结。确认退款后释放次数，现金退款单独核对。</dd></div>
+  </dl>
+</section>
+<section id="manualFeedback" role="status" aria-atomic="true" hidden>
+  <strong id="feedbackTitle"></strong><p id="feedbackText"></p>
+  <a href="#support" class="link">核对账单</a>
+</section>
 <div class="pair">
 <section class="panel redeem">
 <h2><i data-i="Ticket" data-size="21"></i>兑换号码</h2>
 <div class="tabs"><button aria-pressed="true" id="single">单个兑换</button><button aria-pressed="false" id="many">批量兑换</button></div>
 <form id="claim">
 <div class="row"><label for="code">兑换码 <span>CDK</span></label><button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button></div>
-<textarea id="code" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入你的兑换码" required></textarea>
+<textarea id="code" aria-describedby="privacyHint" autocapitalize="off" autocorrect="off" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入你的兑换码" required></textarea>
 <button class="primary wide" id="go"><i data-i="Zap"></i><span>验证兑换码</span></button>
 </form>
-<div id="wallet"></div><div class="tip"><i data-i="ShieldCheck" data-size="16"></i>请妥善保管兑换码，凭原码可查回订单</div>
+<div class="privacyBar"><p id="privacyHint">清除仅影响本页显示，不取消订单，也不删除账单。</p>
+  <button type="button" class="link" data-clear-view>清除本页</button></div>
+<div id="wallet"></div>
 </section>
 <section class="panel receive">
 <div class="row"><h2><i data-i="MessageSquareText" data-size="21"></i>短信接收区</h2><label class="switch">自动刷新 <input type="checkbox" id="auto" checked></label></div>
-<div id="messages" aria-live="polite"><div class="empty"><img src="/inbox.svg" alt="" width="175"><strong>等待接收短信</strong><p>兑换成功后，号码和短信将在这里显示</p></div></div>
+<div id="messages" aria-live="off"><div class="empty"><img src="/inbox.svg" alt="" width="175"><strong>等待接收短信</strong><p>兑换成功后，号码和短信将在这里显示</p></div></div>
 <div class="row bottom"><span><i data-i="Clock3" data-size="15"></i>每 3 秒自动查询</span><button id="refresh" disabled class="link"><i data-i="RefreshCw" data-size="15"></i>手动刷新</button></div>
 </section>
 </div>
 
-<section class="panel guide" id="steps">
-<div class="steps">
-<div><i data-i="KeyRound" data-size="23"></i><div><b>01</b><strong>输入兑换码</strong><p>输入商家提供的 CDK，查看可用次数。</p></div></div>
-<div><i data-i="Smartphone" data-size="23"></i><div><b>02</b><strong>选择项目</strong><p>确认项目和国家后，领取临时号码。</p></div></div>
-<div><i data-i="Mail" data-size="23"></i><div><b>03</b><strong>接收短信</strong><p>收到短信后扣除 1 次，可一键复制。</p></div></div>
-</div></section>
-<footer><span>仅限本人或经授权的短信验证，请勿用于违规用途。</span><a hidden href="/admin"><i data-i="LockKeyhole" data-size="14"></i>管理后台</a></footer>
+<section class="panel manualInfo" id="records" aria-labelledby="historyTitle" tabindex="-1">
+  <div class="row">
+    <h2 id="historyTitle"><i data-i="History"></i>使用记录</h2>
+    <a class="link" href="#support">联系商家核对</a>
+  </div>
+  <p class="recordPrivacy">仅列最近 20 笔的订单编号、时间和状态。请勿分享兑换码、号码或短信截图。</p>
+  <p id="historyHint" role="status">当前没有可显示的记录。</p>
+  <ol id="recordList" aria-label="最近使用记录"></ol>
+  <div class="row recordActions"><a class="link" href="#desk">返回顶部 ↑</a>
+    <button type="button" class="link" data-clear-view>清除本页</button></div>
+</section>
+<div id="fees" tabindex="-1"></div>
 </div></main>
-<dialog><div class="row"><h2 id="title"></h2><button class="outline" aria-label="关闭" id="close"><i data-i="X"></i></button></div><div id="details"></div></dialog>
+<!-- public-footer -->
 <div id="toast" role="status" hidden></div></body></html>

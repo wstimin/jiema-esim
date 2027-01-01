@@ -1,21 +1,35 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>码屿 · 账号工具</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/tools.js"></script>
+<title>码屿 · 账号工具</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-frame.css"><link rel="stylesheet" href="/auto-receipt.css"><link rel="stylesheet" href="/tool-receipt.css"><script type="module" src="/tools.js"></script>
 </head>
-<body>
-<header><div class="wrap bar">
-<a href="/" class="brand"><img src="/logo.svg" alt="" width="37"><span id="brand">码屿</span></a>
-<nav><a href="/" class="link"><i data-i="ArrowRight" data-size="16" class="flip"></i>返回手动接码</a><a id="buy" class="link" target="_blank" rel="noopener" hidden><i data-i="ShoppingBag" data-size="16"></i>购买 CDK</a></nav>
-</div></header>
-<main id="desk">
+<body id="top" class="publicSite">
+<!-- public-header -->
+<main id="desk" tabindex="-1">
 <div class="wrap">
 <section class="hero"><div>
 <div class="eyebrow"><span></span> ACCOUNT TOOLS</div>
 <h1>账号<span>工具</span></h1>
 <p>协议开启 2FA（TOTP）、换绑邮箱与邮箱转换格式，提交账号后自动处理并导出结果。</p></div>
-<span class="hero-badge" id="heroBadge" data-state="locked">未验证 CDK</span>
+<span class="hero-badge" id="heroBadge" hidden data-state="locked">未验证 CDK</span>
 </section>
+
+<section class="taskPrivacy" aria-labelledby="privacyHeading">
+  <div>
+    <h2 id="privacyHeading"><i data-i="ShieldCheck"></i>费用与隐私</h2>
+    <p id="toolTerms" role="status">正在读取收费规则…</p>
+    <p id="eraseInfo">本标签页保留查看凭据。清除后无法在本页恢复记录，已提交的任务仍会继续。</p>
+  </div>
+  <div class="privacyTools">
+    <a class="link" href="/fees.html#billing">计费说明</a>
+    <button id="eraseSession" type="button" class="outline" aria-describedby="eraseInfo" aria-expanded="false" aria-controls="eraseReview">清除本页和会话</button>
+    <div id="eraseReview" hidden>
+      <button id="keepSession" type="button" class="link">保留会话</button>
+      <button id="confirmErase" type="button" class="outline" aria-describedby="eraseInfo">确认清除</button>
+    </div>
+  </div>
+</section>
+<p id="accountNotice" role="status" hidden></p>
 
 <section class="panel redeem" id="closed" hidden>
 <h2><i data-i="Info" data-size="21"></i>账号工具暂未开放</h2>
@@ -39,7 +53,6 @@
 <textarea id="code" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入账号工具 CDK" required></textarea>
 <button class="primary wide" id="validate"><i data-i="Zap"></i><span>验证 CDK</span></button>
 <div id="wallet" class="card"></div>
-<div class="tip"><i data-i="ShieldCheck" data-size="16"></i>每成功处理 1 个账号扣 1 次，失败不扣次</div>
 </div>
 <div id="freeTip" class="tip" hidden><i data-i="ShieldCheck" data-size="16"></i>当前免费开放，无需兑换码</div>
 </div>
@@ -57,17 +70,17 @@
 <div class="tools-hint" id="kindHint"></div>
 
 <div id="pane2fa">
-<textarea id="accounts2fa" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----接码地址(可选)"></textarea>
+<textarea id="accounts2fa" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----接码地址(可选)"></textarea>
 <div class="row" id="stats2fa"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
 <div id="paneChange" hidden>
-<textarea id="accountsChange" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----旧2FA密钥----接码地址(可选)"></textarea>
+<textarea id="accountsChange" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----旧2FA密钥----接码地址(可选)"></textarea>
 <div class="row" id="statsChange"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
 <div id="paneEmail" hidden>
-<textarea id="accountsEmail" rows="4" spellcheck="false" placeholder="old@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
+<textarea id="accountsEmail" rows="4" spellcheck="false" autocomplete="off" placeholder="old@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
 <div class="tools-grid">
 <label>新邮箱<input id="newEmail" type="email" maxlength="200" placeholder="new@example.com" autocomplete="off"></label>
 <label>新邮箱接码地址（可留空）<input id="newSms" maxlength="2000" placeholder="留空则到时手动输入验证码" autocomplete="off"></label>
@@ -76,7 +89,7 @@
 </div>
 
 <div id="paneLogin" hidden>
-<textarea id="accountsLogin" rows="6" spellcheck="false" placeholder="user@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
+<textarea id="accountsLogin" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
 <div class="row" id="statsLogin"><small>输入 0 条 · 可提交 0 个账号</small></div>
 </div>
 
@@ -90,10 +103,14 @@
 <section class="panel step-card" id="card3" data-state="locked">
 <div class="step-head"><span class="step-no">03</span><h2><i data-i="ListOrdered" data-size="20"></i>处理进度</h2><span id="jobStatus" class="tag pending" hidden>待处理</span><span class="state-chip" data-chip>未解锁</span></div>
 <div class="step-body">
-<div class="row" id="poolStats"><small>资源 — · 进行中 — · 空闲 — · 排队 —</small></div>
+<section id="taskReceipt" aria-labelledby="jobDebits" hidden>
+  <h3 id="jobDebits"></h3>
+  <p id="billContext"></p>
+  <p id="receiptStamp"></p>
+</section>
 <div class="stat-grid"><div class="stat"><small>总数</small><b id="cntTotal">0</b></div><div class="stat"><small>成功</small><b id="cntSuccess">0</b></div><div class="stat"><small>失败</small><b id="cntFail">0</b></div></div>
-<progress id="jobProgress" value="0" max="100"></progress>
-<div id="accountList"><div class="placeholder">提交账号后，这里显示每个账号的实时进度</div></div>
+<progress aria-label="已结束记录占比" id="jobProgress" value="0" max="100"></progress>
+<div id="accountList"><div class="placeholder">记录仅显示序号和状态，隐藏邮箱及原始结果</div></div>
 </div>
 <div class="lock-hint"><i data-i="LockKeyhole" data-size="15"></i><span>提交账号后解锁</span></div>
 </section>
@@ -114,8 +131,8 @@
 </div>
 </div>
 
-<footer><span>仅限本人或经授权的账号操作，请勿用于违规用途。</span></footer>
 </div></main>
+<!-- public-footer -->
 <dialog id="codeDlg"><form id="codeForm"><h2 id="codeDlgTitle">输入邮箱验证码</h2><p id="codeTip">系统已向邮箱发送验证码，请查看邮箱并输入收到的 4 至 10 位数字验证码。</p><input id="codeInput" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="4–10 位数字验证码"><div class="row"><button type="button" class="outline" id="codeCancel">稍后</button><button type="submit" class="primary">提交验证码</button></div></form></dialog>
 <div id="toast" role="status" hidden></div>
 </body>

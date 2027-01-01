@@ -1,12 +1,15 @@
 import {$,api,esc as e,icon,icons,copy,notify,money,time,labels,toolKindLabel,JOB_STATES,EXPORT_EXT} from './common.js'
+import {mountNavigation,navigation,pages} from './admin-navigation.js'
+import {effective,bindBusiness,relations,reviewChange,clearPreview} from './configuration.js'
+import {maintenance,bindMaintenance} from './maintenance.js'
 import {pageBar,localPages} from './pager.js'
 import {workbench} from './projects.js'
 import {countryHtml,countryName,countrySearch} from './countries.js'
+import {siteForm,bindSite} from './site-settings.js'
+import {roles,members,bindMembers,profile,support} from './team.js'
+import {financialSummary,bindLines,loadOverview,monitor,reviewDesk,bindDesk} from './accounts.js'
 icons()
-const pages={
- home:['LayoutDashboard','经营概览'],sources:['Cable','供应商管理'],projects:['Boxes','前台项目'],library:['Layers3','上游项目库'],countries:['Globe2','国家管理'],
- cards:['Ticket','CDK 管理'],goods:['Layers3','卡种管理'],orders:['ClipboardList','订单管理'],finance:['ChartColumn','财务统计'],auto:['Zap','自动接码任务'],tools:['ShieldCheck','账号工具'],
- api:['KeyRound','API 密钥'],phone:['Smartphone','手机验证记录'],settings:['Settings2','站点设置'],updates:['RefreshCw','系统更新']}
+let user,businessEditor,siteEditor,deskEditor,stopMonitor,deskQuery={}
 let d,page,range={},units=[],seq=0,workspace,phoneRows=[]
 const selectedCards=new Set()
 const selectedGoods=new Set()
@@ -21,7 +24,7 @@ function syncPick(){
 const batchBar=(count,actions)=>'<div class="barline batch" id="batch"><label class="tick"><input type="checkbox" id="pickAll">全选本页</label><span id="pickCount">已选 '+count+' 项</span><div class="tools">'+actions+'</div></div>'
 const pager={number:1,size:20,q:'',state:''}
 const editorModal=$('#editorModal')
-const post=(k,b={})=>api('admin/'+k,b)
+const post=(k,b={})=>api('admin/'+k,b,['resourceStatus','financeLines','reviewDetail','identity','overview','units','library','phones','autoJobs'].includes(k)?AbortSignal.timeout(12000):undefined)
 const formData=f=>Object.fromEntries(new FormData(f))
 const tag=(state,s)=>`<span class="tag ${state}">${s||labels[state]}</span>`
 const status=v=>v?tag('done','已启用'):tag('closed','已停用')
@@ -29,6 +32,8 @@ const btn=(a,id,s)=>`<button type="button" class="link" data-action="${a}" data-
 const panel=(i,title,html)=>`<section class="panel"><h2><i>${icon(i,19)}</i>${title}</h2>${html}</section>`
 const field=(name,label,placeholder='',value='',attr='')=>`<label>${label}<input required name="${name}" placeholder="${e(placeholder)}" value="${e(value)}" ${attr}></label>`
 const select=(name,label,options)=>`<label>${label}<select required name="${name}">${options}</select></label>`
+const choices=(name,title,value,items,locked=false)=>'<fieldset class="configChoices full"><legend>'+title+'</legend>'+
+  items.map(([k,label])=>'<label><input type="radio" name="'+name+'" value="'+k+'" '+(value===k?'checked ':'')+(locked?'disabled':'')+'>'+label+'</label>').join('')+'</fieldset>'
 const option=(id,s)=>`<option value="${e(id)}">${e(s)}</option>`
 const submit=s=>`<button class="primary">${icon('Check',16)}${s}</button>`
 const sourceName=id=>d.sources.find(s=>s.id===id)?.name
@@ -47,7 +52,7 @@ const cardTag=c=>{const k=c.view===undefined?c.state:c.view;return '<span class=
 const cardTotal=c=>c.total||JSON.parse(c.plan||'null')?.uses||1
 function toolbar(hint,actions='',states=filters){
   return `<div class="barline"><form id="search"><label class="searchbox">${icon('Search',17)}<input type="search" name="q" aria-label="搜索" value="${e(pager.q)}" placeholder="${hint}" maxlength="80"></label>
-    <select aria-label="筛选状态" name="state">${option('','全部状态')}${Object.entries(states).map(x=>option(...x)).join('')}</select><button class="outline">搜索</button></form>
+    ${page==='sources'?choices('state','筛选状态',pager.state,[['','全部状态'],...Object.entries(states)]):`<select aria-label="筛选状态" name="state">${option('','全部状态')}${Object.entries(states).map(x=>option(...x)).join('')}</select>`}<button class="outline">搜索</button></form>
     <div class="tools">${actions}</div></div>`
 }
 const start=()=>(pager.number-1)*pager.size
@@ -76,18 +81,64 @@ function metrics(rows){
 function daily(rows){
   return table('日期（北京时间）|核销次数|核销收入|采购成本|其他支出|核销利润',rows.map(x=>[x.day,x.count,money(x.sales),money(x.spend),money(x.expense),'<b>'+money(x.profit)+'</b>']))
 }
+function auditNames(){
+  return {backupPolicy:'修改备份计划',backupManual:'创建手动备份',backupAuto:'创建自动备份',backupFailed:'备份失败',
+    backupVerified:'隔离验证通过',backupVerifyFailed:'隔离验证失败',backupPruned:'清理过期自动备份',expense:'记录支出',login:'登录后台',memberLogin:'登录后台',logout:'退出后台',memberAdded:'新增成员',memberRole:'变更角色',memberEnabled:'启用账号',memberDisabled:'停用账号',
+    memberReset:'重置成员密码',memberPassword:'成员修改密码',memberRevoke:'撤销成员会话',site:'发布站点设置',password:'设置管理密码',entrance:'修改管理入口',fx:'修改结算汇率',
+    tools:'调整工具设置',resources:'调整资源设置',service:'修改服务设置',network:'修改网络设置',
+    strategy:'修改分配策略',supplier:'修改供应商',supplierAdded:'新增供应商',supplierDeleted:'删除供应商'}
+}
+function audit(){
+  return panel('History','配置与账号日志',`<p>保留最近 1,000 条记录。历史记录没有账号信息时标记为未记录。日志不保存密码、地址或密钥。</p>
+    <div class="auditControls">
+      <input type="search" id="actorFilter" aria-label="按操作账号或关联成员筛选" placeholder="查找操作账号或关联成员">
+      <button data-log="all" aria-pressed="true">全部</button><button data-log="settings" aria-pressed="false">配置变更</button>
+      <button data-log="members" aria-pressed="false">成员权限</button><button data-log="login" aria-pressed="false">登录与退出</button>
+      <small role="status" id="eventCount"></small>
+    </div><div id="eventTable"></div>`)
+}
+function auditRows(rows){
+  const names=auditNames()
+  return table('时间|操作账号|变更内容|关联记录',rows.map(row=>[time(row.at),e(row.actor||'未记录'),e(names[row.category]||'配置更新'),
+      row.category==='strategy'?e(row.detail?.split(' → ').map(k=>k==='priority'?'按优先级':'最低价优先').join(' → ')):row.subject?e(row.subject+(row.detail?' · '+row.detail.split(' → ').map(k=>roles[k]?.[0]||k).join(' → '):'')):
+      row.ref==null?'—':row.category==='expense'?'支出 #'+row.ref:row.category==='site'?(user.role==='owner'?'<a class="link" href="#settings">站点版本 V'+row.ref+'</a>':'站点版本 V'+row.ref):'供应商 #'+row.ref]),'没有匹配的记录')
+}
+function bindAudit(){
+  const input=$('#actorFilter'),buttons=document.querySelectorAll('[data-log]')
+  let kind='all'
+  const group=k=>['login','memberLogin','logout'].includes(k)?'login':k.startsWith('member')?'members':'settings'
+  function draw(){
+    const term=input.value.trim().toLowerCase()
+    const rows=d.events.filter(row=>(kind==='all'||group(row.category)===kind)&&
+      (!term||[row.actor,row.subject].some(s=>s?.toLowerCase().includes(term))))
+    $('#eventCount').textContent=rows.length+' 条'
+    $('#eventTable').innerHTML=auditRows(rows)
+    localPages($('#eventTable .tablebox'),'tbody tr')
+  }
+  for(const b of buttons)b.onclick=()=>{
+    kind=b.dataset.log
+    for(const item of buttons)item.setAttribute('aria-pressed',String(item===b))
+    draw()
+  }
+  input.oninput=draw
+  draw()
+}
 function home(){
-  return '<div class="row period"><strong>今日经营</strong><small>'+d.today+' · 北京时间</small></div>'+metrics(d.summary.slice(0,1))+
+  return '<div class="row period"><strong>今日经营</strong><small>'+d.today+' · 北京时间</small></div>'+metrics(d.summary.slice(0,1))+loadOverview(d.resources)+
     panel('ChartColumn','近 7 天核销',daily(d.summary)+'<div class="tools"><a href="#finance" class="link">查看完整账本 '+icon('ArrowRight',15)+'</a></div>')+
     panel('Zap','快捷操作',`<div class="tasks">${['sources','projects','cards','orders'].map(k=>`<a href="#${k}">${icon(pages[k][0])}${pages[k][1]}${icon('ChevronRight',15)}</a>`).join('')}</div>`)+
     panel('History','最近发码',cardsTable(d.cards.slice(0,5)))
 }
 function finance(){
-  return `<form id="range" class="tools period"><input aria-label="开始日期" type="date" required name="from" value="${d.from}">至<input aria-label="结束日期" type="date" required name="to" value="${d.to}"><button class="primary">查询</button>${btn('week',7,'近 7 天')}${btn('week',30,'近 30 天')}${btn('csv',0,'导出日报 CSV')}</form>`+
-    metrics(d.summary)+panel('ChartColumn','每日利润',daily(d.summary)+'<p>手动取码成功、自动接码成功或已扣次的尝试都计入收入；自动接码失败但已产生的号码成本计入采购成本，退款确认后自动冲回。利润 = 按次数分摊的整卡售价 − 采购成本 − 已录入支出。旧版历史按取号日估算。</p>')+
+  return `<form id="range" class="tools period"><input aria-label="开始日期" type="date" required name="from" value="${d.from}"><span>至</span><input aria-label="结束日期" type="date" required name="to" value="${d.to}"><button class="primary">查询</button>${btn('week',7,'近 7 天')}${btn('week',30,'近 30 天')}${btn('csv',0,'导出日报 CSV')}</form>`+
+    financialSummary(d,table)+panel('ChartColumn','每日利润',daily(d.summary)+'<p>手动取码成功、自动接码成功或已扣次的尝试都计入收入；自动接码失败但已产生的号码成本计入采购成本，退款确认后自动冲回。利润 = 按次数分摊的整卡售价 − 采购成本 − 已录入支出。旧版历史按取号日估算。</p>')+
     panel('Layers3','项目与地区汇总',table('供应商|项目|地区|次数|收入|成本|毛利',d.breakdown.map(r=>[e(r.provider),e(r.project),countryHtml(r.region),r.count,money(r.sales),money(r.spend),money(r.sales-r.spend)])))+
-    panel('Wallet','其他支出',`<form id="expense" class="tools period"><input type="date" required name="day" value="${d.today}" aria-label="日期"><input type="number" step=".01" min=".01" name="amount" required placeholder="支出金额（元）"><input required name="note" maxlength="80" placeholder="用途，如发卡手续费"><button class="outline">记录支出</button></form>`+
-      table('日期|支出|用途',d.expenses.map(x=>[x.day,money(x.amount),e(x.note)])))
+    panel('Boxes','卡种与销售渠道',table('卡种|渠道归属|核销次数|核销收入|采购成本|毛利',d.origins.map(r=>[
+      r.kind==='tool'?'工具卡':r.product?'#'+r.product+' '+e(r.name):'未关联卡种',
+      r.channel?'发卡渠道 #'+r.channel:'未关联渠道',r.count,money(r.sales),money(r.spend),money(r.sales-r.spend)]))+
+      '<p>按可追溯的卡种和发卡渠道编号汇总。渠道编号不代表代理身份，公共支出未分摊到卡种。</p>')+
+    panel('Wallet','其他支出',user.role!=='owner'?table('日期|支出',d.expenses.map(x=>[e(x.day),x.amount==null?'待核实':money(x.amount)])):`<form id="expense" class="tools period"><input type="date" required name="day" value="${d.today}" aria-label="日期"><input type="number" step=".01" min=".01" name="amount" required placeholder="支出金额（元）"><input required name="note" maxlength="80" placeholder="用途，如发卡手续费"><button class="outline">记录支出</button></form>`+
+      table('日期|支出|用途',d.expenses.map(x=>[e(x.day),x.amount==null?'待核实':money(x.amount),e(x.note)])))
 }
 function saveText(filename,text){
   const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}))
@@ -126,33 +177,48 @@ function proxyStatusHtml(nodes){
   return nodes.length?nodes.map(x=>'<div class="row"><small>'+e(x.url)+'</small><span class="tag '+(x.ok===true?'done':x.ok===false?'closed':'')+'">'+(x.ok===true?'可用'+(x.lastAt?' · '+time(x.lastAt):''):x.ok===false?'失败'+(x.fails?' ×'+x.fails:'')+(x.error?'：'+e(x.error):''):'未检测')+'</span></div>').join(''):''
 }
 function settings(){
-  return `<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
-    <button class="outline" data-action="passwordSheet">修改密码</button></section>`+panel('Settings2','站点信息',`<form id="settings-basic"><input type="hidden" name="section" value="basic"><div class="fields">${field('brand','站点名称','',d.brand,'maxlength="16"')}${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001"')}
-    <label>购买 CDK 链接（留空则前台不显示购买按钮）<input name="buy_url" maxlength="500" placeholder="https://example.com/buy" value="${e(d.buy_url||'')}"></label>
-    <label class="full">联系商家（联系方式）<textarea rows="3" name="contact" maxlength="300" placeholder="前台点「联系商家」时显示，例如 微信：xxx / QQ：xxx / Telegram：@xxx / 邮箱：xxx">${e(d.contact||'')}</textarea></label>
-    <label class="full">购买说明（服务价格弹窗显示，可留空）<textarea rows="3" name="notice" maxlength="300" placeholder="填写购买方式、发货和售后规则">${e(d.notice||'')}</textarea></label>
-    <label class="tick full"><input type="checkbox" name="api_doc" ${d.api_doc?'checked':''}>启用「API 对接文档」页面（关闭后前台隐藏入口，访问 /api-doc 显示未开放）</label></div>
-    <p>汇率用于次数卡后续新订单，不改变历史核销记录。</p>${submit('保存站点信息')}</form>`)
-    +panel('Globe','自助接码代理 IP',`<form id="settings-proxy"><input type="hidden" name="section" value="proxy"><div class="fields">
-    <label class="tick"><input type="checkbox" name="auto_proxy_enabled" ${d.auto_proxy_enabled?'checked':''}>开启代理（关闭则直连）</label>
-    ${select('auto_proxy_type','IP 类型',`<option value="dynamic"${d.auto_proxy_type!=='static'?' selected':''}>动态 IP</option><option value="static"${d.auto_proxy_type==='static'?' selected':''}>静态 IP</option>`)}
-    <label class="full">代理地址（每行一个节点，支持 http:// 或 socks5://；按账号固定分配，失败自动换下一个）<textarea rows="4" name="auto_proxy" placeholder="http://user:pass@ip:port&#10;socks5://user:pass@ip:port">${e(d.auto_proxy||'')}</textarea></label>
+  if(user.role!=='owner')return siteForm(d.site)
+  return siteForm(d.site)+`<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
+    <button class="outline" data-action="passwordSheet">修改密码</button></section>`
+}
+function bindSettings(){
+  siteEditor=bindSite(d.site,post,result=>{
+    siteEditor.stop()
+    d.site=result
+    d.brand=result.values.brand
+    $('#brand').textContent=d.brand
+    document.title=pages[page][1]+' · '+d.brand+'管理后台'
+    $('#view').innerHTML=settings()
+    bindSettings()
+  },err=>safe(()=>{throw err}))
+  if(user.role==='owner')drawEntrance()
+}
+function business(){
+  return panel('Settings2','当前生效配置','<div class="configGrid" id="effectiveConfig">'+effective(d)+'</div>')+
+    panel('Wallet','结算汇率',`<form id="exchangeRate"><input type="hidden" name="previous" value="${d.fx}">
+    ${field('fx','美元折算汇率（人民币 / 美元）','',d.fx,'type="number" step="0.0001" min="0.0001" max="10000"')}
+    <p>新建卡种和后续按次订单使用当前汇率。固定汇率卡种沿用原值，历史核销记录保持不变。</p>${submit('保存汇率')}</form>`)
+    +panel('Globe2','网络设置',`<form id="settings-proxy"><input type="hidden" name="section" value="proxy"><div class="fields">
+    <label class="tick"><input type="checkbox" name="auto_proxy_enabled" ${d.auto_proxy_enabled?'checked':''}>启用已保存的网络设置</label>
+    ${choices('auto_proxy_type','IP 类型',d.auto_proxy_type||'dynamic',[['dynamic','动态 IP'],['static','静态 IP']])}
+    <label class="full">替换地址（每行一条）<textarea rows="3" name="auto_proxy" autocomplete="off" placeholder="已保存的地址不回显，留空保留原值"></textarea></label>
+    <label class="tick full"><input type="checkbox" name="clearNetwork">清空已保存地址</label>
     </div>
-    <p>仅用于自动接码/账号工具访问 OpenAI 时走代理，不影响供应商取号通道。多个节点时每个账号固定用一个（一号一 IP），节点连接或 TLS 握手失败会自动换下一个节点重试；连续失败 3 次的节点冷却 5 分钟。建议使用非香港的独享住宅或自建节点。</p>${submit('保存代理设置')}</form>`+
+    <p>填写新地址将整体替换原列表。清空前请先关闭开关。状态列表仅显示节点编号。</p>${submit('保存代理设置')}</form>`+
     '<div class="tools"><button type="button" class="outline" data-action="proxyCheck">检测代理节点</button></div><div id="proxyStatus">'+proxyStatusHtml(d.proxyNodes||[])+'</div>')
     +panel('Smartphone','GPT 手机号验证',`<form id="settings-phone"><input type="hidden" name="section" value="phone"><div class="fields">
     <label class="tick"><input type="checkbox" name="phone_verify" ${d.phone_verify?'checked':''}>开启手机号验证自动接码</label>
-    ${select('phone_channel','手机验证通道',`<option value="code"${(d.phone_channel||'code')==='code'?' selected':''}>灰熊 / 兼容接口（按服务代码）</option><option value="haha_us"${d.phone_channel==='haha_us'?' selected':''}>haha · 美国实卡</option><option value="haha_intl"${d.phone_channel==='haha_intl'?' selected':''}>haha · 国际随机</option><option value="both"${d.phone_channel==='both'?' selected':''}>两者都用（按价格自动选）</option>`)}
+    ${choices('phone_channel','手机验证通道',d.phone_channel||'code',[['code','灰熊 / 兼容接口'],['haha_us','haha · 美国实卡'],['haha_intl','haha · 国际随机'],['both','两者都用']])}
     <label>服务代码（仅灰熊 / 兼容接口使用）<input name="phone_service" maxlength="24" placeholder="例如 dr（灰熊 OpenAI 项目代码）" value="${e(d.phone_service||'')}"></label>
     ${field('phone_wait','单号等待秒数','60',d.phone_wait??60,'type="number" min="10" max="600"')}
     ${field('phone_max','最多购买号码数','5',d.phone_max||5,'type="number" min="1" max="200"')}
     </div>
-    <p>仅用于 GPT 自动接码的手机号验证；选 haha 渠道时无需服务代码，直接按 haha 各渠道报价取号（成本用 haha 通道的每次成本/分渠道成本）。采购价按各上游供应商自己的「自动接码」价格区间筛选（供应商管理里设置，留空不限）。同一国家内接不到码会按价格从低到高升档（不超过该上游的自动最高价），升到顶仍失败则换下一个国家从最便宜开始；被换下的号码会进入待退款记录自动退款。</p>${submit('保存手机验证设置')}</form>`)
+    <p>本页显示已保存的配置。开关状态不代表外部服务可用，涉及退款的记录请在手机验证记录页核对。</p>${submit('保存手机验证设置')}</form>`)
     +panel('Zap','资源与并发',`<form id="settings-concurrency"><input type="hidden" name="section" value="concurrency"><div class="fields">
     ${field('auto_concurrency','自动接码并发数（资源数）','默认 3',d.auto_concurrency??3,'type="number" min="1" max="20"')}
     ${field('tools_concurrency','账号工具并发数（资源数）','默认 3',d.tools_concurrency??3,'type="number" min="1" max="20"')}
     </div>
-    <p>资源数就是并发数：进行中 = 正在占名额处理的账号，空闲 = 资源数 − 进行中，排队 = 等待名额的账号。修改后下一次轮询生效，调小不打断正在跑的账号。开启代理池时，自动接码实际并发不超过节点数 × 2（每个账号固定一个节点）。</p>${submit('保存并发设置')}</form>`)
+    <p>输入框为设定上限，上方展示实际生效的上限。调小后不会中断正在运行的任务。</p>${submit('保存并发设置')}</form>`)
 }
 
 
@@ -160,16 +226,18 @@ const unitKind=()=>['projects','library'].includes(page)?'services':'countries'
 const getUnit=id=>units.find(x=>x.id===+id&&x.kind===unitKind())
 function sources(){
   const active=d.sources.filter(x=>x.enabled).length
-  return `<div class="route row"><i>${icon('Radio',21)}</i><div><strong>新订单分配</strong><p>${active} 个通道已启用 · 库存与全局价格区间始终生效</p></div>
+  return `<div class="route row"><i>${icon('Radio',21)}</i><div><strong>新订单分配</strong><p>${active} 家供应商已启用 · 价格区间按供应商分别设置</p></div>
   <div class="choice">${[['cost','最低价优先'],['priority','按优先级']].map(([k,v])=>`<button data-action="strategy" data-id="${k}" aria-pressed="${d.strategy===k}">${v}</button>`).join('')}</div></div>`+
   batchBar(selectedSources.size,
     '<button type="button" class="outline" data-action="batchSourcesUp">批量启用</button>'+
     '<button type="button" class="outline danger" data-action="batchSourcesDown">批量停用</button>')+
+  '<section id="supplierEditor" class="panel" hidden></section>'+
+  '<section id="impactReview" class="panel" aria-live="polite" hidden></section>'+
   block(toolbar('名称或域名',btn('syncAll',0,'同步全部目录')+mainButton('add','添加供应商'))+
-    directoryList(d.sources,r=>r.name+' '+r.url,'|供应商|余额（美元）|优先级|目录同步|状态|操作',r=>[
+    directoryList(d.sources,r=>r.name+' '+r.url,'|供应商|关联与未结记录|余额（美元）|优先级|目录同步|状态|操作',r=>[
       '<input type="checkbox" data-pick="'+r.id+'" aria-label="选择供应商 '+e(r.name)+'">',
       '<strong>'+e(r.name)+'</strong><small>'+(r.kind==='grizzly'?'GrizzlySMS':r.kind==='haha'?'haha 接码':'兼容接口')+'</small>',
-      (r.balance==null?'—':'$'+r.balance)+btn('balance',r.id,'查询'),r.priority,r.synced?time(r.synced):'尚未同步',status(r.enabled),btn('edit',r.id,'管理')],'添加供应商后，系统将自动同步项目和国家'))
+      relations(r),(r.balance==null?'—':'$'+r.balance)+btn('balance',r.id,'查询'),r.priority,r.synced?time(r.synced):'尚未同步',status(r.enabled),btn('edit',r.id,'管理')],'添加供应商后，系统将自动同步项目和国家'))
 }
 function directoryPage(){
   const kind=unitKind(),list=units.filter(u=>u.kind===kind)
@@ -246,9 +314,10 @@ const AUTO_EXPORT_OPTS=[['txt','TXT 文本'],['sub2api','sub2api 数据包'],['c
 function autoJobsPage(){
   const jobs=d.autoJobs||[]
   const fmtSelect='<select id="autoExportFmt" aria-label="导出格式">'+AUTO_EXPORT_OPTS.map(([k,v])=>'<option value="'+k+'"'+(k===autoExportFmt?' selected':'')+'>'+v+'</option>').join('')+'</select>'
-  return block(toolbar('账号、CDK 尾号',fmtSelect,{})+table('任务|CDK 尾号|状态|总数 / 成功 / 失败|创建时间|完成时间|导出',jobs.map(j=>[
+  return block(toolbar('账号、CDK 尾号',fmtSelect,{})+table('任务|CDK 尾号|状态|总数 / 成功 / 失败 / 取消|已扣次数|创建时间|完成时间|导出',jobs.map(j=>[
     '#'+j.id,e(j.cdk_tail||j.tail||'—'),tag(j.status==='done'?'done':j.status==='running'?'waiting':j.status==='cancelled'?'closed':'closed',JOB_STATES[j.status]||j.status),
-    j.total+' / '+j.success+' / '+j.fail,time(j.created),j.finished?time(j.finished):'—',
+    [j.total,j.success,j.billing?.failed??j.fail,j.billing?.cancelled??'—'].join(' / '),
+    j.billing?.review?tag('review',j.billing.review+' 条待核对'):j.billing?.exact?j.billing.debited:j.billing?.debited?'至少 '+j.billing.debited:'待核对',time(j.created),j.finished?time(j.finished):'—',
     btn('autoExport',j.id,'下载')+btn('autoCopy',j.id,'复制')]),'暂无自动接码任务'))
 }
 function apiKeysPage(){
@@ -270,8 +339,7 @@ function apiKeysPage(){
     k.calls||0,k.last_used?time(k.last_used):'—',
     btn('apiKeyToggle',k.id,k.status?'停用':'启用')+btn('apiKeyDelete',k.id,'删除')
   ]),'暂无 API 密钥'))
-  +panel('BookOpen','前台 API 对接文档',`<form id="settings-apiDoc"><input type="hidden" name="section" value="apiDoc"><div class="fields"><label class="tick full"><input type="checkbox" name="api_doc" ${d.api_doc?'checked':''}>启用前台「API 对接文档」页面（/api-doc）</label></div>
-    <p>关闭后前台导航隐藏「API 对接文档」入口，直接访问 /api-doc 会显示「API 对接文档未开放」。只含客户端公开接口，发卡网文档在下方仅后台可见。</p>${submit('保存文档开关')}</form>`)
+  +panel('BookOpen','前台 API 对接文档',`<p>文档页当前${d.api_doc?'已开放':'已关闭'}。<a href="#settings" class="link">前往站点设置管理</a></p>`)
   +panel('Cable','发卡网 API（商家自用，不在前台展示）',`<div class="apidoc">
     <p>发卡网在它的「自动发货 / API 对接」里填下面这个接口，按订单号来取卡。同一个订单号重复调用返回同一张卡（幂等）；优先发该卡种下未用的现卡，没有就按卡种即时生成一张。</p>
     <pre>POST /api/v1/reseller/cards
@@ -328,15 +396,31 @@ function openSheet(title,body){
   $('#x').focus()
 }
 const details=rows=>'<dl>'+rows.map(([k,v,format=e])=>'<div><dt>'+k+'</dt><dd>'+format(v??'—')+'</dd></div>').join('')+'</dl>'
+function closeSupplier(){
+  const form=$('#source')
+  if(!form)return true
+  if(form.querySelector('button.primary')?.disabled){notify('正在保存供应商设置');return false}
+  if(form.dataset.dirty&&!confirm('供应商修改尚未保存，确定放弃修改吗？'))return false
+  const box=$('#supplierEditor')
+  box.hidden=true
+  box.replaceChildren()
+  return true
+}
 function supplier(id){
   const p=d.sources.find(x=>x.id===+id),h=p?.haha||{}
   const costsText=Object.entries(h.costs||{}).map(([k,v])=>k+'='+v).join('\n')
-  const cdksText=(h.cdks||[]).join('\n')
-  openSheet(p?'管理供应商':'添加供应商',`<form id="source" data-id="${p?.id||''}">
+  const impact=p?relations(p):''
+  if(!closeSupplier())return
+  if(!clearPreview())return
+  const box=$('#supplierEditor')
+  box.hidden=false
+  box.innerHTML='<div class="row"><h2>'+(p?'管理供应商 · '+e(p.name)+' · V'+p.revision:'添加供应商')+'</h2><button type="button" class="link" id="closeSupplier">取消编辑</button></div>'+`<form id="source" data-id="${p?.id||''}">
+    ${impact}
+    ${p&&(p.impact.orders||p.impact.phones)?'<p class="attention">有未结记录，暂不能更换密钥。原订单和账单保留历史归属。</p>':''}
     <div class="fields">${field('name','供应商名称','例如 灰熊主通道',p?.name||'GrizzlySMS','maxlength="40"')}
     ${field('priority','优先级（数字小的优先）','',p?.priority??100,'type="number" min="1" max="9999"')}
-    ${select('kind','接口类型',option('grizzly','GrizzlySMS · 灰熊')+option('compatible','兼容接口 · USD')+option('haha','haha 接码 · 多渠道路由'))}
-    <label>API 密钥<input type="password" name="secret" maxlength="512" autocomplete="new-password" placeholder="${p?'留空保留原密钥':'加密保存'}" ${p?'':'required'}></label>
+    ${choices('kind','接口类型',p?.kind||'grizzly',[['grizzly','GrizzlySMS · 灰熊'],['compatible','兼容接口 · USD'],['haha','haha 接码']],!!p)}
+    <label>API 密钥<input type="password" name="secret" maxlength="512" autocomplete="new-password" placeholder="${p?'留空保留原密钥':'加密保存'}" ${p?(p.impact.orders||p.impact.phones?'disabled':''):'required'}></label>
     <label class="full">接口地址<input type="url" required name="url" value="${e(p?.url||'https://api.grizzlysms.com/stubs/handler_api.php')}"></label>
     <label>手动接码最低价（美元，留空不限）<input name="price_manual_min" inputmode="decimal" placeholder="留空不限" value="${e(p?.price_manual_min||'')}"></label>
     <label>手动接码最高价（美元，留空不限）<input name="price_manual_max" inputmode="decimal" placeholder="留空不限" value="${e(p?.price_manual_max||'')}"></label>
@@ -345,18 +429,23 @@ function supplier(id){
     <label class="hahaOnly" hidden>每次成本（美元）<input name="hahaCost" inputmode="decimal" placeholder="例如 0.10" value="${e(h.cost||'')}"></label>
     <label class="hahaOnly" hidden>低余额自动充值阈值（次数）<input type="number" name="hahaThreshold" min="0" max="100000" value="${e(String(h.threshold??20))}"></label>
     <label class="full hahaOnly" hidden>分渠道成本（可选，每行 渠道=美元）<textarea name="hahaCosts" rows="2" placeholder="us=0.35&#10;vip=0.5">${e(costsText)}</textarea></label>
-    <label class="full hahaOnly" hidden>囤货 CDK（每行一张，haha 的 CDK，自动充值用）<textarea name="hahaCdks" rows="3" placeholder="粘贴 haha 的 CDK，每行一张">${e(cdksText)}</textarea></label></div>
+    <label class="full hahaOnly" hidden>库存记录（已保存 ${h.count||0} 张）<textarea name="hahaCdks" rows="3" autocomplete="off" placeholder="原值不回显，留空保留，填写后整体替换"></textarea></label>
+    <label class="hahaOnly tick full" hidden><input type="checkbox" name="clearStock">清空原有库存记录</label></div>
     <p>同优先级下优先选择低价。价格区间只作用于这条上游：低于最低价或高于最高价的档位不采购，留空不限（haha 的成本按「每次成本/分渠道成本」比较）。更换平台或账号请添加新通道，已有订单始终由原通道处理。</p>
     ${submit(p?'保存更改':'保存并同步')}</form>`+
     (p?details([['上次目录同步',time(p.synced)],['上次查询余额',time(p.checked)],['余额',p.balance==null?'未查询':'$'+p.balance],
-      ...(p.kind==='haha'?[['囤货 CDK',(h.cdks?.length||0)+' 张 · 阈值 '+(h.threshold??20)+' 次']]:[])])+
-    '<div class="tools">'+btn('directory',id,'同步目录')+btn('balance',id,'查询余额')+btn('sources',id,p.enabled?'停用通道':'启用通道')+'</div>':''))
-  const {kind,url}= $('#source').elements
-  kind.value=p?.kind||'grizzly';kind.disabled=!!p
+      ...(p.kind==='haha'?[['囤货 CDK',(h.count||0)+' 张 · 阈值 '+(h.threshold??20)+' 次']]:[])])+
+    '<div class="tools">'+btn('directory',id,'同步目录')+btn('balance',id,'查询余额')+btn('sources',id,p.enabled?'停用通道':'启用通道')+'</div>':'')
+  const form=$('#source'),{kind,url}=form.elements
+  $('#closeSupplier').onclick=()=>closeSupplier()
+  form.oninput=()=>{form.dataset.dirty='1'}
+  box.scrollIntoView({block:'start'})
+  form.elements.name.focus({preventScroll:true})
   const sync=()=>{for(const el of $('#source').querySelectorAll('.hahaOnly'))el.hidden=kind.value!=='haha'}
   url.readOnly=!!p||kind.value==='grizzly'
   sync()
-  kind.onchange=()=>{
+  form.onchange=ev=>{
+    if(ev.target.name!=='kind')return
     url.readOnly=kind.value==='grizzly'
     url.value=url.readOnly?'https://api.grizzlysms.com/stubs/handler_api.php':kind.value==='haha'?'https://haha66.space/api/v1':''
     $('#source').elements.secret.value=''
@@ -551,19 +640,7 @@ function orderDetail(id){
 }
 
 
-const narrow=matchMedia('(max-width: 820px)')
-function nav(expand){
-  $('.shell').classList.toggle('compact',!expand)
-  $('#menu').setAttribute('aria-expanded',String(expand))
-  $('#shade').hidden=!narrow.matches||!expand
-  $('#sidebar').inert=narrow.matches&&!expand
-}
-$('#menu').onclick=()=>nav($('.shell').classList.contains('compact'))
-$('#shade').onclick=()=>nav(false)
-narrow.onchange=()=>nav(!narrow.matches)
-nav(!narrow.matches)
-$('#nav').onclick=()=>{if(narrow.matches)nav(false)}
-document.onkeydown=ev=>{if(ev.key==='Escape'&&narrow.matches)nav(false)}
+const frame=mountNavigation(()=>safe(refresh))
 function discard(){
   const f=$('#project')
   return !f?.dirty?.()||confirm('有尚未保存的项目修改，确定关闭吗？')
@@ -573,8 +650,34 @@ editorModal.oncancel=ev=>{if(!discard())ev.preventDefault()}
 editorModal.onclose=()=>{if(!editorModal.open){$('#sheet').innerHTML=''}}
 let jump
 async function refresh(){
-  const n=++seq,hash=location.hash.slice(1)
-  const next=Object.hasOwn(pages,hash)?hash:'home'
+  const hash=location.hash.slice(1)
+  if(!closeSupplier()){history.replaceState(null,'','#sources');return}
+  if(businessEditor&&!businessEditor.canLeave()){history.replaceState(null,'','#business');return}
+  if(deskEditor&&!deskEditor.canLeave()){history.replaceState(null,'','#exceptions');deskQuery={filter:d.desk.filter,page:d.desk.page};return}
+  if(siteEditor&&!siteEditor.canLeave()){history.replaceState(null,'','#settings');return}
+  const n=++seq
+  frame.begin()
+  try{
+    await loadPage(n,hash)
+    if(n===seq)frame.finish()
+  }catch(err){
+    if(n!==seq)return
+    if(err.status===401)frame.finish()
+    else frame.failed()
+    throw err
+  }
+}
+async function loadPage(n,hash){
+  const identity=await post('identity')
+  if(n!==seq)return
+  const route=navigation(identity,hash),next=route.key,moved=page!==next
+  if(user&&(identity.name!==user.name||identity.role!==user.role||
+      JSON.stringify(identity.allowed)!==JSON.stringify(user.allowed))){
+    clearAdmin()
+    return refresh()
+  }
+  $('#login').hidden=true
+  if(hash!==next&&(hash||identity.allowed))history.replaceState(null,'','#'+next)
   if(page!==next){
     if(editorModal.open&&!discard()){history.replaceState(null,'','#'+page);return}
     Object.assign(pager,{q:jump||'',state:'',number:1,pid:''})
@@ -582,45 +685,93 @@ async function refresh(){
     editorModal.close()
     window.scrollTo(0,0)
   }
-  const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:next==='auto'?{q:pager.q}:{}
+  const filters=['cards','orders'].includes(next)?{...pager,page:pager.number}:next==='finance'?range:next==='exceptions'?deskQuery:next==='auto'?{q:pager.q}:{}
   const [data,list,library,phoneList,autoJobs]=await Promise.all([post('overview',{...filters,view:next}),
     ['projects','library','countries','goods','cards'].includes(next)?post('units'):[],
     next==='library'?post('library',{...pager,page:pager.number}):null,
     next==='phone'?post('phones'):null,
     next==='auto'?post('autoJobs',{q:pager.q}):null])
   if(n!==seq)return
-  page=next;d=data;units=list;phoneRows=phoneList||[];d.autoJobs=autoJobs?.jobs||[]
+  stopMonitor?.();stopMonitor=null;deskEditor=null
+  siteEditor?.stop();siteEditor=null
+  businessEditor=null
+  user=identity;page=next;d=data;units=list;phoneRows=phoneList||[];d.autoJobs=autoJobs?.jobs||[]
   workspace=workbench({sources:d.sources,units,library,pager,option,post,btn,mainButton,toolbar,block,table,directoryList,pagination,openSheet,picker,initPicker})
-  $('#login').hidden=true;$('.shell').hidden=false
-  $('#brand').textContent=d.brand
-  $('#heading').textContent=pages[page][1]
-  $('#nav').innerHTML=Object.entries(pages).map(([k,[i,s]])=>`<a title="${s}" aria-label="${s}" ${k===page?'aria-current="page"':''} href="#${k}">${icon(i)}<span>${s}</span></a>`).join('')
+  $('.shell').hidden=false
+  frame.render(route,user.name+' · '+roles[user.role][0],d.brand,moved)
   $('#view').dataset.page=page
-  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,auto:autoJobsPage,tools:toolsAdmin,api:apiKeysPage,phone:phones,settings,updates})[page]()
+  $('#view').innerHTML=({home,sources,projects:workspace.storefront,library:workspace.upstream,countries:directoryPage,goods,finance,cards,orders,exceptions:()=>reviewDesk(d,table),auto:autoJobsPage,tools:toolsAdmin,api:apiKeysPage,phone:phones,settings,business,audit,members:()=>members(d),profile:()=>profile(user),support:()=>support(d),maintenance:()=>maintenance(d,panel,table),updates})[page]()
   const main=$('.mainPager')
   if(main){
     const total=Number(main.dataset.total),last=Math.max(1,Math.ceil(total/pager.size))
     if(pager.number>last){pager.number=last;return refresh()}
     pageBar(main,total,pager,()=>{window.scrollTo(0,0);safe(refresh)},{main:true})
   }
-  if(page==='finance')for(const box of document.querySelectorAll('#view .panel .tablebox'))localPages(box,'tbody tr',{always:true})
+  if(page==='maintenance')bindMaintenance(d.maintenance,post,refresh,safe)
+  if(page==='business')businessEditor=bindBusiness(d,post,safe,proxyStatusHtml)
+  if(page==='audit')bindAudit()
+  const authError=err=>safe(()=>{throw err})
+  if(page==='finance'){
+    for(const box of document.querySelectorAll('#view .panel .tablebox'))localPages(box,'tbody tr')
+    bindLines(d,post,table,authError,saveText)
+  }
+  if(page==='home')stopMonitor=monitor(d.resources,post,filter=>{deskQuery={filter,page:1}},authError)
+  if(page==='exceptions')deskEditor=bindDesk(d,post,table,(filter,number)=>{
+    deskQuery={filter,page:number}
+    return safe(refresh)
+  },authError)
   if(['cards','goods','orders','sources'].includes(page)){const set=pickSet();for(const b of document.querySelectorAll('#view [data-pick]:not(:disabled)'))b.checked=set.has(Number(b.dataset.pick));syncPick()}
-  if($('#search'))$('#search select[name=state]').value=pager.state
+  if($('#search select[name=state]'))$('#search select[name=state]').value=pager.state
   if($('#search [name=pid]'))$('#search [name=pid]').value=pager.pid
-  if(page==='settings')drawEntrance()
+  if(page==='settings')bindSettings()
+  if(page==='members')bindMembers(d,post,async name=>{
+    await refresh()
+    if(page==='members'){
+      const m=d.members.find(row=>row.name===name)
+      if(m)document.querySelector('[data-member="'+m.id+'"]')?.click()
+    }
+  },err=>safe(()=>{throw err}))
   renderVersion()
-  if(!inspected){inspected=true;inspectVersion(false)}
+  if(user.role==='owner'&&!inspected){inspected=true;inspectVersion(false)}
+}
+function clearAdmin(){
+  seq++
+  stopMonitor?.();stopMonitor=null
+  siteEditor?.stop();siteEditor=deskEditor=businessEditor=null
+  editorModal.close();$('#export').close()
+  $('#sheet').replaceChildren()
+  $('#codes').value=''
+  $('#error').textContent=''
+  $('#toast').hidden=true;$('#toast').textContent=''
+  $('#sheetTitle').textContent=''
+  $('#navFind').value=''
+  $('#auth [name=password]').value=''
+  $('#bootError')?.remove()
+  $('.shell').hidden=true
+  $('#view').replaceChildren()
+  delete $('#view').dataset.page
+  frame.clear()
+  user=page=d=workspace=jump=null
+  phoneRows=[];units=[];range={};deskQuery={}
+  for(const selected of [selectedCards,selectedGoods,selectedOrders,selectedSources])selected.clear()
+  Object.assign(pager,{q:'',state:'',number:1,pid:'',size:20})
+  inspected=false;info={};checkError=''
+  $('#login').hidden=false
 }
 function safe(fn){
   return Promise.resolve().then(fn).catch(err=>{
-    if(err.status===401){editorModal.close();$('#export').close();$('.shell').hidden=true;$('#login').hidden=false;$('#view').innerHTML='';d=null}
+    if(err.status===401)clearAdmin()
     else if($('.shell').hidden&&$('#login').hidden){
       // 首屏加载失败（如 503 启动中 / 网关 502 / 断网）：显示提示与重试按钮，不留白屏
       $('#login').hidden=false
       const auth=$('#auth')
       let tip=$('#bootError')
       if(!tip){tip=document.createElement('p');tip.id='bootError';auth.appendChild(tip)}
-      tip.textContent='加载失败：'+(err.message||'网络异常')+'，请稍后刷新重试'
+      tip.textContent='无法读取页面，请检查网络连接。'
+      const retry=document.createElement('button')
+      retry.type='button';retry.className='link';retry.textContent='重新加载'
+      retry.onclick=()=>{tip.remove();$('#login').hidden=true;safe(refresh)}
+      tip.append(retry)
     }
     if(editorModal.open){$('#error').textContent=err.message;$('#error').hidden=false;$('#error').scrollIntoView({block:'nearest'})}
     else if(err.message!=='请登录管理后台')notify(err.message)
@@ -638,8 +789,9 @@ async function syncAll(){
   await refresh()
 }
 document.onchange=ev=>{
+  if(page==='sources'&&ev.target.matches('[data-pick],#pickAll'))clearPreview()
   if(ev.target.id==='autoExportFmt')autoExportFmt=ev.target.value
-  if(ev.target.matches('#search select'))ev.target.form.requestSubmit()
+  if(ev.target.matches('#search select,#search input[type=radio]'))ev.target.form.requestSubmit()
   if(ev.target.matches('[data-pick]')){
     const set=pickSet(),cid=Number(ev.target.dataset.pick)
     if(ev.target.checked)set.add(cid);else set.delete(cid)
@@ -676,19 +828,26 @@ document.onsubmit=ev=>{
     else if(id==='password'){
       if(b.next!==b.confirm)throw Error('两次输入的新密码不一致')
       if(b.next===b.current)throw Error('新密码不能与当前密码相同')
+      if(siteEditor?.dirty())return notify('请先保存或撤销站点编辑')
       await post('password',b)
       f.reset()
       editorModal.close()
-      try{sessionStorage.setItem('passwordChanged','yes')}catch{}
+      try{sessionStorage.setItem('passwordChanged',user.name)}catch{}
+      if(user.changeRequired)history.replaceState(null,'',location.pathname)
       location.reload()
       return
     }
     else if(id==='entrance'){
+      if(siteEditor?.dirty())return notify('请先保存或撤销站点编辑')
       const result=await post('entrance',b)
       if(result.slug===d.slug)return notify('入口地址未改变')
       location.replace('/'+result.slug+'#settings')
       return
-    }else if(id==='range')range=b
+    }else if(id==='range'){
+      const previous=range
+      range=b
+      try{return await refresh()}catch(err){range=previous;throw err}
+    }
     else if(id==='apiKey'){
       const res=await post('apiKey',b)
       openSheet('API 密钥已生成',`<p>密钥只显示这一次，请立即复制保存。调用时放到请求头：<code>Authorization: Bearer &lt;key&gt;</code></p><div class="codeBig">${e(res.key)}</div><div class="tools"><button class="outline" type="button" id="copyKey">${icon('Copy',16)}复制</button></div>`)
@@ -699,16 +858,25 @@ document.onsubmit=ev=>{
     else if(id==='search')Object.assign(pager,{q:b.q.trim(),state:b.state,number:1,pid:b.pid||''})
     else{
       let action=id
-      if(id.startsWith('settings-'))action='settings'
-      if(id==='source'&&f.dataset.id)Object.assign(b,{id:f.dataset.id,kind:f.elements.kind.value})
+      if(id==='toolsSettings'){
+        b.revision=d.versions.toolsSettings
+        b.enabled=f.elements.namedItem('enabled').checked
+        b.cdk=f.elements.namedItem('cdk').checked
+      }
+      if(id==='source'&&f.dataset.id)Object.assign(b,{id:f.dataset.id,kind:f.elements.kind.value,revision:d.sources.find(s=>s.id===+f.dataset.id).revision})
       if(id==='source'&&b.kind==='haha'){
         const costs={}
         for(const line of String(b.hahaCosts||'').split(/\r?\n/)){
           const m=/^\s*([^=\s]+)\s*=\s*(\S+)\s*$/.exec(line)
-          if(m)costs[m[1]]=m[2]
+          if(!m&&line.trim())throw Error('分渠道成本格式有误，请逐行核对')
+          if(m){
+            if(Object.hasOwn(costs,m[1])||m[1]==='__proto__')throw Error('分渠道成本名称重复或无效')
+            costs[m[1]]=m[2]
+          }
         }
+        if(b.clearStock&&b.hahaCdks.trim())throw Error('清空库存时请将替换内容留空')
         b.secret=JSON.stringify({key:b.secret||'',cost:String(b.hahaCost||'').trim(),costs,threshold:Number(b.hahaThreshold)||0,
-          cdks:String(b.hahaCdks||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean)})
+          cdks:b.clearStock?[]:b.hahaCdks.trim()?b.hahaCdks.split(/\r?\n/).map(x=>x.trim()).filter(Boolean):undefined})
       }
       if(id==='plan'||id==='createCards')Object.assign(b,f.selection())
       if(id==='rename'||id==='move'){
@@ -728,6 +896,7 @@ document.onsubmit=ev=>{
         if(page==='library'){location.hash='projects';return}
         return refresh()
       }
+      if(id==='source'){f.remove();$('#supplierEditor').hidden=true}
       if(editorModal.contains(f))editorModal.close()
       if(id==='source'&&(!b.id||b.secret)){
         notify('已保存，正在同步目录')
@@ -787,14 +956,13 @@ document.addEventListener('click',ev=>{
       await copy(await res.text())
       return
     }
-    if(action==='batchSourcesUp'||action==='batchSourcesDown'){
-      if(!selectedSources.size)return notify('请先勾选供应商')
-      const on=action==='batchSourcesUp'
-      if(!on&&!confirm('确定停用选中的 '+selectedSources.size+' 个供应商？停用后不再分配新订单，已有订单仍可查询。'))return
-      const r=await post('toggleMany',{type:'sources',ids:[...selectedSources],enabled:on})
-      notify((on?'已启用 ':'已停用 ')+r.done+' 个供应商')
-      selectedSources.clear()
-      return refresh()
+    if(action==='sources'||action==='batchSourcesUp'||action==='batchSourcesDown'){
+      const single=action==='sources'
+      const ids=single?[Number(id)]:[...selectedSources]
+      if(!ids.length)return notify('请先勾选供应商')
+      const on=single?!d.sources.find(s=>s.id===Number(id)).enabled:action==='batchSourcesUp'
+      if(!closeSupplier())return
+      return reviewChange(d.sources,ids,on,post,()=>{selectedSources.clear();return refresh()},safe)
     }
     if(action==='apiKeyToggle'){
       await post('apiKeyToggle',{id:+id});notify('已更新');return refresh()
@@ -867,17 +1035,17 @@ document.addEventListener('click',ev=>{
       notify('已作废 '+r.done+' 张')
       return refresh()
     }
-    if(action==='strategy'){await post('strategy',{strategy:id});notify('已应用于后续订单');return refresh()}
+    if(action==='strategy'){if(!closeSupplier())return;await post('strategy',{strategy:id,revision:d.versions.strategy});notify('已应用于后续订单');return refresh()}
+    if(button.closest('#supplierEditor')&&!closeSupplier())return
     if(action==='unitToggle')await post('unit',{action:'toggle',id})
     else if(action==='directory'){const r=await post('directory',{id,force:true});notify('已同步 '+r.services.length+' 个项目、'+r.countries.length+' 个国家')}
     else if(action==='manual')await post('manual',{id})
     else if(action==='balance'){const r=await post('balance',{id});notify('当前余额 $'+r.balance+(r.wallets?.length?'（'+r.wallets.map(w=>w.label+' '+w.available+' 次').join('，')+'）':''))}
     else if(action==='proxyCheck'){const r=await post('proxyCheck',{});const box=$('#proxyStatus');if(box)box.innerHTML=proxyStatusHtml(r.map(x=>({url:x.url,ok:x.ok,error:x.error||'',lastAt:Date.now(),fails:x.ok?0:1})));notify(r.length?'检测完成：'+r.filter(x=>x.ok).length+' / '+r.length+' 个节点可用':'未配置代理节点')}
     else if(action==='week'){range={from:new Date(Date.parse(d.today)-(Number(id)-1)*86400000).toISOString().slice(0,10),to:d.today};return refresh()}
-    else if(action==='csv')return saveText('核销日报-'+d.to+'.csv','\uFEFF日期,次数,收入,采购成本,支出,利润\r\n'+d.summary.map(x=>[x.day,x.count,...[x.sales,x.spend,x.expense,x.profit].map(v=>(v/100).toFixed(2))].join(',')).join('\r\n'))
     else if(action==='sync'){const r=await post('sync',{id});notify('报价 '+usd(r.cost)+'，上游库存 '+r.stock)}
     else if(action==='phoneRetry'){await post('phoneRetry',{});notify('已触发退款重试')}
-    else if(['goods','sources'].includes(action))await post('toggle',{type:action,id})
+    else if(action==='goods')await post('toggle',{type:action,id})
     else if(['fresh','void'].includes(action)&&confirm(action==='fresh'?'已核实上游未扣费且无活动订单？恢复后可再次采购。':'确定作废此兑换码？此操作不能撤销。'))await post('resolve',{id,state:action,revision:d.cards.find(x=>x.id===+id)?.revision})
     else return
     editorModal.close()
@@ -888,11 +1056,21 @@ $('#download').onclick=()=>saveText('CDK-'+Date.now()+'.txt',$('#codes').value.r
 $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText($('#codes').value);$('#copy').textContent='已复制'}catch{$('#codes').select();$('#copy').textContent='请手动复制'}}
 $('#close').onclick=()=>$('#export').close()
 $('#export').onclose=()=>{$('#codes').value='';$('#copy').textContent='复制全部'}
-$('#out').onclick=()=>safe(async()=>{await api('logout',{});location.replace(location.pathname)})
+$('#out').onclick=()=>safe(async()=>{
+  if((siteEditor?.dirty()||deskEditor?.dirty()||businessEditor?.dirty()||$('#source')?.dataset.dirty)&&
+    !confirm('退出将放弃未保存的修改，确定退出吗？'))return
+  await api('logout',{})
+  clearAdmin()
+  location.replace(location.pathname)
+})
+window.addEventListener('pagehide',clearAdmin)
+window.addEventListener('pageshow',ev=>{if(ev.persisted)location.reload()})
+window.addEventListener('beforeunload',ev=>{if(siteEditor?.dirty()||deskEditor?.dirty()||businessEditor?.dirty()||$('#source')?.dataset.dirty){ev.preventDefault();ev.returnValue=true}})
 window.onhashchange=$('#reload').onclick=()=>safe(refresh)
 safe(refresh)
 try{
   if(sessionStorage.getItem('passwordChanged')){
+    $('#auth [name=username]').value=sessionStorage.getItem('passwordChanged')
     sessionStorage.removeItem('passwordChanged')
     $('#auth p').textContent='密码已修改，请用新密码重新登录'
   }
@@ -902,7 +1080,7 @@ function drawEntrance(){
     <form id="entrance">
       <label>登录地址后缀<input name="slug" aria-label="登录地址后缀" required maxlength="48" pattern="[A-Za-z0-9_\\-]{3,48}" value="${e(d.slug)}"></label>
       <div class="note row"><strong id="newURL"></strong><button class="link" type="button" id="copyURL">${icon('Copy',16)}复制</button></div>
-      <p>使用 3 至 48 位字母、数字、短横线或下划线。保存后自动跳转，旧入口失效。自定义地址不会显示在前台，请提前收藏。</p>
+      <p>使用 3 至 48 位字母、数字、短横线或下划线。保留名称为 api、health、auto、tools 和 api-doc。保存后自动跳转，旧入口失效。自定义地址不会显示在前台，请提前收藏。</p>
       ${submit('保存并跳转')}
     </form>`))
   const input=$('#entrance input')
@@ -950,9 +1128,12 @@ async function inspectVersion(force){
   checkError=''
   renderVersion()
   try{
-    info=await post('version')
+    const state=await post('version')
+    if(user?.role!=='owner')return
+    info=state
     if(info.job?.state==='running')return watchUpdate(false)
-    info=await post('check',{force})
+    const result=await post('check',{force})
+    if(user?.role==='owner')info=result
   }catch(err){checkError=err.message}
   finally{checking=false;renderVersion()}
 }

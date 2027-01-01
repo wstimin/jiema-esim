@@ -3,8 +3,8 @@ export const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 export const icon=(id,n=18)=>'<svg class="ic" aria-hidden="true" width="'+n+'" height="'+n+'"><use href="/i.svg#'+id+'"/></svg>'
 export const money=c=>'¥'+(c/100).toFixed(2)
 export const time=ms=>ms?new Date(ms).toLocaleString('zh-CN',{hour12:false}):'—'
-export async function api(path,body){
-  const res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+export async function api(path,body,signal){
+  const res=await fetch('/api/'+path,body?{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{signal})
   // 先保留 HTTP 状态再尝试解析 JSON：网关返回 HTML（502/503）时仍能带上状态码
   let data=null
   try{data=await res.json()}catch{}

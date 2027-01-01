@@ -1,0 +1,44 @@
+#fees{--fee-border:1px solid var(--line);overflow-wrap:anywhere}
+#fees a,#fees button{min-height:var(--control-size);font-weight:600;color:var(--mint-dark)}
+#fees a:hover,#fees button:hover{background:var(--soft);border-radius:var(--control-radius)}
+.feeJumps{display:flex;justify-content:space-between}
+.feeJumps{gap:var(--space-2);margin-bottom:var(--section-gap);background:var(--card);padding:var(--space-1);border:var(--fee-border);border-radius:var(--panel-radius)}
+#records+#fees .feeJumps{margin-top:var(--section-gap)}
+.feeJumps a{flex:1;gap:10px}
+.feeJumps span{font:600 13px/1.5 var(--font-code);letter-spacing:1px}
+.feeColumns{display:grid;grid-template-columns:minmax(0,1.22fr) minmax(0,1fr);gap:var(--section-gap);align-items:start}
+.feeSide{display:grid;gap:var(--section-gap);min-width:0}
+#fees section:target{border-color:var(--mint)}
+#fees .row{flex-wrap:wrap}
+#fees h3{margin:var(--section-gap) 0 var(--space-1)}
+#fees p{line-height:1.75;margin-top:6px}
+#fees #priceInfo,#fees .feeNote{font-size:var(--text-note)}
+#fees #priceInfo{margin:0}
+#fees #buyNotice,#fees #supportText{white-space:pre-line;background:var(--soft);color:var(--mint-dark);padding:12px 16px;border-radius:var(--control-radius);margin:14px 0}
+#fees #supportText{font-weight:600;font-size:15px;user-select:all}
+#fees.feeStale :is(#priceInfo,#supportText,#toolTerms){color:#85430c;background:#fff3e0;border-radius:8px;padding:10px}
+#priceList{padding:0;margin:16px 0 12px;list-style:none}
+#priceList li,#billing dl>div{display:flex;justify-content:space-between;align-items:center;gap:var(--space-3);padding:16px 0;border-bottom:var(--fee-border)}
+#priceList li:first-child{border-top:var(--fee-border)}
+#priceList strong{font-size:var(--text-label)}
+#priceList span{display:block;font-size:var(--text-note);color:var(--sub);margin-top:3px}
+.feeAmount{text-align:right;font-variant-numeric:tabular-nums;flex-shrink:0}
+#priceList .feeAmount strong{font-size:21px;line-height:1.25;color:var(--mint-dark)}
+.feeTools{margin-top:20px;border-top:var(--fee-border)}
+#billing dl{margin:0 0 12px}
+#billing dl>div{padding:10px 0;align-items:baseline}
+#billing dd{margin:0;color:var(--mint-dark);font-weight:600;flex-shrink:0}
+#billing dd.feeExtra{color:#92490f}
+@media(max-width:900px){
+  .feeColumns{grid-template-columns:100%}
+}
+@media(max-width:600px){
+  .feeJumps{gap:2px}
+  .feeJumps a{font-size:var(--text-note);gap:var(--space-1);flex-direction:column;line-height:1.4}
+  .feeJumps span{font-size:var(--text-caption)}
+  #priceList li{align-items:stretch;flex-direction:column;gap:6px;padding:14px 0}
+  .feeAmount{display:flex;align-items:baseline;gap:var(--space-1) 12px;flex-wrap:wrap;text-align:left}
+  #priceList .feeAmount strong{font-size:19px}
+  #billing dl>div{gap:10px}
+  #billing dd{font-size:var(--text-note)}
+}

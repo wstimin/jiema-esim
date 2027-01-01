@@ -1,3 +1,4 @@
+import {accessProfile,owner,permitted} from './team.js'
 import {createServer} from 'node:http'
 import {BlockList,isIP} from 'node:net'
 import {randomBytes,timingSafeEqual,scrypt,createHash} from 'node:crypto'
@@ -5,11 +6,14 @@ import {gzipSync} from 'node:zlib'
 import {promisify} from 'node:util'
 import {readFileSync,mkdirSync,readdirSync} from 'node:fs'
 import {extname} from 'node:path'
+import {publicLayout} from './site-layout.js'
+import {publicTaskBalance,publicTaskReceipt,publicToolReceipt,publicToolBalance} from './public-receipt.js'
 import {openStore,digest} from './store.js'
 import {Problem} from './providers.js'
 import {pathToFileURL} from 'node:url'
 import {updater,version} from './updates.js'
 
+const manualStates=new Set(['buying','waiting','done','review','closed','void','refunded','declined','to_refund','cost','expired'])
 const derive=promisify(scrypt)
 const parameters={N:32768,r:8,p:3,maxmem:64*1024*1024}
 const same=(a,b)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)))
@@ -27,9 +31,15 @@ const peerTrusted=addr=>{const a=String(addr||'').replace(/^::ffff:/,'');return 
 const clientIp=(req,secure)=>{const remote=String(req.socket.remoteAddress||'');if(!secure||!peerTrusted(remote))return remote.replace(/^::ffff:/,'');const fwd=String(req.headers['x-real-ip']||String(req.headers['x-forwarded-for']||'').split(',')[0]||'').trim();return fwd||remote.replace(/^::ffff:/,'')}
 export function createApp(store,adminKey,secure=true,options={}) {
   if(!adminKey || adminKey.length<8)throw new Error('管理密码必须至少 8 位')
-  const {sessions}=store,limits=new Map()
-  const updates=updater({...options,active:store.active})
+  const {sessions,team}=store,limits=new Map()
+  const updates=updater({...options,active:store.active,preflight:store.maintenance.preflight})
   const sessionHash=token=>digest(adminKey+':'+store.slug()+':'+token)
+  function identify(cookie){
+    if(!cookie)return null
+    const key=sessionHash(cookie)
+    return sessions.get(key)>Date.now()?owner:team.current(key)
+  }
+  const dummy={salt:randomBytes(16).toString('hex'),hash:randomBytes(32)}
   let hashing=0
   async function hash(password,salt){
     if(hashing>=2)throw new Problem('正在验证登录，请稍后重试')
@@ -46,11 +56,20 @@ export function createApp(store,adminKey,secure=true,options={}) {
   const compressible=new Set(['.html','.css','.js','.svg','.txt','.json'])
   // Preload static assets once: raw bytes, gzip variant and ETag, so every request is a memory copy.
   const assets=new Map(readdirSync(new URL('./public/',import.meta.url)).map(f=>{
-    const body=readFileSync(new URL('./public/'+f,import.meta.url))
+    const body=publicLayout(f,readFileSync(new URL('./public/'+f,import.meta.url)))
     const ext=extname(f)
     const gz=compressible.has(ext)&&body.length>1024?gzipSync(body):null
     return ['/'+f,{body,gz,html:ext==='.html',type:types[ext]||'application/octet-stream',etag:'"'+createHash('sha1').update(body).digest('hex').slice(0,16)+'"'}]
   }))
+  // A disabled document must not be present in the HTML or its gzip variant.
+  const docs=assets.get('/apidoc.html')
+  const template=docs.body.toString('utf8')
+  const start=template.indexOf('<section class="hero">')
+  const end=template.indexOf('</main>')
+  if(start<0||end<=start)throw Error('Missing API document layout')
+  const closedDocs={...docs,gz:null,body:Buffer.from(template.slice(0,start)+
+    '<section class="panel guide apidoc" id="closed"><h1>API 对接文档未开放</h1><p>请联系商家核对开放状态。</p></section></div>'+
+    template.slice(end))}
   const wantsGzip=req=>/\bgzip\b/.test(String(req.headers['accept-encoding']||''))
   function limited(ip,mode,n){
     const minute=Math.floor(Date.now()/60000),key=ip+':'+mode
@@ -137,7 +156,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       return fail(500,'服务器错误','server_error')
     }
   }
-  return createServer(async(req,res)=>{
+  const server=createServer(async(req,res)=>{
     const url=req.url.split('?')[0]
     const ip=clientIp(req,secure)
     res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -162,8 +181,13 @@ export function createApp(store,adminKey,secure=true,options={}) {
         res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'public, max-age=3600'})
         return res.end(png)
       }
+      if(url==='/api/site-load'&&req.method==='GET'){
+        const data=store.resourceSummary()
+        if(data.enabled&&updates.running())res.setHeader('X-Mayu-Maintenance','1')
+        return json(data)
+      }
       if(url==='/api/catalog'){
-        const body=Buffer.from(JSON.stringify(store.catalog()))
+        const body=Buffer.from(JSON.stringify(store.catalog({fees:true})))
         const etag='"'+createHash('sha1').update(body).digest('hex').slice(0,16)+'"'
         const headers={'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-cache','ETag':etag,'Vary':'Accept-Encoding'}
         if(req.headers['if-none-match']===etag){res.writeHead(304,headers);return res.end()}
@@ -178,7 +202,7 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(!url.startsWith('/api/')){
         if(url==='/admin.html')return json({},404)
         const file=url==='/'?'/index.html':url==='/'+store.slug()?'/admin.html':url==='/auto'?'/auto.html':url==='/tools'?'/tools.html':url==='/api-doc'?'/apidoc.html':url
-        const asset=assets.get(file)
+        const asset=file==='/apidoc.html'&&!store.apiDocEnabled()?closedDocs:assets.get(file)
         if(!asset)return json({},404)
         // HTML stays no-store so a new release is picked up immediately; JS/CSS/SVG are cached and revalidated by ETag.
         const headers={'Content-Type':asset.type+';charset=utf-8','Cache-Control':asset.html?'no-store':'public, max-age=0, must-revalidate','ETag':asset.etag,'Vary':'Accept-Encoding'}
@@ -197,8 +221,15 @@ export function createApp(store,adminKey,secure=true,options={}) {
         const out=await store.autoExport(Number(q.get('job_id')),q.get('token'),fmt)
         return sendDownload(res,out)
       }
-      const autoJobMatch=url.match(/^\/api\/auto\/job\/(\d+)$/)
-      if(autoJobMatch)return json(store.autoJob(Number(autoJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
+      const receipt=url.match(/^\/api\/(auto|tools)\/job\/(\d+)$/)
+      if(receipt){
+        const tokens=new URL(req.url,'http://x').searchParams.getAll('token')
+        const id=Number(receipt[2])
+        if(!Number.isSafeInteger(id)||id<1||tokens.length!==1||!tokens[0].trim())return json(null)
+        return json(receipt[1]==='auto'
+          ?publicTaskReceipt(store.autoJob(id,tokens[0],{receipt:true}))
+          :publicToolReceipt(store.toolsJob(id,tokens[0],{receipt:true})))
+      }
       if(url==='/api/tools/export'){
         const q=new URL(req.url,'http://x').searchParams
         const fmt=String(q.get('format')||'txt').toLowerCase()
@@ -207,16 +238,14 @@ export function createApp(store,adminKey,secure=true,options={}) {
         res.writeHead(200,{'Content-Type':'text/plain;charset=utf-8','Content-Disposition':'attachment;filename="tools-job-'+Number(q.get('job_id')||0)+'.txt"'})
         return res.end(out)
       }
-      const toolsJobMatch=url.match(/^\/api\/tools\/job\/(\d+)$/)
-      if(toolsJobMatch)return json(store.toolsJob(Number(toolsJobMatch[1]),new URL(req.url,'http://x').searchParams.get('token')))
-      if(url==='/api/auto/list'){
-        const params=new URL(req.url,'http://x').searchParams
-        return json(store.autoList(params.get('code')))
-      }
+      // Old browsers must never receive a list of access credentials.
+      if(url==='/api/auto/list')return json({error:'该历史查询入口已停用'},410)
       if(url==='/api/admin/autoExport'){
         const q=new URL(req.url,'http://x').searchParams
         const cookie=req.headers.cookie?.match(/(?:^|; *)mayu=([a-f0-9]+)/)?.[1]
-        if(!cookie||!(sessions.get(sessionHash(cookie))>Date.now()))return json({error:'请登录管理后台'},401)
+        const user=identify(cookie)
+        if(!user)return json({error:'请登录管理后台'},401)
+        if(user.role!=='owner')return json({error:'当前账号无权导出'},403)
         return sendDownload(res,store.adminAutoExport(Number(q.get('job_id')),String(q.get('format')||'txt').toLowerCase()))
       }
       let originOk=true
@@ -229,44 +258,101 @@ export function createApp(store,adminKey,secure=true,options={}) {
       let b
       try{b=JSON.parse(raw);if(!b||typeof b!=='object')throw Error()}catch{return json({},400)}
       const session=req.headers.cookie?.match(/(?:^|; *)mayu=([a-f0-9]+)/)?.[1]
-      function grant(){
+      function grant(member){
         const token=randomBytes(32).toString('hex')
-        sessions.set(sessionHash(token),Date.now()+8*3600000)
+        const key=sessionHash(token),expires=Date.now()+8*3600000
+        if(member)team.grant(member,key,expires)
+        else sessions.set(key,expires)
         res.setHeader('Set-Cookie','mayu='+token+'; Path=/api; HttpOnly; SameSite=Strict; Max-Age=28800'+(secure?'; Secure':''))
       }
       if(url==='/api/login'){
         if(limited(ip,'login',6))return json({error:'登录频繁，请稍后再试'},429)
         if((b.slug??'admin')!==store.slug())return json({error:'管理入口已变更'},404)
         if(typeof b.password!=='string')return json({error:'请输入管理密码'},401)
+        if(b.username!==undefined&&typeof b.username!=='string')return json({error:'账号格式有误'},400)
+        const name=b.username?.trim().toLowerCase()||owner.name
+        if(name!==owner.name){
+          const member=team.credential(name)
+          if(!await verify(b.password,member||dummy)||!member||
+            team.credential(name)?.revision!==member.revision||(b.slug??'admin')!==store.slug())
+            return json({error:'账号或密码错误，或账号已停用'},401)
+          store.auditAs(member.name,()=>grant(member))
+          return json({ok:true})
+        }
         const record=sessions.password()
         if(!await verify(b.password,record)||sessions.password()?.salt!==record?.salt||
           (b.slug??'admin')!==store.slug())return json({error:'管理密码错误或登录信息已变更'},401)
-        grant()
+        store.auditAs(owner.name,()=>grant())
         return json({ok:true})
       }
       if(url==='/api/redeem'){
         if(updates.running()&&(b.claim||b.cancel))return json({error:'系统正在更新，请稍后操作'},503)
         if(b.claim&&typeof b.claim!=='boolean')return json({},400)
         if(b.claim&&limited(ip,'redeem',20))return json({error:'领取频率过高，请稍后再试'},429)
-        return json(await store.redeem(b))
+        // Browser history is a receipt. Keep the original order detail inside the store.
+        try{
+          const {history,note,id,tail,project,...view}=await store.redeem(b)
+          view.tail=typeof tail==='string'&&tail.length>4?tail.slice(-4):''
+          if(view.phone)view.project=project
+          else if(view.custom||!view.canUse)delete view.region
+          if(view.warning)view.warning='部分信息未更新，请以订单记录为准。'
+          view.history=history.slice(0,20).map(({id,state,started})=>({
+            id:Number.isSafeInteger(id)&&id>0?id:null,
+            state:manualStates.has(state)?state:'unknown',
+            started:Number.isSafeInteger(started)&&started>0?Math.floor(started/60000)*60000:null
+          }))
+          return json(view)
+        }catch(e){
+          if(e instanceof Problem)return json({error:'请求未完成，请核对卡片或订单状态。'},400)
+          throw e
+        }
       }
-      if(url==='/api/auto/validate')return json(await store.autoValidate(b))
+      if(url==='/api/auto/validate')return json(publicTaskBalance(await store.autoValidate(b)))
       if(url==='/api/auto/submit')return json(await store.autoSubmit(b))
       if(url==='/api/auto/cancel')return json(await store.autoCancel(b))
       if(url==='/api/auto/confirm')return json(await store.autoConfirm(b))
       if(url==='/api/auto/code')return json(await store.autoCode(b))
-      if(url==='/api/tools/validate')return json(await store.toolsValidate(b))
+      if(url==='/api/tools/validate')return json(publicToolBalance(await store.toolsValidate(b)))
       if(url==='/api/tools/submit')return json(await store.toolsSubmit(b))
       if(url==='/api/tools/code')return json(await store.toolsCode(b))
-      if(!session||!(sessions.get(sessionHash(session))>Date.now()))return json({error:'请登录管理后台'},401)
-      if(url==='/api/logout'){sessions.delete(sessionHash(session));return json({ok:true})}
+      const user=identify(session)
+      if(!user)return json({error:'请登录管理后台'},401)
+      function endSession(){
+        const key=sessionHash(session)
+        sessions.signOut(key,user)
+        res.setHeader('Set-Cookie','mayu=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0'+(secure?'; Secure':''))
+      }
+      if(url==='/api/logout'){endSession();return json({ok:true})}
       if(!url.startsWith('/api/admin/'))return json({},404)
       const action=url.slice(11)
+      if(!permitted(user,action,b))return json({error:'当前账号无权执行此操作'},403)
+      if(action==='identity')return json(accessProfile(user))
+      if(user.role!=='owner'&&action==='overview')return json(store.limitedOverview(b))
       if(action==='autoJobs')return json(store.adminAutoJobs(b))
       if(action==='version')return json(updates.status())
       if(action==='check')return json(await updates.inspect(b.force))
       if(action==='update')return json(updates.start(b))
       if(updates.running()&&action!=='overview')return json({error:'更新中，请稍后操作'},409)
+      const asActor=fn=>store.auditAs(user.name,fn)
+      if(action==='backupPolicy')return json(asActor(()=>store.maintenance.configure(b)))
+      if(action==='backupCreate')return json(await asActor(()=>store.maintenance.create()))
+      if(action==='backupVerify')return json(await asActor(()=>store.maintenance.verify(b.id)))
+      if(action==='member'){
+        if(!['create','reset','enable','disable','role','revoke'].includes(b.operation))
+          throw new Problem('账号操作无效')
+        let secret
+        if(['create','reset'].includes(b.operation)){
+          const password=b.temporary
+          if(typeof password!=='string'||password!==password.trim()||Array.from(password).length<12||password.length>128)
+            throw new Problem('临时密码需为 12 至 128 位，首尾不能有空格')
+          const salt=randomBytes(16).toString('hex')
+          secret={salt,hash:await hash(password,salt)}
+          if(identify(session)?.role!=='owner')return json({error:'登录已失效，请重新登录'},401)
+          if(updates.running())return json({error:'正在更新，请稍后操作'},409)
+        }
+        asActor(()=>team.edit(b,secret))
+        return json({ok:true})
+      }
       if(action==='password'){
         if(limited(ip,'password',6))return json({error:'尝试过于频繁，请稍后再试'},429)
         const {current,next,confirm}=b
@@ -274,32 +360,50 @@ export function createApp(store,adminKey,secure=true,options={}) {
           throw new Problem('新密码需为 8 至 128 位，首尾不能有空格')
         if(next!==confirm)throw new Problem('两次输入的新密码不一致')
         if(next===current)throw new Problem('新密码不能与当前密码相同')
-        const record=sessions.password()
+        const main=user.role==='owner'
+        const record=main?sessions.password():team.credential(user.name)
         if(!await verify(current,record))throw new Problem('当前密码不正确')
         const salt=randomBytes(16).toString('hex')
         const value=await hash(next,salt)
         // A concurrent rotation, logout or slug change must invalidate this request.
-        if(!(sessions.get(sessionHash(session))>Date.now())||sessions.password()?.salt!==record?.salt)
+        if(identify(session)?.id!==user.id||(main?sessions.password():team.credential(user.name))?.salt!==record?.salt)
           return json({error:'登录已失效，请重新登录'},401)
         if(updates.running())return json({error:'正在更新，请稍后修改密码'},409)
-        sessions.changePassword(salt,value)
-        res.setHeader('Set-Cookie','mayu=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0'+(secure?'; Secure':''))
+        asActor(()=>main?sessions.changePassword(salt,value):team.edit(
+          {operation:'rotate',id:user.id,revision:record.revision},{salt,hash:value}))
+        endSession()
         return json({ok:true})
       }
       if(action==='entrance'){
         const old=sessionHash(session)
-        const result=store.admin(action,b)
+        const result=asActor(()=>store.admin(action,b))
         sessions.delete(old)
         grant()
         return json(result)
       }
-      return json(await store.admin(action,b))
+      const result=await asActor(()=>store.adminRequest(action,b))
+      // Do not deliver a delayed supplier or financial result after logout or revocation.
+      const current=identify(session)
+      if(!current||current.id!==user.id||!permitted(current,action,b))return json({error:'登录已失效，请重新登录'},401)
+      return json(result)
     }catch(e){
+      if(e instanceof Problem&&url.startsWith('/api/tools/'))return json({error:'请求未完成，请核对记录。'},400)
       if(e instanceof Problem)return json({error:e.message},400)
       console.error('request error',e.code||e.name)
       json({error:'操作失败，请检查输入或服务器状态'},500)
     }
   })
+  let schedule
+  server.on('listening',()=>{
+    schedule=setInterval(async()=>{
+      if(updates.running()||options.ready&&!options.ready())return
+      try{await store.auditAs('系统计划',()=>store.maintenance.scheduled())}
+      catch{console.error('scheduled backup failed')}
+    },60000)
+    schedule.unref()
+  })
+  server.on('close',()=>clearInterval(schedule))
+  return server
 }
 if(import.meta.url===pathToFileURL(process.argv[1]).href){
   const {DATA_KEY,ADMIN_PASSWORD,DATA_DIR='./data',PORT=3000}=process.env
@@ -318,7 +422,8 @@ if(import.meta.url===pathToFileURL(process.argv[1]).href){
   }
   function drain(){
     clearInterval(timer)
-    server.close(()=>{store.close();process.exit(0)})
+    serving=false
+    server.close(async()=>{await store.maintenance.settled();store.close();process.exit(0)})
     setTimeout(()=>process.exit(1),18000).unref()
   }
   process.on('message',msg=>{

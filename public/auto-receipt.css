@@ -1,0 +1,60 @@
+/* Billing and privacy use the shared theme. Keep the disclosure outside locked panels. */
+.taskPrivacy{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:var(--field-gap);padding:var(--space-4) var(--panel-pad);
+  margin-bottom:var(--section-gap);border-radius:var(--panel-radius);
+  border:1px solid var(--line-2);background:var(--card)
+}
+.taskPrivacy h2{font-size:var(--text-label);margin-bottom:var(--space-1)}
+.taskPrivacy p,#accountNotice{font-size:var(--text-note);line-height:1.75}
+.privacyTools{display:flex;align-items:center;gap:var(--space-4);flex:none}
+#eraseSession{color:var(--ink)}
+#eraseReview{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
+#confirmErase{color:#99392c;border-color:#dfa59c}
+#accountNotice{
+  margin-bottom:var(--section-gap);padding:var(--space-3) var(--space-4);
+  background:var(--gold-soft);color:#764407;border-radius:var(--control-radius);border-left:4px solid currentColor
+}
+.stat-grid.taskCounts{grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-2)}
+.taskCounts .stat{min-width:0;padding:var(--space-3);border-color:var(--line)}
+.taskCounts .stat b{font-size:1.375rem}
+#taskReceipt{
+  border-radius:14px;background:var(--soft);color:var(--ink);
+  padding:var(--space-4);margin:var(--space-3) 0
+}
+#taskReceipt .row,.receiptHead,.receiptCharge{justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}
+#taskReceipt p{font-size:var(--text-note);line-height:1.7;margin:6px 0 0}
+#jobDebits{font-size:var(--text-label);color:var(--mint-dark)}
+#taskReceipt p:empty{display:none}
+#taskReceipt .outline{padding-inline:var(--space-3)}
+#taskReceipt[data-tone=review],#taskReceipt.stale{background:var(--gold-soft)}
+#taskReceipt:is([data-tone=review],.stale) :is(#jobDebits,#billContext,#receiptNote){color:#764407}
+.balanceLine,#stopReview{margin-top:var(--space-3);border-top:1px solid var(--line-2);padding-top:var(--space-3)}
+#taskReceipt #receiptStamp{font-size:var(--text-caption)}
+#taskReceipt #cardBalance{margin-top:2px}
+#stopReview .row{margin-top:var(--space-3)}
+#stopJob,#confirmStop{color:#99392c;background:#fff;border-color:#dfa59c}
+#receiptNote{font-weight:600;color:var(--ink)}
+.receiptHead span{color:var(--sub);font-size:var(--text-note)}
+.receiptHead .done{color:var(--mint-dark)}
+.receiptCharge{margin-block:var(--space-2);color:var(--sub);font-size:var(--text-note)}
+.receiptCharge small{white-space:normal;max-width:100%;color:var(--ink)}
+#accountList article{padding:var(--space-4);margin:var(--space-3) 0}
+@media(max-width:800px){
+  .taskPrivacy{align-items:stretch;flex-direction:column;gap:var(--space-2)}
+  .privacyTools{justify-content:space-between;flex-wrap:wrap;gap:0 var(--space-2)}
+}
+@media(max-width:520px){
+  #taskReceipt,#accountList article{padding:var(--space-3)}
+  .taskCounts .stat{padding:8px 4px;text-align:center;border-radius:10px}
+  .taskCounts .stat b{font-size:var(--text-heading)}
+  #card3 .step-head{flex-wrap:wrap}
+  .receiptCharge{align-items:baseline}
+}
+@media(max-width:380px){
+  .stat-grid.taskCounts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #stopReview .row{flex-direction:column;align-items:stretch}
+}
+@media print{
+  .taskPrivacy,.workbench,.stepper,dialog,#heroBadge,#accountNotice,#toast{display:none!important}
+}

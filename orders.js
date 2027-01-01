@@ -11,7 +11,7 @@ const deadline=r=>{
   const start=r.plan.validity==='issue'?r.created:r.firstAt
   return start==null?null:start+(r.plan.days+Number(r.extraDays||0))*day
 }
-export function openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check}){
+export function openOrders({db,one,all,run,source,settings,listings,registry,encrypt,decrypt,check,accounting}){
   function transaction(fn){
     db.exec('BEGIN IMMEDIATE')
     try{const x=fn();db.exec('COMMIT');return x}
@@ -306,46 +306,8 @@ export function openOrders({db,one,all,run,source,settings,listings,registry,enc
     try{await processRefunds()}catch{}
   }
   function report(b,{args,size,offset,view=''}){
-    const today=chinaDay(Date.now()),from=b.from||chinaDay(Date.now()-6*day),to=b.to||today
-    const realDate=s=>/^\d{4}-\d\d-\d\d$/.test(s)&&chinaDay(Date.parse(s+'T00:00:00Z'))===s
-    check([from,to].every(realDate)&&from<=to&&Date.parse(to)-Date.parse(from)<=365*day,'日期范围须在一年以内')
-    const v=String(view||'')
-    const want=(...names)=>!v||names.includes(v)
-    const out={today,from,to}
-    // 计入财务的订单：done=收码成功（手动/自动），charged=自动接码已扣次但验证未通过，cost=自动接码失败但已产生号码成本（只计支出，不计次数与收入）。
-    const join=` FROM orders o LEFT JOIN cards c ON c.id=o.cid LEFT JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid WHERE (p.kind IS NULL OR p.kind!='demo') AND o.state IN ('done','charged','cost') `
-    const sold="CASE WHEN o.state IN ('done','charged') THEN 1 ELSE 0 END"
-    if(want('home','finance')){
-      const daily=all('SELECT o.day,sum('+sold+') count,sum(o.revenue) sales,sum(o.spend) spend'+join+' AND o.day BETWEEN ? AND ? GROUP BY o.day',from,to)
-      const expenses=all('SELECT * FROM expenses WHERE day BETWEEN ? AND ? ORDER BY id DESC',from,to)
-      // 账号工具开启 CDK 收费后，工具卡扣次收入并入总表（关闭收费时不统计）
-      const toolsOn=!!settings().tools_cdk
-      const toolsDaily=toolsOn?all('SELECT day,count(*) count,sum(revenue) sales FROM tools_orders WHERE day BETWEEN ? AND ? GROUP BY day',from,to):[]
-      const summary=[]
-      for(let t=Date.parse(to);t>=Date.parse(from);t-=day){
-        const date=chinaDay(t),x=daily.find(r=>r.day===date)||{day:date,count:0,sales:0,spend:0}
-        const td=toolsDaily.find(r=>r.day===date)
-        if(td){x.count=Number(x.count||0)+Number(td.count||0);x.sales=Number(x.sales||0)+Number(td.sales||0)}
-        x.expense=expenses.filter(r=>r.day===date).reduce((a,r)=>a+r.amount,0)
-        x.profit=x.sales-x.spend-x.expense
-        summary.push(x)
-      }
-      out.summary=summary; out.expenses=expenses
-      // totals 只有旧版整包 overview（不带 view）才返回，后台页面均不读取
-      if(!v){
-        out.totals=one('SELECT coalesce(sum('+sold+'),0) count,coalesce(sum(o.revenue),0) sales,coalesce(sum(o.spend),0) spend'+join)
-        if(toolsOn){const tt=one('SELECT count(*) count,coalesce(sum(revenue),0) sales FROM tools_orders WHERE day BETWEEN ? AND ?',from,to);out.totals.count+=Number(tt.count||0);out.totals.sales+=Number(tt.sales||0)}
-      }
-    }
-    if(want('finance')){
-      out.breakdown=all('SELECT o.provider,o.project,o.region,sum('+sold+') count,sum(o.revenue) sales,sum(o.spend) spend'+join+
-        ' AND o.day BETWEEN ? AND ? GROUP BY p.id,o.provider,o.project,o.region ORDER BY count DESC',from,to)
-      if(settings().tools_cdk){
-        const tt=one('SELECT count(*) count,coalesce(sum(revenue),0) sales FROM tools_orders WHERE day BETWEEN ? AND ?',from,to)
-        if(tt&&Number(tt.count))out.breakdown.push({provider:'账号工具',project:'账号工具',region:'',count:tt.count,sales:tt.sales,spend:0})
-      }
-    }
-    if(want('orders')){
+    const out=view==='orders'?{}:accounting.report(b,view)
+    if(!view||view==='orders'){
       const where=` FROM orders o LEFT JOIN cards c ON c.id=o.cid LEFT JOIN goods g ON g.id=c.gid LEFT JOIN sources p ON p.id=o.pid
         WHERE (p.kind IS NULL OR p.kind!='demo') AND (coalesce(c.tail,o.card_tail) LIKE ? OR o.project LIKE ? OR o.ref LIKE ? OR o.provider LIKE ?) AND (?='' OR o.state=?)`
       const params=[args[0],args[1],args[1],args[1],args[2],args[3]]

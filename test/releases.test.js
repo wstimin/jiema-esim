@@ -6,7 +6,8 @@ import {once} from 'node:events'
 import {mkdtempSync,existsSync,readFileSync,readdirSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
-import {spawn} from 'node:child_process'
+import {DatabaseSync} from 'node:sqlite'
+import {spawn,spawnSync} from 'node:child_process'
 import {pathToFileURL} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import {compare,latest,stage,allowed,updater,version} from '../updates.js'
@@ -43,7 +44,20 @@ function bundle(v,broken){
   for(const path of [...readdirSync('.'),...readdirSync('public').map(n=>'public/'+n)]){
     if(allowed(path))files[path]=readFileSync(path).toString('base64')
   }
-  if(broken)files['server.js']=Buffer.from('process.exit(1)').toString('base64')
+  if(broken)files['server.js']=Buffer.from(`
+    import {DatabaseSync} from 'node:sqlite'
+    import {join} from 'node:path'
+    import {writeFileSync} from 'node:fs'
+    const db=new DatabaseSync(join(process.env.DATA_DIR,'mayu.sqlite'))
+    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE failed_migration(id INTEGER); UPDATE entrance SET slug='candidate'; UPDATE expenses SET amount=0")
+    process.on('message',m=>{
+      if(m.type==='serve')writeFileSync(join(process.env.DATA_DIR,'served-early'),'unexpected')
+    })
+    if(${JSON.stringify(broken)}==='late'){
+      process.send({type:'ready',version:${JSON.stringify(v)}})
+      setTimeout(()=>process.exit(1),250)
+    }else process.exit(1)
+  `).toString('base64')
   const pkg=JSON.parse(readFileSync('package.json'))
   files['package.json']=Buffer.from(JSON.stringify({...pkg,version:v})).toString('base64')
   return JSON.stringify({format:1,version:v,files})
@@ -109,7 +123,66 @@ test('supervisor switches version, persists sessions, backs up SQLite and rolls 
   assert.equal((await post('admin/version')).current,'8.1.1')
   assert.equal((await post('admin/overview')).slug,'hidden-test')
   assert(existsSync(join(root,'mayu.sqlite.before-update')))
-  await upgrade('8.1.2',true)
-  assert.equal((await post('admin/version')).current,'8.1.1')
-  assert.equal((await post('admin/overview')).slug,'hidden-test')
+  const day=new Date(Date.now()+28800000).toISOString().slice(0,10)
+  await post('admin/expense',{amount:'1.23',day,note:'fixture'})
+  for(const [v,when] of [['8.1.2','early'],['8.1.3','late']]){
+    await upgrade(v,when)
+    assert.equal((await post('admin/version')).current,'8.1.1')
+    assert.equal((await post('admin/overview')).slug,'hidden-test')
+    assert.equal((await post('admin/overview',{view:'finance'})).reconcile.total.expense,123)
+    assert.equal(existsSync(join(root,'served-early')),false)
+    const db=new DatabaseSync(join(root,'mayu.sqlite'),{readOnly:true})
+    try{
+      assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='failed_migration'").get(),undefined)
+      assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok')
+    }finally{db.close()}
+  }
+  assert.equal(readdirSync(root).filter(x=>x.startsWith('.failed-upgrade-')).length,2)
+})
+
+test('supervisor recovers interrupted migrations and refuses a mismatched checkpoint',t=>{
+  const data=mkdtempSync(join(tmpdir(),'mayu-interrupted-'))
+  t.after(()=>rmSync(data,{recursive:true,force:true,maxRetries:4}))
+  const file=join(data,'mayu.sqlite'),checkpoint=file+'.before-update'
+  const db=new DatabaseSync(checkpoint)
+  db.exec('CREATE TABLE totals(n INTEGER); INSERT INTO totals VALUES(123)')
+  db.close()
+  const candidate=new DatabaseSync(file)
+  candidate.exec('CREATE TABLE totals(n INTEGER); INSERT INTO totals VALUES(0)')
+  candidate.close()
+  const state=join(data,'state.json')
+  const boot=rollback=>{
+    writeFileSync(state,JSON.stringify({job:{version:'9.0.0',state:'running'},rollback}))
+    // An absent DATA_KEY prevents the worker from opening the fixture or serving requests.
+    return spawnSync(process.execPath,['launcher.js'],{timeout:10000,encoding:'utf8',
+      env:{...process.env,DATA_DIR:data,RELEASE_DIR:data,DATA_KEY:''}})
+  }
+  const read=()=>{
+    const db=new DatabaseSync(file,{readOnly:true})
+    try{return db.prepare('SELECT n FROM totals').get().n}finally{db.close()}
+  }
+  const bad=boot('f'.repeat(64))
+  assert.match(bad.stderr,/Upgrade copy mismatch/)
+  assert.equal(read(),0)
+  assert.equal(JSON.parse(readFileSync(state)).job.state,'running')
+  const good=boot(createHash('sha256').update(readFileSync(checkpoint)).digest('hex'))
+  assert.match(good.stderr,/DATA_KEY/)
+  assert.equal(read(),123)
+  const saved=JSON.parse(readFileSync(state))
+  assert.equal(saved.job.state,'failed')
+  assert.equal(saved.rollback,undefined)
+})
+
+
+test('missing maintenance and accounting modules are refused before any staging write',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'mayu-package-check-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  for(const missing of ['backup-check.js','maintenance.js','accounting.js','settings-audit.js']){
+    const data=JSON.parse(bundle('9.0.0',false))
+    delete data.files[missing]
+    const raw=Buffer.from(JSON.stringify(data))
+    const sha=createHash('sha256').update(raw).digest('hex')
+    await assert.rejects(stage(root,{version:data.version,sha},()=>{},async()=>raw),/清单/)
+    assert.deepEqual(readdirSync(root),[])
+  }
 })
