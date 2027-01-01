@@ -230,7 +230,7 @@ async function poll(){
         ${a.phone?`<div class="row value"><span>号码</span><b>${esc(a.phone)}</b></div>`:''}
         ${a.code?`<div class="row value"><span>验证码</span><b>${esc(a.code)}</b><button class="link" data-copy="${esc(a.code)}">${icon('Copy',14)}</button></div>`:''}
         ${a.result?`<div class="row value"><span>结果</span><small>${esc(a.result)}</small></div>`:''}
-        ${a.status==='confirm'?`<div class="row"><button class="primary" data-confirm="continue" data-acc="${a.id}">继续（扣 1 次并换号）</button><button class="outline" data-confirm="cancel" data-acc="${a.id}">取消（扣 1 次并结束）</button></div>`:''}
+        ${a.status==='confirm'?`<div class="row"><button class="primary" data-confirm="continue" data-acc="${a.id}">继续（换号重试）</button><button class="outline" data-confirm="cancel" data-acc="${a.id}">取消（结束）</button></div>`:''}
       </article>`
     }).join('')
     paintMs($('#accountList'))

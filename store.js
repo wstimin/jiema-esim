@@ -121,6 +121,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   add('auto_accounts','phone_no TEXT')
   add('auto_accounts','phone_attempts INTEGER DEFAULT 0')
   add('auto_accounts','code_tries INTEGER DEFAULT 0')
+  add('auto_accounts','charged INTEGER DEFAULT 0')
   add('auto_jobs','cdk_hash TEXT')
   add('auto_jobs','token TEXT')
   add('settings','tools_enabled INTEGER DEFAULT 0')
@@ -955,6 +956,21 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     attachPhoneCost(id,accountId)
     return id
   }
+  // 收到验证码但 GPT 验证未通过：立即扣 1 次并写 charged 单（收到码即扣，不再等用户确认）
+  function chargeAutoRejected(cardId,accountId,when){
+    return orderTxn(()=>{
+      const cur=one('SELECT c.used,c.sale,g.plan FROM cards c JOIN goods g ON g.id=c.gid WHERE c.id=?',cardId)
+      if(!cur)return false
+      const total=cur.plan?(JSON.parse(cur.plan)?.uses||1):1
+      const used=Number(cur.used||0)
+      if(used>=total)return false
+      const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used=? AND used<?',cardId,used,total)
+      if(!r.changes)return false
+      bookAutoCharged(cardId,accountId,total,used,Number(cur.sale||0),'自动接码：已收到验证码但验证未通过，自动扣 1 次',when)
+      run('UPDATE auto_accounts SET charged=1 WHERE id=?',accountId)
+      return true
+    })
+  }
   // 自动接码失败且未扣次：已产生的号码成本记入一条零收入的支出单，避免成本漏记；残留的等待中号码转入退款队列。
   function bookFailedCost(cardId,accountId,note,when=Date.now()){
     if(!cardId)return null
@@ -1068,10 +1084,15 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         }catch(e){
           const failedAt=Date.now()
           if(e instanceof PhoneRejectedError&&card){
+            // 收到验证码即扣 1 次；还有空余次数（扣除同卡其它在途预留）才让用户选取消/继续
+            const charged=chargeAutoRejected(card.id,acc.id,failedAt)
             const cur=one('SELECT used FROM cards WHERE id=?',card.id)
             const remain=planUses-Number(cur?.used||0)
-            if(remain>=2){
-              run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','confirm','已收到验证码但 GPT 验证失败，等待用户选择取消或继续',acc.id)
+            const inflightOthers=Number(one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code') AND a.id!=?`,jobRow.cdk_hash,acc.id).n)
+            if(charged&&remain-inflightOthers>=1){
+              run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','confirm','已收到验证码但 GPT 验证失败，已扣 1 次，等待用户选择取消或继续',acc.id)
+            }else if(charged){
+              run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已收到验证码但 GPT 验证失败，已扣 1 次，次数不足无法继续',failedAt,acc.id)
             }else{
               run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已收到验证码但gpt验证码验证失败，次数不足无法继续',failedAt,acc.id)
               bookFailedCost(card.id,acc.id,'自动接码：验证码验证失败且次数不足，未扣次',failedAt)
@@ -1109,19 +1130,27 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     check(card,'卡密不存在')
     const total=card.plan?(JSON.parse(card.plan)?.uses||1):1
     const now=Date.now()
-    // 继续重试还要再占 1 次：同卡其它在途账号预留的次数必须先扣掉，否则会超卖成“成功却不扣次”。
+    const cancel=action==='cancel'
+    // 继续重试还要再预留 1 次：同卡其它在途账号预留的次数必须先扣掉，否则会超卖成“成功却不扣次”。
     const inflightOthers=one(`SELECT count(*) n FROM auto_accounts a JOIN auto_jobs j ON j.id=a.job_id
       WHERE j.cdk_hash=? AND j.status IN ('pending','running') AND a.status IN ('pending','processing','confirm','need_code') AND a.id!=?`,job.cdk_hash,accountId).n
     orderTxn(()=>{
       const cur=one('SELECT used FROM cards WHERE id=?',card.id)
       const used=Number(cur?.used||0)
-      const cancel=action==='cancel'
-      check(total-used-(cancel?0:Number(inflightOthers))>=(cancel?1:2),cancel?'次数已用完':'次数不足无法继续')
-      const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used=? AND used<?',card.id,used,total)
-      check(r.changes,cancel?'次数已用完':'次数不足无法继续')
-      bookAutoCharged(card.id,accountId,total,used,Number(card.sale||0),cancel?'自动接码：已收到验证码但验证未通过，用户取消，扣 1 次':'自动接码：已收到验证码但验证未通过，用户确认继续，本次扣 1 次',now)
+      // 收到验证码时已自动扣 1 次（charged=1），这里不再重复扣；旧数据里没扣过的确认记录在这里补扣 1 次
+      if(!acc.charged){
+        check(used<total,'次数已用完')
+        const r=run('UPDATE cards SET used=used+1 WHERE id=? AND used=? AND used<?',card.id,used,total)
+        check(r.changes,'次数已用完')
+        bookAutoCharged(card.id,accountId,total,used,Number(card.sale||0),cancel?'自动接码：已收到验证码但验证未通过，用户取消，扣 1 次':'自动接码：已收到验证码但验证未通过，用户确认继续，本次扣 1 次',now)
+        run('UPDATE auto_accounts SET charged=1 WHERE id=?',accountId)
+      }
       if(cancel)run('UPDATE auto_accounts SET status=?,result=?,finished=? WHERE id=?','failed','已接受到验证码但gpt验证失败，用户取消。',now,accountId)
-      else run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','已确认继续，换号重试',accountId)
+      else{
+        const after=Number(one('SELECT used FROM cards WHERE id=?',card.id).used)
+        check(total-after-Number(inflightOthers)>=1,'次数不足无法继续')
+        run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','已确认继续，换号重试',accountId)
+      }
     })
     return {ok:true}
   }

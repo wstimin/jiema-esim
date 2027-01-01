@@ -128,7 +128,7 @@ test('自动接码待确认：用户取消的扣次同样入账，不再出现�
   reconcile(s,db)
 })
 
-test('自动接码继续重试必须扣除同卡其它在途账号的预留次数，避免成功却不扣次',async t=>{
+test('收到验证码即扣 1 次；同卡没有空余次数（都被在途账号预留）时不再进入待确认',async t=>{
   let release
   const gate=new Promise(r=>{release=r})
   const login=async({email})=>{
@@ -138,16 +138,14 @@ test('自动接码继续重试必须扣除同卡其它在途账号的预留次�
   }
   const {s,db}=setup(t,{login})
   const code=autoCard(s,{uses:3,price:100})
-  const r=await s.autoSubmit({code,accounts:[account('a@b.com'),account('b@b.com'),account('c@b.com')]})
+  await s.autoSubmit({code,accounts:[account('a@b.com'),account('b@b.com'),account('c@b.com')]})
   await s.tick()
-  await until(()=>accStatus(db,1)==='confirm'&&accStatus(db,2)==='processing')
-  await assert.rejects(s.autoConfirm({job_id:r.job_id,token:r.token,account_id:1,action:'continue'}),/次数不足无法继续/)
-  assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,0)
-  await s.autoConfirm({job_id:r.job_id,token:r.token,account_id:1,action:'cancel'})
-  assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,1)
+  await until(()=>accStatus(db,1)==='failed'&&accStatus(db,2)==='processing')
+  assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,1,'收到验证码立即扣 1 次')
+  assert.deepEqual(rows(db),[['charged',3333,0]])
+  assert.equal(accStatus(db,1),'failed','没有空余次数时直接结束，不再进入待确认')
   release()
   await until(()=>db.prepare("SELECT count(*) n FROM auto_accounts WHERE status='done'").get().n===2)
-  assert.equal(accStatus(db,1),'failed')
   assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,3)
   const ledger=rows(db)
   assert.deepEqual(ledger.map(x=>x[0]),['charged','done','done'])
@@ -268,7 +266,7 @@ test('自动接码未等到验证码就异常：等待中号码转入退款并�
   reconcile(s,db)
 })
 
-test('取消自动接码作业：待确认账号未扣次，已产生的号码成本记入支出单并随退款回冲',async t=>{
+test('取消自动接码作业：已收到验证码的待确认账号已扣 1 次，号码成本随退款回冲',async t=>{
   let releaseCancel
   const cancelGate=new Promise(r=>{releaseCancel=r})
   const login=async({phone})=>{
@@ -283,14 +281,16 @@ test('取消自动接码作业：待确认账号未扣次，已产生的号码�
   const r=await s.autoSubmit({code,accounts:[account()]})
   await s.tick()
   await until(()=>accStatus(db,1)==='confirm')
+  assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,1,'收到验证码即扣 1 次')
+  assert.deepEqual(rows(db),[['charged',5000,PHONE_YUAN]])
   await s.autoCancel({job_id:r.job_id,token:r.token})
   assert.equal(accStatus(db,1),'failed')
-  assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,0)
-  assert.deepEqual(rows(db),[['cost',0,PHONE_YUAN]])
+  assert.equal(db.prepare('SELECT used FROM cards WHERE id=1').get().used,1,'整单取消不再重复扣')
+  assert.deepEqual(rows(db),[['charged',5000,PHONE_YUAN]])
   await s.tick()
   releaseCancel()
   await until(()=>db.prepare('SELECT state FROM phone_orders WHERE id=1').get().state==='refunded')
-  assert.deepEqual(rows(db),[['cost',0,0]])
+  assert.deepEqual(rows(db),[['charged',5000,0]])
   reconcile(s,db)
 })
 

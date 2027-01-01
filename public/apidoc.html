@@ -37,7 +37,7 @@
 <tr><td>POST</td><td><code>/api/v1/auto/validate</code></td><td>自动接码：校验 CDK，<code>{"code":"MY-…"}</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/auto/jobs</code></td><td>提交自动接码：<code>{"code":"MY-…","accounts":[{"account":"…","password":"…","secret":"…","sms_url":"…"}]}</code> → <code>job_id</code>、<code>token</code>。</td></tr>
 <tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}?token=</code></td><td>查询作业进度。</td></tr>
-<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/confirm</code></td><td>确认待处理账号：<code>{"token":"…","account_id":1,"action":"continue"|"cancel"}</code>。</td></tr>
+<tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/confirm</code></td><td>确认待处理账号：<code>{"token":"…","account_id":1,"action":"continue"|"cancel"}</code>。收到验证码但 GPT 验证未通过时已自动扣 1 次，这里选择继续（换号重试）或取消都不再重复扣次。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/auto/jobs/{id}/cancel</code></td><td>取消作业：<code>{"token":"…"}</code>。</td></tr>
 <tr><td>GET</td><td><code>/api/v1/auto/jobs/{id}/export?token=&amp;format=</code></td><td>导出结果，<code>format</code> 支持 <code>txt</code>（默认）/ <code>sub2api</code> / <code>cpa</code> / <code>cpa-text</code> / <code>cockpit</code>。</td></tr>
 <tr><td>POST</td><td><code>/api/v1/tools/validate</code></td><td>账号工具：校验 CDK，<code>{"code":"TK-…"}</code>。</td></tr>
