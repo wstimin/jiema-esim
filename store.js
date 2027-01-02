@@ -276,8 +276,10 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
   function loadSnapshot(){
     const pools=[autoStats(null),toolsStats(null)]
     const sum=k=>pools.reduce((n,p)=>n+p[k],0)
+    const view=p=>({capacity:p.resources,used:p.inUse,free:p.free,queued:p.queued,waiting:p.needCode,confirm:p.confirm})
     return {enabled:true,at:Date.now(),capacity:sum('resources'),used:sum('inUse'),free:sum('free'),
-      queued:sum('queued'),waiting:sum('needCode'),confirm:sum('confirm')}
+      queued:sum('queued'),waiting:sum('needCode'),confirm:sum('confirm'),
+      auto:view(pools[0]),tools:view(pools[1])}
   }
   const join=' FROM cards c JOIN goods g ON c.gid=g.id LEFT JOIN sources p ON p.id=g.pid '
   const cardUntilOf=(c,plan)=>{if(!plan||plan.validity==='forever')return null;const start=plan.validity==='issue'?c.created:c.firstAt;return start==null?null:start+(plan.days+Number(c.extraDays||0))*86400000}

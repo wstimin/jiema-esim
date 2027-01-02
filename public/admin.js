@@ -5,7 +5,7 @@ import {maintenance,bindMaintenance} from './maintenance.js'
 import {pageBar,localPages} from './pager.js'
 import {workbench} from './projects.js'
 import {countryHtml,countryName,countrySearch} from './countries.js'
-import {siteForm,bindSite} from './site-settings.js'
+import {siteForm,siteHistory,bindSite} from './site-settings.js'
 import {roles,members,bindMembers,profile,support} from './team.js'
 import {financialSummary,bindLines,reviewDesk,bindDesk} from './accounts.js'
 icons()
@@ -177,9 +177,10 @@ function proxyStatusHtml(nodes){
   return nodes.length?nodes.map(x=>'<div class="row"><small>'+e(x.url)+'</small><span class="tag '+(x.ok===true?'done':x.ok===false?'closed':'')+'">'+(x.ok===true?'可用'+(x.lastAt?' · '+time(x.lastAt):''):x.ok===false?'失败'+(x.fails?' ×'+x.fails:'')+(x.error?'：'+e(x.error):''):'未检测')+'</span></div>').join(''):''
 }
 function settings(){
-  if(user.role!=='owner')return siteForm(d.site)
+  const history=siteHistory(d.site.history)
+  if(user.role!=='owner')return siteForm(d.site)+history
   return siteForm(d.site)+`<section class="panel accessLine"><i>${icon('KeyRound',20)}</i><div><strong>管理密码</strong><p>修改后所有设备需要重新登录。</p></div>
-    <button class="outline" data-action="passwordSheet">修改密码</button></section>`
+    <button class="outline" data-action="passwordSheet">修改密码</button></section>`+history
 }
 function bindSettings(){
   siteEditor=bindSite(d.site,post,result=>{
@@ -218,7 +219,7 @@ function business(){
     ${field('auto_concurrency','自动接码并发数（资源数）','默认 3',d.auto_concurrency??3,'type="number" min="1" max="20"')}
     ${field('tools_concurrency','账号工具并发数（资源数）','默认 3',d.tools_concurrency??3,'type="number" min="1" max="20"')}
     </div>
-    <p>输入框为设定上限，上方展示实际生效的上限。调小后不会中断正在运行的任务。</p>${submit('保存并发设置')}</form>`)
+    <p>输入框为设定上限，上方展示实际生效的上限；开启代理时自动接码按代理节点数×2 封顶。调小后不会中断正在运行的任务。</p>${submit('保存并发设置')}</form>`)
 }
 
 
@@ -1074,13 +1075,16 @@ try{
   }
 }catch{}
 function drawEntrance(){
-  $('#view').insertAdjacentHTML('beforeend',panel('LockKeyhole','管理登录入口',`
+  const html=panel('LockKeyhole','管理登录入口',`
     <form id="entrance">
       <label>登录地址后缀<input name="slug" aria-label="登录地址后缀" required maxlength="48" pattern="[A-Za-z0-9_\\-]{3,48}" value="${e(d.slug)}"></label>
       <div class="note row"><strong id="newURL"></strong><button class="link" type="button" id="copyURL">${icon('Copy',16)}复制</button></div>
       <p>使用 3 至 48 位字母、数字、短横线或下划线。保留名称为 api、health、auto、tools 和 api-doc。保存后自动跳转，旧入口失效。自定义地址不会显示在前台，请提前收藏。</p>
       ${submit('保存并跳转')}
-    </form>`))
+    </form>`)
+  const history=$('#siteHistory')
+  if(history)history.insertAdjacentHTML('beforebegin',html)
+  else $('#view').insertAdjacentHTML('beforeend',html)
   const input=$('#entrance input')
   input.oninput=()=>{$('#newURL').textContent=location.origin+'/'+input.value}
   input.oninput()

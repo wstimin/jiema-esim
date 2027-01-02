@@ -76,12 +76,12 @@ function mountSummary(){
       <p class="loadDockStatus" role="status">正在更新…</p>
       <dl>${Object.entries(metrics).map(([k,v])=>'<div><dt>'+v+'</dt><dd data-metric="'+k+'">—</dd></div>').join('')}</dl>
       <div class="loadGauge"><progress aria-label="使用率" max="100"></progress><span>—</span></div>
-      <small>自动接码与账号工具资源池 · 容量为后台设定的并发上限，排队与等待按明细统计。</small>
+      <small class="loadDockNote">自动接码与账号工具资源池 · 容量为实际生效的并发上限，排队与等待按明细统计。</small>
     </div>`
   document.body.append(box)
   document.body.classList.add('hasLoadDock')
   const status=box.querySelector('[role=status]'),button=box.querySelector('.loadDockRefresh'),progress=box.querySelector('progress')
-  const toggle=box.querySelector('.loadDockToggle'),mini=box.querySelector('.loadDockMini')
+  const toggle=box.querySelector('.loadDockToggle'),mini=box.querySelector('.loadDockMini'),note=box.querySelector('.loadDockNote')
   let last='',timer,stopped=false,percent=null
   function paintMini(){
     mini.hidden=!box.classList.contains('isCompact')
@@ -115,6 +115,9 @@ function mountSummary(){
       if(state==='数据异常')throw Error()
       const title=response.headers.get('X-Mayu-Maintenance')==='1'?resourceState(d,true):state
       for(const key in metrics)box.querySelector('[data-metric="'+key+'"]').textContent=d[key]
+      const pools=[d.auto?.capacity,d.tools?.capacity]
+      if(note&&pools.every(n=>Number.isSafeInteger(n)&&n>=0))
+        note.textContent='自动接码 '+pools[0]+' · 账号工具 '+pools[1]+' · 容量为实际生效的并发上限，排队与等待按明细统计。'
       percent=d.capacity?Math.round(100*d.used/d.capacity):null
       progress.value=Math.min(100,percent??0)
       progress.nextElementSibling.textContent=percent===null?'暂无容量':'使用率 '+percent+'%'

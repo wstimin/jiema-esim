@@ -13,7 +13,11 @@ const receipts={
   exchangeRate:d=>'每美元折合 ¥ '+d.fx,
   proxy:d=>(d.auto_proxy_enabled&&d.effective.networkCount?'已启用':'未启用')+' · 已存 '+d.effective.networkCount+' 条地址',
   phone:d=>d.phone_verify?'开关已开启':'开关已关闭',
-  concurrency:d=>'自动接码 '+d.effective.auto+' · 账号工具 '+d.effective.tools
+  concurrency:d=>{
+    const auto=d.effective.auto,tools=d.effective.tools
+    const capped=Number.isSafeInteger(d.auto_concurrency)&&d.auto_concurrency>auto
+    return '实际生效：自动接码 '+auto+(capped?'（设定 '+d.auto_concurrency+'，代理节点 '+d.effective.networkCount+' 个，按节点数×2 限制）':'')+' · 账号工具 '+tools+' · 合计 '+(auto+tools)
+  }
 }
 export function bindBusiness(d,post,safe,proxyStatusHtml){
   const root=document.querySelector('#view')
@@ -62,6 +66,12 @@ export function bindBusiness(d,post,safe,proxyStatusHtml){
           if(section==='exchangeRate')d.fx=fresh.fx
           if(section==='proxy')d.auto_proxy_enabled=fresh.auto_proxy_enabled
           if(section==='phone')d.phone_verify=fresh.phone_verify
+          if(section==='concurrency'){
+            d.auto_concurrency=fresh.auto_concurrency
+            d.tools_concurrency=fresh.tools_concurrency
+            form.elements.auto_concurrency.value=fresh.auto_concurrency
+            form.elements.tools_concurrency.value=fresh.tools_concurrency
+          }
           for(const item of root.querySelectorAll('form')){
             const k=item.elements.section?.value||item.id
             const note=item.querySelector('.configReceipt')

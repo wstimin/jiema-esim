@@ -45,8 +45,12 @@ export function siteForm({values:v,history,revision}){
       </section></div>
     </div>
     <div class="siteSave"><span role="status" id="saveInfo"></span><button class="primary" disabled>保存并应用</button></div>
-  </form>
-  <section class="panel"><h2>站点版本记录</h2><p>保留最近 30 版。载入后先核对变更，保存才会发布。</p>
+  </form>`
+}
+
+// Version history is rendered separately so it can stay at the bottom of the settings page.
+export function siteHistory(history){
+  return `<section class="panel" id="siteHistory"><h2>站点版本记录</h2><p>保留最近 30 版。载入后先核对变更，保存才会发布。</p>
     ${history.map((h,i)=>`<div class="versionRow"><strong>V${h.id}</strong><div>${h.source==='baseline'?'初始设置':h.source==='legacy'?'旧版设置同步':'管理员保存'}
       <small>${time(h.saved)} · ${history[i+1]?changes(h.values,history[i+1].values).map(k=>fields[k]).join('、'):'最早保留的版本'}</small></div>
       ${i?`<button type="button" class="link" data-version="${h.id}">载入对照</button>`:'<b>当前生效</b>'}</div>`).join('')}
