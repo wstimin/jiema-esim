@@ -16,6 +16,7 @@ import {openProjects} from './projects.js'
 import {openDirectory} from './directory.js'
 import {openOrders} from './orders.js'
 import {enable2FA,changeEmail,change2FA} from './tools.js'
+import {publicFailureReason,publicToolStage} from './public-receipt.js'
 
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 const codeHash=s=>digest(s.toUpperCase().replace(/[-\s]/g,''))
@@ -915,8 +916,11 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       :'SELECT * FROM auto_jobs WHERE id=? AND token=?',Number(id),token)
     if(!job)return null
     const accounts=all(receipt
-      ?'SELECT id,status FROM auto_accounts WHERE job_id=? ORDER BY id'
-      :'SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>({...a,need_code:autoCodeWaiters.has(a.id)}))
+      ?'SELECT id,status,result FROM auto_accounts WHERE job_id=? ORDER BY id'
+      :'SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>{
+      if(!receipt)return {...a,need_code:autoCodeWaiters.has(a.id)}
+      return {id:a.id,status:a.status,need_code:autoCodeWaiters.has(a.id),reason:a.status==='failed'?publicFailureReason(a.result):''}
+    })
     const {token:_,hash,cdk_hash,...safe}=job
     billing.annotate([safe],accounts)
     if(!receipt)safe.stats=autoStats(job.id)
@@ -1595,9 +1599,9 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const accounts=raw.map(a=>{
       const email=toolsEmail(a.email)
       const password=String(a.password||'').trim()
-      check(password&&password.length<=512,'请填写登录密码：'+email)
+      check(password&&password.length<=512,'请填写登录密码')
       const secret=String(a.secret||'').trim().slice(0,512)
-      if(kind==='change2fa')check(secret,'请填写旧 2FA 密钥：'+email)
+      if(kind==='change2fa')check(secret,'请填写旧 2FA 密钥')
       const sms_url=String(a.sms_url||'').trim()?toolsUrl(a.sms_url):''
       const row={email,password,secret,sms_url,new_email:'',new_sms_url:''}
       if(kind==='email'){
@@ -1633,9 +1637,13 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
     const job=one('SELECT * FROM tools_jobs WHERE id=? AND token=?',Number(id),token)
     if(!job)return null
     const accounts=all(receipt
-      ?'SELECT id,kind,status FROM tools_accounts WHERE job_id=? ORDER BY id'
+      ?'SELECT id,kind,status,step,result FROM tools_accounts WHERE job_id=? ORDER BY id'
       :'SELECT id,kind,email,new_email,status,step,result,created,finished FROM tools_accounts WHERE job_id=? ORDER BY id',
-      job.id).map(a=>({...a,need_code:codeWaiters.has(a.id),code_label:codeWaiters.get(a.id)?.label||''}))
+      job.id).map(a=>{
+      const need_code=codeWaiters.has(a.id),code_label=codeWaiters.get(a.id)?.label||''
+      if(!receipt)return {...a,need_code,code_label}
+      return {id:a.id,kind:a.kind,status:a.status,need_code,code_label:need_code?code_label:'',stage:publicToolStage(a.step,a.status),reason:a.status==='failed'?publicFailureReason(a.result):''}
+    })
     if(receipt){
       // Submission records store an empty hash for free use. Orders have no per-job link.
       const mode=job.cdk_hash===''?'free':job.cdk_hash?'card':'unknown'

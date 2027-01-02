@@ -1,15 +1,16 @@
-import {$,icons,api,notify,copy,EXPORT_EXT} from './common.js'
+import {$,icons,api,esc,notify,copy,EXPORT_EXT} from './common.js'
 import {applySite} from './site-frame.js'
 import {toolTerms} from './fees.js'
 import {value,issueText,scrubSession} from './auto-receipt.js'
 import {toolBalance,toolBill,toolProgress} from './tool-receipt.js'
 icons()
 let site=null,cdk=null,kind='2fa',jobId=null,jobToken='',busy=false,phase=1,job=null
+let codeDrafts=new Map(),codeBusy=false,exportFmtValue='txt',lastSig=''
 const STORE_KEY='mayu.tools.job'
 const HINTS={
   '2fa':'<code>邮箱----密码----接码地址（可选）</code>，每行一个，字段按顺序用 ---- 分隔，密码可含任意字符。密码必填；接码地址用于自动读邮箱验证码，留空则到时弹窗手填。账号须未开启 2FA。',
   change2fa:'<code>邮箱----密码----旧2FA密钥----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符。密码和旧 2FA 密钥必填；用旧密钥登录后换新密钥，旧密钥立即失效。',
-  email:'<code>旧邮箱----密码----2FA密钥（可选）----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符；下方填新邮箱。密码必填；账号有 2FA 密钥就要加上；接码地址留空则到时弹窗手填验证码。',
+  email:'<code>旧邮箱----密码----2FA密钥（可选）----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符；下方新邮箱可写成 <code>新邮箱----接码链接（可选）</code>，没有链接留空即可，到时在流程里手填验证码。密码必填；账号有 2FA 密钥就要加上。',
   login:'<code>邮箱----密码----2FA密钥（可选）----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符。密码必填；账号有 2FA 密钥就要加上；登录后导出 Codex 令牌。'
 }
 let clearing=false
@@ -47,6 +48,7 @@ $('#confirmErase').onclick=()=>{
   clearTimeout(pollTimer)
   wipeInputs()
   jobId=null;jobToken='';cdk=null;job=null
+  codeDrafts.clear();lastSig=''
   $('#wallet').replaceChildren()
   clearReceipt()
   $('#app').hidden=true
@@ -69,24 +71,55 @@ function syncControls(){
   $('#export').disabled=!ready
   $('#exportCopy').disabled=!ready
 }
+function codeRow(a,index){
+  const label=a.code_label||'邮箱验证码'
+  return `<div class="mailitem" data-code-row="${a.id}">
+    <span class="mailname">记录 ${index+1}</span>
+    <span class="mailtime">等待输入${esc(label)}</span>
+    <input data-code-input="${a.id}" inputmode="numeric" maxlength="10" autocomplete="one-time-code" aria-label="记录 ${index+1} ${esc(label)}" placeholder="4–10 位验证码" value="${esc(codeDrafts.get(a.id)||'')}">
+    <button type="button" class="primary" data-code-send="${a.id}">提交验证码</button>
+  </div>`
+}
+function resultRows(accounts){
+  return accounts.map((a,i)=>({a,i})).filter(({a})=>['done','failed','skipped'].includes(a.status)).map(({a,i})=>{
+    if(a.status==='done')return `<div class="resultRow ok"><strong>记录 ${i+1}</strong><b>已完成</b></div>`
+    if(a.status==='skipped')return `<div class="resultRow"><strong>记录 ${i+1}</strong><b>已跳过</b></div>`
+    return `<div class="resultRow fail"><strong>记录 ${i+1}</strong><b>失败</b><span class="reason">${esc(a.reason||'任务失败，请查看结果或联系商家')}</span></div>`
+  }).join('')
+}
 function renderProgress(extra={}){
   const list=$('#orderProgress'),badge=$('#jobStatus')
   if(!list||!badge)return
-  const {label,tone,steps}=toolProgress({
-    phase,status:job?.status||'',accounts:job?.accounts||[],total:job?.total||0,kind,cdk:cdkRequired(),...extra
+  const accounts=Array.isArray(job?.accounts)?job.accounts:[]
+  const data=toolProgress({
+    phase,status:job?.status||'',accounts,total:job?.total||0,kind,cdk:cdkRequired(),...extra
   })
-  badge.dataset.tone=tone
-  if(badge.textContent!==label)badge.textContent=label
-  steps.forEach(({title,note,state},i)=>{
-    const item=list.children[i]
-    if(!item)return
-    item.dataset.progress=state
-    if(state==='current')item.setAttribute('aria-current','step')
-    else item.removeAttribute('aria-current')
-    const head=item.querySelector('strong'),text=item.querySelector('p')
-    if(head&&head.textContent!==title)head.textContent=title
-    if(text&&text.textContent!==note)text.textContent=note
-  })
+  badge.dataset.tone=data.tone
+  if(badge.textContent!==data.label)badge.textContent=data.label
+  const waiting=accounts.map((a,i)=>({a,i})).filter(x=>x.a.need_code)
+  const doneList=accounts.filter(a=>['done','failed','skipped'].includes(a.status))
+  const sig=JSON.stringify([
+    kind,
+    data.codeKey,
+    data.steps.map(s=>[s.key,s.title,s.note,s.state,s.hidden]),
+    waiting.map(x=>[x.a.id,x.i,x.a.code_label||'']),
+    doneList.map(a=>[a.id,a.status,a.reason||''])
+  ])
+  if(sig===lastSig)return
+  lastSig=sig
+  const active=document.activeElement
+  const focusId=active&&active.getAttribute?active.getAttribute('data-code-input'):null
+  const caret=focusId&&typeof active.selectionStart==='number'?active.selectionStart:null
+  list.innerHTML=data.steps.filter(s=>!s.hidden).map(s=>{
+    let rows=''
+    if(s.key===data.codeKey&&waiting.length)rows=`<div class="stepRows">${waiting.map(({a,i})=>codeRow(a,i)).join('')}</div>`
+    if(s.key==='deliver'){const r=resultRows(accounts);if(r)rows=`<div class="stepRows">${r}</div>`}
+    return `<li data-step="${s.key}" data-progress="${s.state}"${s.state==='current'?' aria-current="step"':''}><strong>${esc(s.title)}</strong><p>${esc(s.note)}</p>${rows}</li>`
+  }).join('')
+  if(focusId){
+    const inp=list.querySelector('[data-code-input="'+focusId+'"]')
+    if(inp){inp.focus();try{inp.setSelectionRange(caret??inp.value.length,caret??inp.value.length)}catch{}}
+  }
 }
 function setPhase(p){
   phase=p
@@ -122,10 +155,9 @@ function unavailable(status){
   if([401,403,404].includes(status)){
     clearReceipt()
     $('#wallet').replaceChildren()
-    if(codeDlg?.open)codeDlg.close()
-    $('#codeInput').value=''
     clearJob()
     jobId=null;jobToken='';job=null
+    codeDrafts.clear();lastSig=''
     setPhase(cdkRequired()?1:2)
     $('#heroBadge').hidden=true
   }else if(!$('#taskReceipt').hidden){
@@ -196,9 +228,10 @@ function parse2fa(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(!parts[0]?.includes('@')){invalid.push({line:idx+1,reason:'第一段不是邮箱'});return}
+    if(parts.length<2){invalid.push({line:idx+1,reason:'缺少密码'});return}
     const email=parts[0],password=parts[1]
-    if(!password){invalid.push(idx+1);return}
+    if(!password){invalid.push({line:idx+1,reason:'缺少密码'});return}
     const sms_url=parts.slice(2).find(p=>URL_RE.test(p))||''
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
@@ -212,9 +245,10 @@ function parseChange2fa(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<3||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(!parts[0]?.includes('@')){invalid.push({line:idx+1,reason:'第一段不是邮箱'});return}
     const email=parts[0],password=parts[1],secret=parts[2]
-    if(!password||!secret||URL_RE.test(secret)){invalid.push(idx+1);return}
+    if(!password){invalid.push({line:idx+1,reason:'缺少密码'});return}
+    if(!secret||URL_RE.test(secret)){invalid.push({line:idx+1,reason:'缺少旧 2FA 密钥'});return}
     const sms_url=parts.slice(3).find(p=>URL_RE.test(p))||''
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
@@ -224,13 +258,21 @@ function parseChange2fa(raw){
   return {count:lines.length,accounts,invalid,dupes:dupes.size}
 }
 
+// The new-email box accepts "new@example.com" or "new@example.com----https://..." (link optional).
+function parseNewEmailField(){
+  const raw=String($('#newEmail').value||'').trim()
+  if(!raw)return {email:'',sms:''}
+  const parts=splitLine(raw)
+  return {email:parts[0]||'',sms:parts.slice(1).find(p=>URL_RE.test(p))||''}
+}
 function parseEmail(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
+  const box=parseNewEmailField()
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(!parts[0]?.includes('@')){invalid.push({line:idx+1,reason:'第一段不是邮箱'});return}
     const email=parts[0],password=parts[1]
-    if(!password){invalid.push(idx+1);return}
+    if(!password){invalid.push({line:idx+1,reason:'缺少密码'});return}
     let secret='',newEmail='',urls=[]
     for(const p of parts.slice(2)){
       if(URL_RE.test(p))urls.push(p)
@@ -240,9 +282,9 @@ function parseEmail(raw){
     const sms_url=urls[0]||''
     let newSms=urls[1]||''
     // 每行没写新邮箱/新地址时用下方输入框的值（多行也生效）
-    newEmail=newEmail||$('#newEmail').value.trim()
-    newSms=newSms||$('#newSms').value.trim()
-    if(!newEmail||!newEmail.includes('@')){invalid.push(idx+1);return}
+    newEmail=newEmail||box.email
+    newSms=newSms||box.sms
+    if(!newEmail||!newEmail.includes('@')){invalid.push({line:idx+1,reason:'缺少新邮箱（或新邮箱格式不正确）'});return}
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -255,9 +297,9 @@ function parseLogin(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
-    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(!parts[0]?.includes('@')){invalid.push({line:idx+1,reason:'第一段不是邮箱'});return}
     const email=parts[0],password=parts[1]
-    if(!password){invalid.push(idx+1);return}
+    if(!password){invalid.push({line:idx+1,reason:'缺少密码'});return}
     let secret='',sms_url=''
     for(const p of parts.slice(2)){
       if(URL_RE.test(p)){if(!sms_url)sms_url=p}
@@ -271,27 +313,28 @@ function parseLogin(raw){
   return {count:lines.length,accounts,invalid,dupes:dupes.size}
 }
 
+function statsText(r){
+  const bad=r.invalid.length?' · '+r.invalid.slice(0,3).map(x=>'第 '+x.line+' 行：'+x.reason).join('；'):''
+  return '输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+bad
+}
 function updateStats(){
   if(!site)return
   if(kind==='2fa'){
-    const r=parse2fa($('#accounts2fa').value)
-    $('#stats2fa small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(r.invalid.length?' · 第 '+r.invalid.slice(0,5).join('、')+' 行格式无效':'')
+    $('#stats2fa small').textContent=statsText(parse2fa($('#accounts2fa').value))
   }else if(kind==='change2fa'){
-    const r=parseChange2fa($('#accountsChange').value)
-    $('#statsChange small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(r.invalid.length?' · 第 '+r.invalid.slice(0,5).join('、')+' 行格式无效':'')
+    $('#statsChange small').textContent=statsText(parseChange2fa($('#accountsChange').value))
   }else if(kind==='login'){
-    const r=parseLogin($('#accountsLogin').value)
-    $('#statsLogin small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(r.invalid.length?' · 第 '+r.invalid.slice(0,5).join('、')+' 行格式无效':'')
+    $('#statsLogin small').textContent=statsText(parseLogin($('#accountsLogin').value))
   }else{
-    const r=parseEmail($('#accountsEmail').value)
-    $('#statsEmail small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(r.invalid.length?' · 第 '+r.invalid.slice(0,5).join('、')+' 行格式无效':'')
+    $('#statsEmail small').textContent=statsText(parseEmail($('#accountsEmail').value))
   }
   syncControls()
 }
-for(const id of ['accounts2fa','accountsChange','accountsEmail','accountsLogin','newEmail','newSms'])$('#'+id).oninput=updateStats
+for(const id of ['accounts2fa','accountsChange','accountsEmail','accountsLogin','newEmail'])$('#'+id).oninput=updateStats
 
 function reset(){
   cdk=null;jobId=null;jobToken='';job=null;jobKind='';syncExportOptions();clearJob()
+  codeDrafts.clear();lastSig=''
   $('#wallet').innerHTML=''
   clearReceipt()
   $('#accountList').innerHTML='<li class="placeholder">记录仅显示序号和状态，隐藏邮箱及原始结果</li>'
@@ -329,7 +372,7 @@ async function checkCode(code,silent){
     if(phase<2)setPhase(2)
     if(!silent)notify('CDK 验证成功，可提交账号')
     return true
-  }catch{if(!silent)notice('未能核对卡片余额，请联系商家。');return false}
+  }catch(e){if(!silent)notice(e?.message||'未能核对卡片余额，请联系商家。');return false}
   finally{busy=false;$('#validate').disabled=false;syncControls()}
 }
 async function validate(){
@@ -343,7 +386,7 @@ async function submit(){
   if(busy)return
   if(site.tools.cdk&&!cdk)return notify('请先验证兑换码')
   const parsed=kind==='2fa'?parse2fa($('#accounts2fa').value):kind==='change2fa'?parseChange2fa($('#accountsChange').value):kind==='login'?parseLogin($('#accountsLogin').value):parseEmail($('#accountsEmail').value)
-  if(parsed.invalid.length)return notify('第 '+parsed.invalid.slice(0,5).join('、')+' 行格式无效，请检查后重试')
+  if(parsed.invalid.length)return notify('第 '+parsed.invalid.slice(0,3).map(x=>x.line+' 行：'+x.reason).join('；')+'，请检查后重试')
   if(!parsed.accounts.length)return notify('请填写账号')
   if(parsed.accounts.length>200)return notify('最多提交 200 个账号')
   busy=true;$('#submit').disabled=true
@@ -354,13 +397,14 @@ async function submit(){
     if(clearing)return
     clearReceipt()
     jobId=r.job_id;jobToken=r.token||'';job={status:'pending',total:r.total,accounts:[]};saveJob()
+    codeDrafts.clear();lastSig=''
     $('#wallet').replaceChildren()
     $('#cntTotal').textContent=value(r.total)
     $('#accountList').innerHTML='<li class="placeholder">已提交 '+r.total+' 条记录，等待处理结果</li>'
     setPhase(3)
     notify('已提交 '+r.total+' 个账号，开始处理')
     schedulePoll(0)
-  }catch{notice('未能确认提交结果，请先核对记录，避免重复扣次。')}
+  }catch(e){notice(e?.message||'未能确认提交结果，请先核对记录，避免重复扣次。')}
   finally{busy=false;syncControls()}
 }
 $('#submit').onclick=submit
@@ -369,14 +413,27 @@ let isPolling=false
 const TOOLS_EXPORT_EXT=EXPORT_EXT
 const EXTRA_EXPORT=['sub2api','cpa','cpa-text','cockpit']
 let jobKind=''
-function syncExportOptions(){
-  const s=$('#exportFmt');if(!s)return
-  // 只有「邮箱转换格式」任务会拿到 OAuth 令牌，其他工具类型只保留 TXT 选项
-  const login=jobKind==='login'
-  for(const o of s.options)if(EXTRA_EXPORT.includes(o.value)){o.hidden=!login;o.disabled=!login}
-  if(!login&&EXTRA_EXPORT.includes(s.value))s.value='txt'
+function setExportFmt(key){
+  exportFmtValue=TOOLS_EXPORT_EXT[key]?key:'txt'
+  for(const b of $('#exportFmt').querySelectorAll('button[data-fmt]'))b.setAttribute('aria-pressed',String(b.dataset.fmt===exportFmtValue))
 }
-const toolsExportFmt=()=>{const s=$('#exportFmt');return s&&TOOLS_EXPORT_EXT[s.value]&&!(s.selectedOptions[0]&&s.selectedOptions[0].hidden)?s.value:'txt'}
+function syncExportOptions(){
+  const box=$('#exportFmt');if(!box)return
+  // 只有「邮箱转换格式」会拿到 OAuth 令牌，其他工具类型只保留 TXT 选项
+  const login=jobKind==='login'
+  for(const b of box.querySelectorAll('button[data-fmt]')){
+    const extra=EXTRA_EXPORT.includes(b.dataset.fmt)
+    b.hidden=extra&&!login
+    b.disabled=extra&&!login
+  }
+  if(!login&&EXTRA_EXPORT.includes(exportFmtValue))setExportFmt('txt')
+}
+$('#exportFmt').onclick=ev=>{
+  const b=ev.target.closest('button[data-fmt]')
+  if(b&&!b.hidden&&!b.disabled)setExportFmt(b.dataset.fmt)
+}
+syncExportOptions()
+const toolsExportFmt=()=>TOOLS_EXPORT_EXT[exportFmtValue]?exportFmtValue:'txt'
 const toolsExportUrl=fmt=>'/api/tools/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)+'&format='+encodeURIComponent(fmt)
 $('#export').onclick=()=>{
   if(!jobId)return notify('暂无可导出的任务')
@@ -391,19 +448,6 @@ $('#exportCopy').onclick=async()=>{
     await copy(await res.text())
   }catch{notify('复制失败，请检查网络后重试')}
 }
-const codeDlg=$('#codeDlg')
-let dlgFor=null
-const codeDismissed=new Set()
-function openCodeDialog(accId,label){
-  if(!codeDlg||codeDlg.open)return
-  dlgFor=accId
-  const title=$('#codeDlgTitle')
-  if(title)title.textContent='输入'+(label||'邮箱验证码')
-  $('#codeInput').value=''
-  codeDlg.showModal()
-  $('#codeInput').focus()
-}
-let codeBusy=false
 async function submitCode(accId,code,btn){
   if(codeBusy)return
   if(!/^\d{4,10}$/.test(code))return notify('请输入 4 至 10 位数字验证码')
@@ -412,33 +456,32 @@ async function submitCode(accId,code,btn){
   try{
     await api('tools/code',{job_id:jobId,token:jobToken,account_id:accId,code})
     notify('已提交验证码')
-    codeDismissed.delete(accId)
-    if(codeDlg&&codeDlg.open)codeDlg.close()
+    codeDrafts.delete(accId)
+    lastSig=''
     schedulePoll(0)
-  }catch{notify('本次提交未确认')}
+  }catch(e){notify(e?.message||'本次提交未确认')}
   finally{codeBusy=false;if(btn)btn.disabled=false}
 }
-if(codeDlg){
-  $('#codeForm').onsubmit=ev=>{ev.preventDefault();submitCode(dlgFor,$('#codeInput').value.trim(),$('#codeForm button[type=submit]'))}
-  $('#codeCancel').onclick=()=>{if(dlgFor!=null)codeDismissed.add(dlgFor);codeDlg.close()}
-  document.addEventListener('click',ev=>{
-    const b=ev.target.closest('[data-code-send]')
-    if(!b)return
-    const inp=document.querySelector('[data-code-input="'+b.dataset.codeSend+'"]')
-    submitCode(Number(b.dataset.codeSend),(inp&&inp.value||'').trim(),b)
-  })
-}
+$('#orderProgress').addEventListener('input',ev=>{
+  const inp=ev.target.closest('[data-code-input]')
+  if(inp)codeDrafts.set(Number(inp.dataset.codeInput),inp.value)
+})
+$('#orderProgress').addEventListener('click',ev=>{
+  const b=ev.target.closest('[data-code-send]')
+  if(!b)return
+  const inp=document.querySelector('[data-code-input="'+b.dataset.codeSend+'"]')
+  submitCode(Number(b.dataset.codeSend),(inp&&inp.value||'').trim(),b)
+})
 let pollTimer=null
 const schedulePoll=(ms=3000)=>{clearTimeout(pollTimer);pollTimer=setTimeout(()=>{pollTimer=null;poll()},ms)}
 function accountRow(a,index){
   const stLabel={pending:'待处理',processing:'处理中',done:'已完成',failed:'失败'}[a.status]||'待核对'
   const tone=a.status==='done'?'settled':a.status==='failed'?'neutral':'hold'
+  const reason=a.status==='failed'?`<small class="recordReason">原因：${esc(a.reason||'任务失败，请查看结果或联系商家')}</small>`:''
   return `<li class="${a.status==='done'?'success':''}">
     <strong>记录 ${index+1}</strong>
     <span class="recordState ${tone}">${stLabel}</span>
-    <div class="recordOps">
-      ${a.need_code?`<div class="row"><input data-code-input="${a.id}" inputmode="numeric" maxlength="10" autocomplete="one-time-code" aria-label="记录 ${index+1} 邮箱验证码" placeholder="邮箱收到的验证码"><button class="primary" data-code-send="${a.id}">提交验证码</button></div>`:''}
-    </div>
+    <div class="recordOps">${reason}</div>
   </li>`
 }
 async function poll(){
@@ -463,8 +506,6 @@ async function poll(){
     $('#accountList').innerHTML=accounts.length
       ?accounts.map(accountRow).join('')
       :'<li class="placeholder">已提交 '+(Number.isSafeInteger(r.total)?r.total:0)+' 条记录，等待处理结果</li>'
-    const waiting=accounts.find(a=>a.need_code&&!codeDismissed.has(a.id))
-    if(waiting)openCodeDialog(waiting.id,waiting.code_label)
     const ended=accounts.filter(a=>['done','failed','skipped'].includes(a.status)).length
     $('#jobProgress').value=accounts.length?Math.round(100*ended/accounts.length):0
     if(st==='done'||st==='failed'||st==='cancelled'){

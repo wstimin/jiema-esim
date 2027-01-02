@@ -387,7 +387,6 @@ export function createApp(store,adminKey,secure=true,options={}) {
       if(!current||current.id!==user.id||!permitted(current,action,b))return json({error:'登录已失效，请重新登录'},401)
       return json(result)
     }catch(e){
-      if(e instanceof Problem&&url.startsWith('/api/tools/'))return json({error:'请求未完成，请核对记录。'},400)
       if(e instanceof Problem)return json({error:e.message},400)
       console.error('request error',e.code||e.name)
       json({error:'操作失败，请检查输入或服务器状态'},500)

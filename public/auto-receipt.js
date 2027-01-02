@@ -67,54 +67,88 @@ export function scrubSession(storage,key){
 }
 
 // Read-only progress view for the auto job. Only known states and masked counts are shown.
-const autoStages=['验证兑换码','导入任务','提交处理','处理账号','交付结果']
+const autoStages=[
+  ['verify','验证兑换码'],['import','导入账号'],['submit','提交任务'],['process','处理账号'],
+  ['code','填写邮箱验证码'],['confirm','等待确认'],['deliver','交付结果']
+]
 export function autoProgress({phase=1,status='',accounts=[],total=0,success=null,stale=false}={}){
-  const rows=['等待验证自动模式 CDK。','粘贴账号列表并检查格式。','提交后生成任务记录。','尚未开始。','完成后可导出结果。']
-  const states=Array(5).fill('future')
   const list=Array.isArray(accounts)?accounts:[]
   const count=valid(total)&&total>0?total:list.length
   const finished=valid(success)?success:list.filter(a=>a.status==='done').length
-  const needCode=list.filter(a=>a.need_code).length
+  const waiting=list.filter(a=>a.need_code).length
   const confirm=list.filter(a=>a.status==='confirm').length
   const terminal=['done','failed','cancelled'].includes(status)
-  const view=(label,tone='normal')=>({label,tone,steps:autoStages.map((title,i)=>({title,note:rows[i],state:states[i]}))})
-  const done=n=>states.fill('done',0,n)
+  const rows={
+    verify:'等待验证自动模式 CDK。',
+    import:'粘贴账号列表并检查格式。',
+    submit:'提交后生成任务记录。',
+    process:'尚未开始。',
+    code:'需要手填验证码时会在这里提示。',
+    confirm:'有记录待确认时会在这里处理。',
+    deliver:'完成后可导出结果。'
+  }
+  const hidden={code:true,confirm:true}
+  const states={}
+  for(const [key] of autoStages)states[key]='future'
+  const mark=(key,state,note)=>{states[key]=state;if(note!==undefined)rows[key]=note}
+  const doneThrough=n=>{autoStages.slice(0,n).forEach(([key])=>states[key]='done')}
+  const view=(label,tone='normal')=>({
+    label,tone,
+    codeKey:waiting?'code':'',
+    confirmKey:confirm?'confirm':'',
+    steps:autoStages.map(([key,title])=>({key,title,note:rows[key],state:states[key],hidden:!!hidden[key]}))
+  })
   if(stale&&!terminal){
-    done(3);states[3]='review';states[4]='review'
-    rows[3]='最新处理状态尚未确认。'
-    rows[4]='结果与扣次待核对，请勿重复提交。'
+    doneThrough(4)
+    mark('process','review','最新处理状态尚未确认。')
+    mark('deliver','review','结果与扣次待核对，请勿重复提交。')
     return view('状态待核对','review')
   }
-  if(phase<=1&&!terminal){states[0]='current';return view('未验证')}
-  if(phase===2&&!terminal){done(1);states[1]='current';rows[0]='已确认自动模式 CDK。';return view('待提交')}
-  if(!terminal&&phase<4){
-    done(3);states[3]='current'
-    rows[0]='已确认自动模式 CDK。';rows[1]='已接收 '+count+' 条账号记录。';rows[2]='已提交并生成任务。'
-    rows[3]=status==='pending'?'任务已提交，等待处理。':'正在逐条处理账号。'
-    if(status!=='pending'&&confirm)rows[3]='有 '+confirm+' 条待确认。'
-    else if(status!=='pending'&&needCode)rows[3]='有 '+needCode+' 条等待输入邮箱验证码。'
-    rows[4]='完成后可导出结果。'
-    return view(status==='pending'?'待处理':'处理中')
+  if(phase<=1&&!terminal){mark('verify','current');return view('未验证')}
+  if(phase===2&&!terminal){
+    mark('verify','done','已确认自动模式 CDK。')
+    mark('import','current')
+    return view('待提交')
   }
-  done(3)
-  rows[0]='已确认自动模式 CDK。';rows[1]='已接收 '+count+' 条账号记录。';rows[2]='已提交并生成任务。'
+  if(!terminal&&phase<4){
+    mark('verify','done','已确认自动模式 CDK。')
+    mark('import','done','已接收 '+count+' 条账号记录。')
+    mark('submit','done','已提交并生成任务。')
+    if(status==='pending'){mark('process','current','任务已提交，等待处理。');return view('待处理')}
+    if(waiting){
+      hidden.code=false
+      mark('process','done','已提交处理，等待输入验证码。')
+      mark('code','current',waiting+' 条等待输入邮箱验证码。')
+    }else if(confirm){
+      hidden.confirm=false
+      mark('process','done','已处理完成，等待确认。')
+      mark('confirm','current',confirm+' 条待确认。')
+    }else{
+      mark('process','current','正在逐条处理账号。')
+    }
+    if(waiting&&confirm){hidden.confirm=false;mark('confirm','future',confirm+' 条待确认。')}
+    mark('deliver','future','完成后可导出结果。')
+    return view(waiting?'待输入验证码 '+waiting:confirm?'待确认 '+confirm:'处理中',waiting||confirm?'review':'normal')
+  }
+  mark('verify','done','已确认自动模式 CDK。')
+  mark('import','done','已接收 '+count+' 条账号记录。')
+  mark('submit','done','已提交并生成任务。')
   if(status==='failed'){
-    states[3]='review';states[4]='review'
-    rows[3]='任务处理失败。';rows[4]='结果与扣次待核对，请查看账单明细。'
+    mark('process','review','任务处理失败。')
+    mark('deliver','review','请查看每条记录的原因与账单明细。')
     return view('任务失败','review')
   }
   if(status==='cancelled'){
-    states[3]='closed';states[4]='closed'
-    rows[3]='任务已取消，保留已完成记录。';rows[4]='可导出已完成的记录。'
+    mark('process','closed','任务已取消，保留已完成记录。')
+    mark('deliver','closed','可导出已完成的记录。')
     return view('已取消','neutral')
   }
   if(status==='done'){
-    states.fill('done')
-    rows[3]='已完成 '+finished+' / '+count+' 条记录。'
-    rows[4]='可在下方导出结果。'
+    mark('process','done','已完成 '+finished+' / '+count+' 条记录。')
+    mark('deliver','done','可在下方导出结果。')
     return view('已完成','settled')
   }
-  states[3]='review';states[4]='review'
-  rows[3]='最新处理状态尚未确认。';rows[4]='结果与扣次待核对，请查看账单明细。'
+  mark('process','review','最新处理状态尚未确认。')
+  mark('deliver','review','结果与扣次待核对，请查看账单明细。')
   return view('待核对','review')
 }

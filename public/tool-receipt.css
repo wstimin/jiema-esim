@@ -4,6 +4,8 @@
 #kindTabs button{min-width:96px}
 #closed p{margin-top:var(--space-2);font-size:var(--text-note)}
 #accountList .recordOps .row{align-items:center}
+.newEmailField{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:var(--text-note);font-weight:600;color:var(--sub)}
+.newEmailField input{margin:0}
 @media(max-width:520px){
   #kindTabs button{min-width:0}
   #eraseReview{gap:var(--space-2)}

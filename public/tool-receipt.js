@@ -14,64 +14,111 @@ export function toolBill(mode){
   return {title:'本单费用待核对',note:'缺少提交时的收费记录，请联系商家核对。',review:true}
 }
 
-const TOOL_STAGES={'2fa':'开启 2FA',change2fa:'更换 2FA',email:'换绑邮箱',login:'转换格式'}
+const TOOL_KIND_NAME={'2fa':'开启 2FA',change2fa:'更换 2FA',email:'换绑邮箱',login:'邮箱转换格式'}
+// Steps per tool kind, matching the real worker order.
+const TOOL_STEPS={
+  '2fa':[['login','登录账号'],['register','注册 2FA'],['activate','激活 2FA']],
+  change2fa:[['login','登录账号'],['register','注册新 2FA'],['activate','激活并移除旧因子']],
+  email:[['login','登录原账号'],['apply','提交换绑申请'],['newcode','等待新邮箱验证码'],['verifyNew','验证并确认']],
+  login:[['login','登录账号'],['token','换取令牌']]
+}
+const TOOL_STAGE_STEP={
+  '2fa':{login:'login',register:'register',activate:'activate',done:'deliver'},
+  change2fa:{login:'login',register:'register',activate:'activate',cleanup:'activate',done:'deliver'},
+  email:{login:'login',apply:'apply',newcode:'newcode',verify:'verifyNew',done:'deliver'},
+  login:{login:'login',token:'token',done:'deliver'}
+}
 const validCount=n=>Number.isSafeInteger(n)&&n>=0
 // Read-only progress view for the tools job. Never include account identities or raw results.
 export function toolProgress({phase=1,status='',accounts=[],total=0,stale=false,kind='2fa',cdk=true}={}){
-  const stageName=TOOL_STAGES[kind]||'处理账号'
-  const titles=[cdk?'验证兑换码':'确认收费状态','选择工具','提交处理',stageName,'交付结果']
-  const rows=[cdk?'等待验证账号工具 CDK。':'当前免费开放，无需兑换码。','选择工具类型并粘贴账号。','提交后生成任务记录。','尚未开始。','完成后可导出结果。']
-  const states=Array(5).fill('future')
   const list=Array.isArray(accounts)?accounts:[]
   const count=validCount(total)&&total>0?total:list.length
   const ended=list.filter(a=>['done','failed','skipped'].includes(a.status)).length
-  const needCode=list.filter(a=>a.need_code).length
+  const waiting=list.filter(a=>a.need_code)
+  const active=list.filter(a=>!['done','failed','skipped'].includes(a.status))
   const terminal=['done','failed','cancelled'].includes(status)
-  const view=(label,tone='normal')=>({label,tone,steps:titles.map((title,i)=>({title,note:rows[i],state:states[i]}))})
-  const done=n=>states.fill('done',0,n)
+  const k=Object.hasOwn(TOOL_KIND_NAME,kind)?kind:'2fa'
+  const defs=[['verify',cdk?'验证兑换码':'确认收费状态'],['import','导入账号'],...TOOL_STEPS[k],['deliver','交付结果']]
+  const order=defs.map(([key])=>key)
+  const rows={
+    verify:cdk?'等待验证账号工具 CDK。':'当前免费开放，无需兑换码。',
+    import:'选择工具类型并粘贴账号。',
+    deliver:'完成后可导出结果。'
+  }
+  for(const [key] of defs)if(rows[key]===undefined)rows[key]='尚未开始。'
+  const hidden={newcode:true}
+  const states={}
+  for(const key of order)states[key]='future'
+  const mark=(key,state,note)=>{if(key in states){states[key]=state;if(note!==undefined)rows[key]=note}}
+  const waitingNew=waiting.some(a=>a.code_label==='新邮箱验证码')
+  const codeKey=waiting.length?(waitingNew&&k==='email'?'newcode':'login'):''
+  const view=(label,tone='normal')=>{
+    if(codeKey)hidden[codeKey]=false
+    return {label,tone,codeKey,steps:defs.map(([key,title])=>({key,title,note:rows[key],state:states[key],hidden:!!hidden[key]}))}
+  }
+  const cdkNote=()=>mark('verify','done',cdk?'已确认账号工具 CDK。':'当前免费开放。')
+  const loginKey=TOOL_STEPS[k][0][0]
   if(stale&&!terminal){
-    done(3);states[3]='review';states[4]='review'
-    rows[3]='最新处理状态尚未确认。'
-    rows[4]='结果与扣次待核对，请勿重复提交。'
+    cdkNote()
+    mark('import','done','已接收 '+count+' 条账号记录。')
+    mark(loginKey,'review','最新处理状态尚未确认。')
+    mark('deliver','review','结果与扣次待核对，请勿重复提交。')
     return view('状态待核对','review')
   }
-  if(phase<=1&&!terminal){states[0]='current';return view('未验证')}
+  if(phase<=1&&!terminal){mark('verify','current');return view('未验证')}
   if(phase===2&&!terminal){
-    done(1);states[1]='current'
-    rows[0]=cdk?'已确认账号工具 CDK。':'当前免费开放。'
+    cdkNote()
+    mark('import','current')
     return view('待提交')
   }
   if(!terminal&&phase<4){
-    done(3);states[3]='current'
-    rows[0]=cdk?'已确认账号工具 CDK。':'当前免费开放。'
-    rows[1]='已选择'+stageName+'。'
-    rows[2]='已接收 '+count+' 条账号记录并提交。'
-    rows[3]=status==='pending'?'任务已提交，等待处理。':'正在逐条处理账号。'
-    if(status!=='pending'&&needCode)rows[3]='有 '+needCode+' 条等待输入邮箱验证码。'
-    rows[4]='完成后可导出结果。'
-    return view(status==='pending'?'待处理':'处理中')
+    cdkNote()
+    mark('import','done','已接收 '+count+' 条账号记录。')
+    const loginIndex=order.indexOf(loginKey)
+    if(status==='pending'){
+      mark(loginKey,'current','任务已提交，等待处理。')
+      return view('待处理')
+    }
+    const map=TOOL_STAGE_STEP[k]
+    let curIndex=loginIndex
+    for(const a of active){
+      let key=map[a.stage]||''
+      if(a.need_code)key=waitingNew&&k==='email'?'newcode':map.login
+      const idx=order.indexOf(key)
+      if(idx>curIndex)curIndex=idx
+    }
+    curIndex=Math.min(curIndex,order.length-2)
+    const curKey=order[curIndex]
+    for(let i=0;i<order.length;i++){
+      const key=order[i]
+      if(i<curIndex){states[key]=states[key]==='done'?states[key]:'done';if(rows[key]==='尚未开始。')rows[key]='已完成。'}
+      else if(i===curIndex)states[key]='current'
+      else states[key]='future'
+    }
+    rows[curKey]=waiting.length
+      ?waiting.length+' 条等待输入'+(waitingNew&&k==='email'?'新邮箱':'')+'验证码。'
+      :'正在处理 '+(active.length||count)+' 条账号。'
+    mark('deliver','future','完成后可导出结果。')
+    return view(waiting.length?'待输入验证码 '+waiting.length:'处理中',waiting.length?'review':'normal')
   }
-  done(3)
-  rows[0]=cdk?'已确认账号工具 CDK。':'当前免费开放。'
-  rows[1]='已选择'+stageName+'。'
-  rows[2]='已接收 '+count+' 条账号记录并提交。'
+  cdkNote()
+  mark('import','done','已接收 '+count+' 条账号记录。')
   if(status==='failed'){
-    states[3]='review';states[4]='review'
-    rows[3]='任务处理失败。';rows[4]='结果与扣次待核对，请查看账单明细。'
+    mark(loginKey,'review','任务处理失败。')
+    mark('deliver','review','请查看每条记录的原因与账单明细。')
     return view('任务失败','review')
   }
   if(status==='cancelled'){
-    states[3]='closed';states[4]='closed'
-    rows[3]='任务已取消，保留已完成记录。';rows[4]='可导出已完成的记录。'
+    for(const [key] of defs)if(key!=='deliver'){states[key]='closed';if(rows[key]==='尚未开始。')rows[key]='已停止。'}
+    mark('deliver','closed','任务已取消，保留已完成记录。')
     return view('已取消','neutral')
   }
   if(status==='done'){
-    states.fill('done')
-    rows[3]='已处理 '+ended+' / '+count+' 条记录。'
-    rows[4]='可在下方导出结果。'
+    for(const [key] of defs)if(!hidden[key]){states[key]='done';if(rows[key]==='尚未开始。')rows[key]='已完成。'}
+    rows.deliver='已完成 '+ended+' / '+count+' 条记录。'
     return view('已完成','settled')
   }
-  states[3]='review';states[4]='review'
-  rows[3]='最新处理状态尚未确认。';rows[4]='结果与扣次待核对，请查看账单明细。'
+  mark(loginKey,'review','最新处理状态尚未确认。')
+  mark('deliver','review','结果与扣次待核对，请查看账单明细。')
   return view('待核对','review')
 }

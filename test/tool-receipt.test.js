@@ -84,18 +84,53 @@ test('tool progress follows the selected kind and never asserts unverified resul
   assert.equal(free.steps[0].title,'确认收费状态')
   assert.equal(free.steps[0].state,'done')
   const email=toolProgress({phase:3,status:'running',kind:'email',cdk:true,total:2,accounts:[
-    {id:1,status:'done'},{id:2,status:'need_code',need_code:true}
+    {id:1,status:'done'},{id:2,status:'need_code',need_code:true,code_label:'新邮箱验证码'}
   ]})
-  assert.equal(email.steps[3].title,'换绑邮箱')
-  assert.match(email.steps[3].note,/验证码/)
-  assert.equal(email.label,'处理中')
-  assert.doesNotMatch(JSON.stringify(email),/已完成/)
+  assert.equal(email.label,'待输入验证码 1')
+  const cur=email.steps.find(s=>s.state==='current')
+  assert.equal(cur.title,'等待新邮箱验证码')
+  assert.equal(email.codeKey,'newcode')
+  assert.match(cur.note,/新邮箱/)
+  assert.notEqual(email.label,'已完成')
+  assert.equal(email.steps.find(s=>s.key==='newcode').state,'current')
   const done=toolProgress({phase:4,status:'done',kind:'login',accounts:[{status:'done'}]})
   assert.equal(done.label,'已完成')
-  assert.equal(done.steps[3].title,'转换格式')
+  assert.equal(done.steps.find(s=>s.key==='token').title,'换取令牌')
+  assert.ok(done.steps.filter(s=>!s.hidden).every(s=>s.state==='done'))
   assert.equal(toolProgress({phase:4,status:'failed'}).label,'任务失败')
   assert.equal(toolProgress({phase:4,status:'cancelled'}).label,'已取消')
   assert.equal(toolProgress({phase:3,status:'running',stale:true}).label,'状态待核对')
   const privateRow=toolProgress({phase:3,status:'running',kind:'email',accounts:[{email:'PRIVATE',status:'need_code',need_code:true}]})
   assert.doesNotMatch(JSON.stringify(privateRow),/PRIVATE/)
+})
+
+test('public tool receipts map failure reasons and stages to whitelisted labels',()=>{
+  const r=publicToolReceipt({id:1,kind:'email',status:'done',total:2,success:1,fail:1,mode:'card',accounts:[
+    {id:1,kind:'email',status:'failed',step:'失败',result:'验证码有误 PRIVATE@example.com'},
+    {id:2,kind:'email',status:'done',step:'完成',result:'new@example.com----PRIVATE----SECRET----https://x'},
+    {id:3,kind:'email',status:'processing',step:'等待新邮箱验证码',result:''},
+    {id:4,kind:'email',status:'processing',step:'注册新的 2FA',result:''}
+  ]})
+  assert.equal(r.accounts[0].reason,'验证码有误')
+  assert.equal(r.accounts[1].reason,'')
+  assert.equal(r.accounts[1].stage,'done')
+  assert.equal(r.accounts[2].stage,'newcode')
+  assert.equal(r.accounts[3].stage,'register')
+  assert.doesNotMatch(JSON.stringify(r),/PRIVATE|example|SECRET/)
+})
+
+test('tools submit validation errors stay free of account identities',t=>{
+  const s=openStore(':memory:',randomBytes(32))
+  t.after(()=>s.close())
+  s.admin('toolsSettings',{enabled:'on',price:'9'})
+  return Promise.all([
+    s.toolsSubmit({kind:'2fa',accounts:[{email:'private@example.com',password:''}]}).then(()=>assert.fail(),e=>{
+      assert.match(e.message,/请填写登录密码/)
+      assert.doesNotMatch(e.message,/private@example\.com/)
+    }),
+    s.toolsSubmit({kind:'change2fa',accounts:[{email:'private@example.com',password:'pw'}]}).then(()=>assert.fail(),e=>{
+      assert.match(e.message,/请填写旧 2FA 密钥/)
+      assert.doesNotMatch(e.message,/private@example\.com/)
+    })
+  ])
 })

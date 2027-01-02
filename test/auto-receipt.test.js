@@ -86,13 +86,19 @@ test('auto progress only shows corroborated job stages and known counts',()=>{
   const running=autoProgress({phase:3,status:'running',total:3,accounts:[
     {id:1,status:'done'},{id:2,status:'need_code',need_code:true},{id:3,status:'confirm'}
   ]})
-  assert.equal(running.label,'处理中')
-  assert.equal(running.steps.findIndex(s=>s.state==='current'),3)
-  assert.match(JSON.stringify(running),/待确认|验证码/)
+  assert.equal(running.label,'待输入验证码 1')
+  const current=running.steps.find(s=>s.state==='current')
+  assert.equal(current.key,'code')
+  assert.match(current.note,/验证码/)
+  assert.equal(running.steps.find(s=>s.key==='confirm').hidden,false)
   assert.doesNotMatch(JSON.stringify(running),/已完成/)
+  const plain=autoProgress({phase:3,status:'running',total:2,accounts:[{id:1,status:'processing'}]})
+  assert.equal(plain.steps.find(s=>s.key==='code').hidden,true)
+  assert.equal(plain.steps.find(s=>s.key==='confirm').hidden,true)
+  assert.equal(plain.steps.find(s=>s.state==='current').key,'process')
   const done=autoProgress({phase:4,status:'done',total:3,success:3,accounts:[]})
   assert.equal(done.label,'已完成')
-  assert.ok(done.steps.every(s=>s.state==='done'))
+  assert.ok(done.steps.filter(s=>!s.hidden).every(s=>s.state==='done'))
   assert.equal(autoProgress({phase:4,status:'cancelled'}).label,'已取消')
   assert.equal(autoProgress({phase:4,status:'failed'}).label,'任务失败')
   const stale=autoProgress({phase:3,status:'running',stale:true})
@@ -100,4 +106,17 @@ test('auto progress only shows corroborated job stages and known counts',()=>{
   assert.equal(stale.tone,'review')
   assert.doesNotMatch(JSON.stringify(stale),/已完成|已收到/)
   assert.equal(autoProgress({phase:4,status:'done',stale:true}).label,'已完成')
+})
+
+test('public auto receipts map failure reasons to whitelisted Chinese labels',()=>{
+  const receipt=publicTaskReceipt({id:1,status:'done',total:2,success:0,fail:2,billing:{debited:0,exact:true,open:0},
+    accounts:[
+      {id:1,status:'failed',result:'密码验证失败 HTTP 401 PRIVATE_TOKEN'},
+      {id:2,status:'failed',result:'PRIVATE unknown upstream detail'},
+      {id:3,status:'done',result:'account----PRIVATE_PASSWORD'}
+    ]})
+  assert.equal(receipt.accounts[0].reason,'账号或密码错误')
+  assert.equal(receipt.accounts[1].reason,'任务失败，请查看结果或联系商家')
+  assert.equal(receipt.accounts[2].reason,'')
+  assert.doesNotMatch(JSON.stringify(receipt),/PRIVATE/)
 })

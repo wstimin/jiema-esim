@@ -3,6 +3,7 @@ import {value,debitText,billNote,balanced,balanceText,rowCharge,rowLabel,issueTe
 import {applySite} from './site-frame.js'
 icons()
 let cdk,jobId=null,busy=false,jobToken='',phase=1,job=null
+let codeDrafts=new Map(),codeBusy=false,exportFmtValue='txt',lastSig=''
 const STORE_KEY='mayu.auto.job'
 let clearing=false
 try{scrubSession(sessionStorage,STORE_KEY)}catch{}
@@ -34,6 +35,7 @@ $('#confirmErase').onclick=()=>{
   clearTimeout(pollTimer)
   wipeInputs()
   jobId=null;jobToken='';cdk=null;job=null
+  codeDrafts.clear();lastSig=''
   $('#accountList').innerHTML='<li class="placeholder">提交账号后，这里显示每个账号的实时进度</li>'
   $('#wallet').replaceChildren()
   clearReceipt()
@@ -51,25 +53,64 @@ function syncControls(){
   $('#export').disabled=!ready
   $('#exportCopy').disabled=!ready
 }
+function codeRow(a,index){
+  return `<div class="mailitem" data-code-row="${a.id}">
+    <span class="mailname">记录 ${index+1}</span>
+    <span class="mailtime">等待输入邮箱验证码</span>
+    <input data-code-input="${a.id}" inputmode="numeric" maxlength="10" autocomplete="one-time-code" aria-label="记录 ${index+1} 邮箱验证码" placeholder="4–10 位验证码" value="${esc(codeDrafts.get(a.id)||'')}">
+    <button type="button" class="primary" data-code-send="${a.id}">提交验证码</button>
+  </div>`
+}
+function confirmRow(a,index){
+  return `<div class="mailitem confirmItem" data-confirm-row="${a.id}">
+    <span class="mailname">记录 ${index+1}</span>
+    <span class="mailtime">已扣 1 次，待确认</span>
+    <div class="confirmBtns"><button type="button" class="primary" data-confirm="continue" data-acc="${a.id}">继续（换号重试）</button><button type="button" class="outline" data-confirm="cancel" data-acc="${a.id}">取消（结束）</button></div>
+  </div>`
+}
+function resultRows(accounts){
+  return accounts.map((a,i)=>({a,i})).filter(({a})=>['done','failed','skipped'].includes(a.status)).map(({a,i})=>{
+    if(a.status==='done')return `<div class="resultRow ok"><strong>记录 ${i+1}</strong><b>已完成</b></div>`
+    if(a.status==='skipped')return `<div class="resultRow"><strong>记录 ${i+1}</strong><b>已跳过</b></div>`
+    if(a.billing?.cancelledBy)return `<div class="resultRow"><strong>记录 ${i+1}</strong><b>已取消</b></div>`
+    return `<div class="resultRow fail"><strong>记录 ${i+1}</strong><b>失败</b><span class="reason">${esc(a.reason||'任务失败，请查看结果或联系商家')}</span></div>`
+  }).join('')
+}
 function renderProgress(extra={}){
   const list=$('#orderProgress')
   const badge=$('#jobStatus')
   if(!list||!badge)return
-  const {label,tone,steps}=autoProgress({
-    phase,status:job?.status||'',accounts:job?.accounts||[],total:job?.total||0,success:job?.success,...extra
+  const accounts=Array.isArray(job?.accounts)?job.accounts:[]
+  const data=autoProgress({
+    phase,status:job?.status||'',accounts,total:job?.total||0,success:job?.success,...extra
   })
-  badge.dataset.tone=tone
-  if(badge.textContent!==label)badge.textContent=label
-  steps.forEach(({title,note,state},i)=>{
-    const item=list.children[i]
-    if(!item)return
-    item.dataset.progress=state
-    if(state==='current')item.setAttribute('aria-current','step')
-    else item.removeAttribute('aria-current')
-    const head=item.querySelector('strong'),text=item.querySelector('p')
-    if(head&&head.textContent!==title)head.textContent=title
-    if(text&&text.textContent!==note)text.textContent=note
-  })
+  badge.dataset.tone=data.tone
+  if(badge.textContent!==data.label)badge.textContent=data.label
+  const waiting=accounts.map((a,i)=>({a,i})).filter(x=>x.a.need_code)
+  const confirms=accounts.map((a,i)=>({a,i})).filter(x=>x.a.status==='confirm')
+  const doneList=accounts.filter(a=>['done','failed','skipped'].includes(a.status))
+  const sig=JSON.stringify([
+    data.steps.map(s=>[s.key,s.title,s.note,s.state,s.hidden]),
+    waiting.map(x=>[x.a.id,x.i]),
+    confirms.map(x=>[x.a.id,x.i]),
+    doneList.map(a=>[a.id,a.status,a.reason||'',a.billing?.cancelledBy||''])
+  ])
+  if(sig===lastSig)return
+  lastSig=sig
+  const active=document.activeElement
+  const focusId=active&&active.getAttribute?active.getAttribute('data-code-input'):null
+  const caret=focusId&&typeof active.selectionStart==='number'?active.selectionStart:null
+  list.innerHTML=data.steps.filter(s=>!s.hidden).map(s=>{
+    let rows=''
+    if(s.key==='code'&&waiting.length)rows=`<div class="stepRows">${waiting.map(({a,i})=>codeRow(a,i)).join('')}</div>`
+    if(s.key==='confirm'&&confirms.length)rows=`<div class="stepRows">${confirms.map(({a,i})=>confirmRow(a,i)).join('')}</div>`
+    if(s.key==='deliver'){const r=resultRows(accounts);if(r)rows=`<div class="stepRows">${r}</div>`}
+    return `<li data-step="${s.key}" data-progress="${s.state}"${s.state==='current'?' aria-current="step"':''}><strong>${esc(s.title)}</strong><p>${esc(s.note)}</p>${rows}</li>`
+  }).join('')
+  if(focusId){
+    const inp=list.querySelector('[data-code-input="'+focusId+'"]')
+    if(inp){inp.focus();try{inp.setSelectionRange(caret??inp.value.length,caret??inp.value.length)}catch{}}
+  }
 }
 function setPhase(p){
   phase=p
@@ -94,6 +135,7 @@ async function load(){
 }
 function reset(){
   cdk=null;jobId=null;jobToken='';job=null;clearJob()
+  codeDrafts.clear();lastSig=''
   notice()
   $('#wallet').innerHTML=''
   clearReceipt()
@@ -139,7 +181,7 @@ function parseAccounts(raw){
   const invalid=[],seen=new Set(),dupes=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitAccountLine(l)
-    if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
+    if(parts.length<2||!parts[0].includes('@')){invalid.push({line:idx+1,reason:parts.length<2?'缺少密码或接码地址':'第一段不是邮箱'});return}
     const account=parts[0]
     let password='',secret='',sms_url='',type='auto'
     const rest=parts.slice(1)
@@ -149,7 +191,7 @@ function parseAccounts(raw){
       if(URL_RE.test(p)){if(!sms_url)sms_url=p}
       else if(!secret)secret=p
     }
-    if(!password&&!secret&&!sms_url){invalid.push(idx+1);return}
+    if(!password&&!secret&&!sms_url){invalid.push({line:idx+1,reason:'缺少密码或接码地址'});return}
     const key=account.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -161,7 +203,8 @@ function parseAccounts(raw){
 }
 function updateStats(){
   const r=parseAccounts($('#accounts').value)
-  $('#accStats small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(r.invalid.length?' · 第 '+r.invalid.slice(0,5).join('、')+' 行格式无效':'')
+  const bad=r.invalid.slice(0,3).map(x=>'第 '+x.line+' 行'+x.reason).join('；')
+  $('#accStats small').textContent='输入 '+r.count+' 条 · 重复 '+r.dupes+' 条 · 可提交 '+r.accounts.length+' 个账号'+(bad?' · '+bad:'')
   syncControls()
 }
 $('#accounts').oninput=updateStats
@@ -183,7 +226,7 @@ async function checkCode(code,silent){
     if(!silent)notify('CDK 验证成功，可提交账号')
     return true
   }catch(e){
-    if(!silent)notice('卡片状态未确认，请勿分享完整兑换码。')
+    if(!silent)notice(e?.message||'卡片状态未确认，请勿分享完整兑换码。')
     return false
   }finally{busy=false;$('#validate').disabled=false;syncControls()}
 }
@@ -199,7 +242,7 @@ async function submit(){
   const raw=$('#accounts').value.trim()
   if(!raw)return notify('请输入账号列表')
   const parsed=parseAccounts(raw)
-  if(parsed.invalid.length)return notify('第 '+parsed.invalid.slice(0,5).join('、')+' 行格式无效，请检查后重试')
+  if(parsed.invalid.length)return notify('第 '+parsed.invalid.slice(0,3).map(x=>x.line+' 行'+x.reason).join('；')+'，请检查后重试')
   const accounts=parsed.accounts
   if(!accounts.length)return notify('账号格式无效：至少需要 邮箱 和 接码地址/密码')
   if(accounts.length>500)return notify('最多提交 500 个账号')
@@ -213,13 +256,14 @@ async function submit(){
     notice()
     clearReceipt()
     jobId=r.job_id;jobToken=r.token||'';job={status:'pending',total:r.total,success:0,accounts:[]};saveJob()
+    codeDrafts.clear();lastSig=''
     $('#cntTotal').textContent=r.total
     $('#accountList').innerHTML='<li class="placeholder">已提交 '+r.total+' 条记录，等待处理结果</li>'
     setPhase(3)
     notify('已提交 '+r.total+' 个账号，开始自动处理')
     schedulePoll(0)
   }catch(e){
-    notice('提交结果尚未确认。请勿重复提交或据此推算扣次。')
+    notice(e?.message||'提交结果尚未确认。请勿重复提交或据此推算扣次。')
   }finally{busy=false;syncControls()}
 }
 $('#submit').onclick=submit
@@ -298,13 +342,13 @@ function accountRow(a,index){
   const stLabel=rowLabel(a)
   const cancelled=!!a.billing?.cancelledBy
   const tone=a.status==='done'?'settled':a.status==='failed'||a.status==='skipped'||cancelled?'neutral':'hold'
+  const reason=a.status==='failed'&&!cancelled?`<small class="recordReason">原因：${esc(a.reason||'任务失败，请查看结果或联系商家')}</small>`:''
   return `<li class="${a.status==='done'?'success':''}">
     <strong>记录 ${index+1}</strong>
     <span class="recordState ${tone}">${esc(stLabel)}</span>
     <div class="recordOps">
+      ${reason}
       <small>${esc(rowCharge(a))}</small>
-      ${a.need_code?`<div class="row"><input data-code-input="${a.id}" inputmode="numeric" maxlength="10" autocomplete="one-time-code" aria-label="记录 ${index+1} 邮箱验证码" placeholder="邮箱收到的验证码"><button class="primary" data-code-send="${a.id}">提交验证码</button></div>`:''}
-      ${a.status==='confirm'?`<div class="row"><button class="primary" data-confirm="continue" data-acc="${a.id}">继续（换号重试）</button><button class="outline" data-confirm="cancel" data-acc="${a.id}">取消（结束）</button></div>`:''}
     </div>
   </li>`
 }
@@ -331,8 +375,6 @@ async function poll(){
     $('#accountList').innerHTML=accounts.length
       ?accounts.map(accountRow).join('')
       :'<li class="placeholder">已提交 '+(Number.isSafeInteger(r.total)?r.total:0)+' 条记录，等待处理结果</li>'
-    const waiting=accounts.find(a=>a.need_code&&!codeDismissed.has(a.id))
-    if(waiting)openCodeDialog(waiting.id)
     const finished=accounts.filter(a=>['done','failed','skipped'].includes(a.status)).length
     $('#jobProgress').value=accounts.length?Math.round(finished/accounts.length*100):0
     if(st==='done'||st==='failed'||st==='cancelled'){
@@ -377,7 +419,13 @@ async function storeFetchJob(id){
   return data
 }
 const EXPORT_EXT={txt:'.txt',sub2api:'-sub2api.json',cpa:'-cpa.zip','cpa-text':'-cpa.jsonl',cockpit:'-cockpit.json'}
-const exportFmt=()=>{const s=$('#exportFmt');return s&&EXPORT_EXT[s.value]?s.value:'txt'}
+const exportFmt=()=>EXPORT_EXT[exportFmtValue]?exportFmtValue:'txt'
+$('#exportFmt').onclick=ev=>{
+  const b=ev.target.closest('button[data-fmt]')
+  if(!b)return
+  exportFmtValue=b.dataset.fmt
+  for(const x of $('#exportFmt').querySelectorAll('button[data-fmt]'))x.setAttribute('aria-pressed',String(x===b))
+}
 const exportUrl=fmt=>'/api/auto/export?job_id='+jobId+'&token='+encodeURIComponent(jobToken)+'&format='+encodeURIComponent(fmt)
 $('#export').onclick=()=>{
   if(!jobId)return notify('暂无可导出的任务')
@@ -392,16 +440,6 @@ $('#exportCopy').onclick=async()=>{
     await copy(await res.text())
   }catch{notify('复制失败，请检查网络后重试')}
 }
-const codeDlg=$('#codeDlg')
-let dlgFor=null,codeBusy=false
-const codeDismissed=new Set()
-function openCodeDialog(accId){
-  if(!codeDlg||codeDlg.open)return
-  dlgFor=accId
-  $('#codeInput').value=''
-  codeDlg.showModal()
-  $('#codeInput').focus()
-}
 async function submitCode(accId,code,btn){
   if(codeBusy)return
   if(!/^\d{4,10}$/.test(code))return notify('请输入 4 至 10 位数字验证码')
@@ -410,18 +448,17 @@ async function submitCode(accId,code,btn){
   try{
     await api('auto/code',{job_id:jobId,token:jobToken,account_id:accId,code})
     notify('已提交验证码')
-    codeDismissed.delete(accId)
-    if(codeDlg&&codeDlg.open)codeDlg.close()
+    codeDrafts.delete(accId)
+    lastSig=''
     schedulePoll(0)
-  }catch{notify('提交结果尚未确认，请勿重复提交。')}
+  }catch(e){notify(e?.message||'提交结果尚未确认，请勿重复提交。')}
   finally{codeBusy=false;if(btn)btn.disabled=false}
 }
-if(codeDlg){
-  codeDlg.addEventListener('close',()=>{$('#codeInput').value=''})
-  $('#codeForm').onsubmit=ev=>{ev.preventDefault();submitCode(dlgFor,$('#codeInput').value.trim(),$('#codeForm button[type=submit]'))}
-  $('#codeCancel').onclick=()=>{if(dlgFor!=null)codeDismissed.add(dlgFor);codeDlg.close()}
-}
-$('#accountList').onclick=async ev=>{
+$('#orderProgress').addEventListener('input',ev=>{
+  const inp=ev.target.closest('[data-code-input]')
+  if(inp)codeDrafts.set(Number(inp.dataset.codeInput),inp.value)
+})
+$('#orderProgress').onclick=async ev=>{
   const sb=ev.target.closest('[data-code-send]')
   if(sb){
     const inp=document.querySelector('[data-code-input="'+sb.dataset.codeSend+'"]')
@@ -433,9 +470,10 @@ $('#accountList').onclick=async ev=>{
   try{
     const response=await api('auto/confirm',{job_id:jobId,token:jobToken,account_id:Number(c.dataset.acc),action:c.dataset.confirm})
     notify((c.dataset.confirm==='cancel'?'已取消本条':'已确认继续')+(response.chargedNow?'，旧记录补扣 1 次':'，本次未新增扣次'))
+    lastSig=''
     schedulePoll(0)
   }catch(e){
-    notice('操作结果尚未确认，请以账单为准。')
+    notice(e?.message||'操作结果尚未确认，请以账单为准。')
     c.disabled=false
   }
 }

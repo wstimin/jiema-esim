@@ -47,6 +47,7 @@
 #accountList .recordState{justify-self:start}
 #accountList .recordOps{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px 10px;min-width:0}
 #accountList .recordOps small{font-size:var(--text-note);color:var(--sub);white-space:nowrap}
+#accountList .recordReason{color:#a1371a;white-space:normal;text-align:right}
 #accountList .recordOps .row{flex:1 1 100%;gap:6px;justify-content:flex-end}
 #accountList .recordOps input{width:auto;flex:1 1 120px;max-width:200px;margin:0}
 #accountList .recordOps button{white-space:nowrap;padding-inline:var(--space-3)}
