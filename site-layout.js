@@ -37,8 +37,10 @@ const artwork=`<svg class="contours" aria-hidden="true" viewBox="0 0 744 158" pr
 export function publicLayout(file,bytes){
   if(!pages.has(file))return bytes
   const [label,notice]=pages.get(file)
-  const home=file==='index.html',fees=file==='fees.html',local=home||fees
-  const path=local?'':'/fees.html'
+  const home=file==='index.html',fees=file==='fees.html'
+  const feePage=fees?'#fees':'/fees.html'
+  const billing=fees?'#billing':'/fees.html#billing'
+  const support=fees?'#support':'/fees.html#support'
   const homeLinks=`<a href="/auto">${glyph("Zap")}自动接码</a>
     <a href="/tools" id="toolsEntry" hidden>${glyph("KeyRound")}账号工具</a>`
   const header=`<a class="skipLink" href="#desk">跳至正文</a>
@@ -51,12 +53,12 @@ export function publicLayout(file,bytes){
       ${home?homeLinks:''}
       ${home?`<a href="#records" class="navSection">${glyph('History')}使用记录</a>`:''}
       ${home?`<a href="#steps">${glyph('BookOpen')}使用说明</a>`:''}
-      <a id="price" class="${home?'':'navSection'}" href="${local?'#fees':path}"${fees?' aria-current="page"':''}>${glyph("Ticket")}价格与计费</a>
+      <a id="price" class="${home?'':'navSection'}" href="${feePage}"${fees?' aria-current="page"':''}>${glyph("Ticket")}价格与计费</a>
       ${home?'<a href="/api-doc" id="apiDocNav" hidden>'+glyph("BookOpen")+'API 文档</a>':''}
     </nav>
     <div class="barActions">
       ${fees?'':'<a id="buy" target="_blank" rel="noopener noreferrer" hidden>'+glyph("ShoppingBag")+'购买 CDK</a>'}
-      <a id="help" href="${path}#support">${glyph("Headphones")}联系商家</a>
+      <a id="help" href="${support}">${glyph("Headphones")}联系商家</a>
     </div>
   </div>
 </header>`
@@ -64,8 +66,8 @@ export function publicLayout(file,bytes){
   <div class="wrap">
     <div><p>${notice}</p><p class="footerNote" hidden></p></div>
     <nav aria-label="页脚">
-      <a href="${home?'/fees.html':path+'#billing'}">${home?'价格与计费':'扣次规则'}</a>
-      <a href="${path}#support">账单核对</a>
+      <a href="${billing}">${fees?'扣次规则':'价格与计费'}</a>
+      <a href="${support}">账单核对</a>
       <a href="#top">返回顶部 <span aria-hidden="true">↑</span></a>
     </nav>
   </div>

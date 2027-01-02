@@ -7,9 +7,9 @@ import {workbench} from './projects.js'
 import {countryHtml,countryName,countrySearch} from './countries.js'
 import {siteForm,bindSite} from './site-settings.js'
 import {roles,members,bindMembers,profile,support} from './team.js'
-import {financialSummary,bindLines,loadOverview,monitor,reviewDesk,bindDesk} from './accounts.js'
+import {financialSummary,bindLines,reviewDesk,bindDesk} from './accounts.js'
 icons()
-let user,businessEditor,siteEditor,deskEditor,stopMonitor,deskQuery={}
+let user,businessEditor,siteEditor,deskEditor,deskQuery={}
 let d,page,range={},units=[],seq=0,workspace,phoneRows=[]
 const selectedCards=new Set()
 const selectedGoods=new Set()
@@ -124,7 +124,7 @@ function bindAudit(){
   draw()
 }
 function home(){
-  return '<div class="row period"><strong>今日经营</strong><small>'+d.today+' · 北京时间</small></div>'+metrics(d.summary.slice(0,1))+loadOverview(d.resources)+
+  return '<div class="row period"><strong>今日经营</strong><small>'+d.today+' · 北京时间</small></div>'+metrics(d.summary.slice(0,1))+
     panel('ChartColumn','近 7 天核销',daily(d.summary)+'<div class="tools"><a href="#finance" class="link">查看完整账本 '+icon('ArrowRight',15)+'</a></div>')+
     panel('Zap','快捷操作',`<div class="tasks">${['sources','projects','cards','orders'].map(k=>`<a href="#${k}">${icon(pages[k][0])}${pages[k][1]}${icon('ChevronRight',15)}</a>`).join('')}</div>`)+
     panel('History','最近发码',cardsTable(d.cards.slice(0,5)))
@@ -692,7 +692,7 @@ async function loadPage(n,hash){
     next==='phone'?post('phones'):null,
     next==='auto'?post('autoJobs',{q:pager.q}):null])
   if(n!==seq)return
-  stopMonitor?.();stopMonitor=null;deskEditor=null
+  deskEditor=null
   siteEditor?.stop();siteEditor=null
   businessEditor=null
   user=identity;page=next;d=data;units=list;phoneRows=phoneList||[];d.autoJobs=autoJobs?.jobs||[]
@@ -715,7 +715,6 @@ async function loadPage(n,hash){
     for(const box of document.querySelectorAll('#view .panel .tablebox'))localPages(box,'tbody tr')
     bindLines(d,post,table,authError,saveText)
   }
-  if(page==='home')stopMonitor=monitor(d.resources,post,filter=>{deskQuery={filter,page:1}},authError)
   if(page==='exceptions')deskEditor=bindDesk(d,post,table,(filter,number)=>{
     deskQuery={filter,page:number}
     return safe(refresh)
@@ -736,7 +735,6 @@ async function loadPage(n,hash){
 }
 function clearAdmin(){
   seq++
-  stopMonitor?.();stopMonitor=null
   siteEditor?.stop();siteEditor=deskEditor=businessEditor=null
   editorModal.close();$('#export').close()
   $('#sheet').replaceChildren()

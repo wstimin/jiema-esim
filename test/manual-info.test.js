@@ -6,7 +6,7 @@ import {createApp} from '../server.js'
 import {openStore} from '../store.js'
 import {Problem} from '../providers.js'
 import {allowed} from '../updates.js'
-import {recordMarkup,accountNotice,problemTitle} from '../public/manual-info.js'
+import {recordMarkup,accountNotice,problemTitle,receiptProgress} from '../public/manual-info.js'
 
 const started=Date.UTC(2026,0,1,22,35,48)
 const sensitive={phone:'PRIVATE_PHONE',sms:'PRIVATE_SMS',project:'PRIVATE_PROJECT',region:'PRIVATE_REGION',note:'PRIVATE_NOTE'}
@@ -77,4 +77,39 @@ test('web response filters historical detail and upstream error text at the serv
     assert.ok(allowed('public/'+file))
     assert.equal((await fetch(base+'/'+file)).status,200)
   }
+})
+
+const sample=(state,patch={})=>({
+  name:'PRIVATE_NAME',serverTime:started,state,...sensitive,
+  history:[{id:43,state,started,...sensitive}],...patch
+})
+test('manual progress renders only the selected, corroborated order',()=>{
+  const before=receiptProgress()
+  assert.equal(before.label,'未验证')
+  assert.equal(before.ref,'')
+  for(const [state,index] of [['fresh',1],['buying',2],['waiting',3]]){
+    const data=receiptProgress(sample(state,{canUse:true}))
+    assert.equal(data.steps.findIndex(s=>s.state==='current'),index)
+    assert.equal(data.steps.filter(s=>s.state==='done').length,index)
+    assert.doesNotMatch(JSON.stringify(data),/PRIVATE|123456/)
+  }
+  assert.equal(receiptProgress(sample('waiting',{switchAt:1})).label,'换号待确认')
+  const finished=receiptProgress(sample('done'))
+  assert.equal(finished.ref,'订单 #43')
+  assert.ok(finished.steps.every(s=>s.state==='done'))
+  assert.equal(receiptProgress(sample('expired',{history:[{id:43,state:'done'}]})).label,'已到期')
+  const next=receiptProgress(sample('fresh',{canUse:true,history:[{id:43,state:'done'}]}))
+  assert.equal(next.ref,'')
+  assert.equal(next.label,'待选择')
+})
+test('failure, review, stale and missing data never assert that this order completed',()=>{
+  for(const data of [sample('refunded'),sample('closed'),sample('review'),sample('declined'),
+    sample('done',{history:[]}),sample('done',{history:[{state:'closed'}]}),
+    sample('unknown'),sample('done',{problem:'PRIVATE'}),sample('done',{serverTime:null}),
+    sample('waiting',{pendingText:'PRIVATE'})]){
+    const display=receiptProgress(data)
+    assert.doesNotMatch(JSON.stringify(display),/已完成|已收到短信|已扣 1 次|PRIVATE/)
+  }
+  assert.match(receiptProgress(sample('refunded')).steps[4].note,/现金退款需另行核对/)
+  assert.match(receiptProgress(sample('done',{problem:'offline'})).label,/上次读取/)
 })

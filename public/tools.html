@@ -1,135 +1,146 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>码屿 · 账号工具</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-frame.css"><link rel="stylesheet" href="/auto-receipt.css"><link rel="stylesheet" href="/tool-receipt.css"><script type="module" src="/tools.js"></script>
+<title>码屿 · 账号工具</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-frame.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/auto-receipt.css"><link rel="stylesheet" href="/tool-receipt.css"><script type="module" src="/tools.js"></script>
 </head>
 <body id="top" class="publicSite">
 <!-- public-header -->
 <main id="desk" tabindex="-1">
-<div class="wrap">
-<section class="hero"><div>
-<div class="mastTitle"><h1>账号<span>工具</span></h1><span>工具说明与使用记录</span></div>
-<p>仅限本人或已获授权的账号。请妥善保管个人信息与结果文件。</p></div>
-<span class="hero-badge" id="heroBadge" hidden data-state="locked">未验证 CDK</span>
+<div class="wrap workspacePage toolsPage">
+<section class="hero">
+  <div class="mastCopy">
+    <div class="mastTitle"><h1>账号<span>工具</span></h1><span>选择工具，查看处理结果</span></div>
+    <div id="cdkBox">
+      <form id="cdkForm" class="voucherForm">
+        <div class="voucher">
+          <label for="code" aria-label="兑换码 CDK"><i data-i="Ticket" data-size="18"></i></label>
+          <textarea id="code" rows="1" maxlength="80" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="兑换码 CDK" placeholder="输入账号工具 CDK" required></textarea>
+          <button type="button" id="paste" class="link paste"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button>
+        </div>
+        <button class="primary" id="validate" type="submit"><span>验证 CDK</span><i data-i="ArrowRight" data-size="16"></i></button>
+      </form>
+    </div>
+    <p id="freeTip" hidden>当前免费开放，无需兑换码，直接提交账号即可。</p>
+    <p>仅限本人或已获授权的账号。请妥善保管个人信息与结果文件。</p>
+  </div>
+  <span class="hero-badge" id="heroBadge" hidden data-state="locked">未验证 CDK</span>
+</section>
+<p id="accountNotice" class="workspaceNotice" role="status" hidden></p>
+
+<section class="panel" id="closed" hidden>
+  <div class="row"><h2><i data-i="Info" data-size="20"></i>账号工具暂未开放</h2></div>
+  <p>商家尚未开启该板块，请稍后再来。</p>
 </section>
 
-<section class="taskPrivacy" aria-labelledby="privacyHeading">
-  <div>
-    <h2 id="privacyHeading"><i data-i="ShieldCheck"></i>费用与隐私</h2>
-    <p id="toolTerms" role="status">正在读取收费规则…</p>
-    <p id="eraseInfo">本标签页保留查看凭据。清除后无法在本页恢复记录，已提交的任务仍会继续。</p>
+<div id="app" hidden>
+<div class="pair">
+<section class="panel redeem" id="card2" aria-labelledby="kindHeading">
+  <div class="row">
+    <h2 id="kindHeading"><span class="step-no">01</span>选择工具</h2>
   </div>
-  <div class="privacyTools">
-    <a class="link" href="/fees.html#billing">计费说明</a>
-    <button id="eraseSession" type="button" class="outline" aria-describedby="eraseInfo" aria-expanded="false" aria-controls="eraseReview">清除本页和会话</button>
+  <div id="wallet" class="card"></div>
+  <div class="tabs" id="kindTabs">
+    <button type="button" data-kind="2fa" aria-pressed="true">开启 2FA</button>
+    <button type="button" data-kind="change2fa" aria-pressed="false">更换 2FA</button>
+    <button type="button" data-kind="email" aria-pressed="false">换绑邮箱</button>
+    <button type="button" data-kind="login" aria-pressed="false">邮箱转换格式</button>
+  </div>
+  <div class="row helper"><i data-i="FileText" data-size="16"></i><div id="kindHint"></div></div>
+
+  <div id="pane2fa">
+    <textarea id="accounts2fa" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----接码地址(可选)"></textarea>
+    <div class="row" id="stats2fa"><small>输入 0 条 · 可提交 0 个账号</small></div>
+  </div>
+
+  <div id="paneChange" hidden>
+    <textarea id="accountsChange" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----旧2FA密钥----接码地址(可选)"></textarea>
+    <div class="row" id="statsChange"><small>输入 0 条 · 可提交 0 个账号</small></div>
+  </div>
+
+  <div id="paneEmail" hidden>
+    <textarea id="accountsEmail" rows="4" spellcheck="false" autocomplete="off" placeholder="old@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
+    <div class="tools-grid">
+      <label>新邮箱<input id="newEmail" type="email" maxlength="200" placeholder="new@example.com" autocomplete="off"></label>
+      <label>新邮箱接码地址（可留空）<input id="newSms" maxlength="2000" placeholder="留空则到时手动输入验证码" autocomplete="off"></label>
+    </div>
+    <div class="row" id="statsEmail"><small>输入 0 条 · 可提交 0 个账号</small></div>
+  </div>
+
+  <div id="paneLogin" hidden>
+    <textarea id="accountsLogin" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
+    <div class="row" id="statsLogin"><small>输入 0 条 · 可提交 0 个账号</small></div>
+  </div>
+
+  <button class="primary wide" id="submit" disabled><i data-i="Send" data-size="16"></i><span>提交处理</span></button>
+  <section class="manualTerms" aria-labelledby="toolTermsHeading">
+    <div class="row"><h2 id="toolTermsHeading"><i data-i="Ticket"></i>费用说明</h2><a class="link" href="/fees.html#billing">完整计费说明</a></div>
+    <dl>
+      <div><dt>收费口径</dt><dd id="toolTermsText" role="status">正在读取收费规则…</dd></div>
+      <div><dt>账单核对</dt><dd>整卡流水按卡片汇总，本单扣次以卡片账单为准。</dd></div>
+    </dl>
+  </section>
+</section>
+
+<section class="panel serviceGuide" id="card3" aria-labelledby="progressHeading">
+  <div class="row">
+    <h2 id="progressHeading"><span class="step-no">02</span>任务进度</h2>
+    <div class="progressSummary" role="status" aria-atomic="true">
+      <span id="jobStatus" class="progressState">未验证</span>
+    </div>
+  </div>
+  <ol class="journey" id="orderProgress" aria-label="当前任务进度">
+    <li><strong>验证兑换码</strong><p>等待验证账号工具 CDK。</p></li>
+    <li><strong>选择工具</strong><p>选择工具类型并粘贴账号。</p></li>
+    <li><strong>提交处理</strong><p>提交后生成任务记录。</p></li>
+    <li><strong>开启 2FA</strong><p>尚未开始。</p></li>
+    <li><strong>交付结果</strong><p>完成后可导出结果。</p></li>
+  </ol>
+  <section id="taskReceipt" aria-labelledby="jobDebits" hidden>
+    <div class="billHeader"><h3>账单明细</h3><span class="billFact">已读取</span><span class="billReview">待核对</span><span class="billStale">上次读取</span></div>
+    <p class="pastBill">以下为上次成功读取的账单，最新扣次和余额尚未确认。</p>
+    <div class="billTrack">
+      <div class="billNode"><strong id="jobDebits"></strong><p id="billContext"></p></div>
+      <div class="billNode billAsOf"><strong>读取时间</strong><p id="receiptStamp"></p></div>
+    </div>
+  </section>
+  <div class="taskMeta taskCounts" aria-label="任务统计">
+    <span>总数<b id="cntTotal">0</b></span>
+    <span>成功<b id="cntSuccess">0</b></span>
+    <span>失败<b id="cntFail">0</b></span>
+  </div>
+  <progress aria-label="已结束记录占比" id="jobProgress" value="0" max="100"></progress>
+  <div class="privacyBar">
+    <p id="eraseInfo">本标签页保留查看凭据。清除后无法在本页恢复记录，已提交的任务仍会继续。</p>
+    <button id="eraseSession" type="button" class="link" aria-describedby="eraseInfo" aria-expanded="false" aria-controls="eraseReview">清除本页和会话</button>
     <div id="eraseReview" hidden>
       <button id="keepSession" type="button" class="link">保留会话</button>
       <button id="confirmErase" type="button" class="outline" aria-describedby="eraseInfo">确认清除</button>
     </div>
   </div>
 </section>
-<p id="accountNotice" role="status" hidden></p>
+</div>
 
-<section class="panel redeem" id="closed" hidden>
-<h2><i data-i="Info" data-size="21"></i>账号工具暂未开放</h2>
-<p>商家尚未开启该板块，请稍后再来。</p>
+<section class="panel deliveryPanel" id="card4" aria-labelledby="exportTitle">
+  <div class="row resultHead">
+    <h2 id="exportTitle"><span class="step-no">03</span>交付结果</h2>
+    <div class="export-row">
+      <select id="exportFmt" aria-label="导出格式"><option value="txt">TXT 文本</option><option value="sub2api" hidden>sub2api JSON</option><option value="cpa" hidden>CPA 压缩包 (zip)</option><option value="cpa-text" hidden>CPA JSONL 文本</option><option value="cockpit" hidden>cockpit-tools JSON</option></select>
+      <button class="primary" id="export" disabled><i data-i="Download" data-size="16"></i><span>下载</span></button>
+      <button class="outline" id="exportCopy" disabled><i data-i="Copy" data-size="16"></i><span>复制</span></button>
+    </div>
+  </div>
+  <p class="export-tip">TXT 文本（按填写格式的账号行，仅成功账号）；「邮箱转换格式」任务还可导出 sub2api JSON、CPA 压缩包（zip）、CPA JSONL 文本与 cockpit-tools JSON。复制按钮固定复制这份账号行</p>
 </section>
 
-<div id="app" hidden>
-<ol class="stepper" id="stepper">
-<li data-step="1"><b>01</b><span>导入账号</span></li>
-<li data-step="2"><b>02</b><span>处理进度</span></li>
-<li data-step="3"><b>03</b><span>交付结果</span></li>
-</ol>
-
-<div class="workbench">
-<div class="col">
-<section class="panel step-card" id="card1" data-state="active">
-<div class="step-head"><span class="step-no">01</span><h2><i data-i="Ticket" data-size="20"></i>验证兑换码</h2><span class="state-chip" data-chip>当前步骤</span></div>
-<div class="step-body">
-<div id="cdkBox">
-<div class="row"><label for="code">兑换码 <span>CDK · 账号工具</span></label><button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button></div>
-<textarea id="code" rows="1" maxlength="80" spellcheck="false" autocomplete="off" placeholder="请输入账号工具 CDK" required></textarea>
-<button class="primary wide" id="validate"><i data-i="Zap"></i><span>验证 CDK</span></button>
-<div id="wallet" class="card"></div>
-</div>
-<div id="freeTip" class="tip" hidden><i data-i="ShieldCheck" data-size="16"></i>当前免费开放，无需兑换码</div>
-</div>
-</section>
-
-<section class="panel step-card" id="card2" data-state="locked">
-<div class="step-head"><span class="step-no">02</span><h2><i data-i="KeyRound" data-size="20"></i>提交账号</h2><span class="state-chip" data-chip>未解锁</span></div>
-<div class="step-body">
-<div class="tabs" id="kindTabs">
-<button type="button" data-kind="2fa" aria-pressed="true">开启 2FA</button>
-<button type="button" data-kind="change2fa" aria-pressed="false">更换 2FA</button>
-<button type="button" data-kind="email" aria-pressed="false">换绑邮箱</button>
-<button type="button" data-kind="login" aria-pressed="false">邮箱转换格式</button>
-</div>
-<div class="tools-hint" id="kindHint"></div>
-
-<div id="pane2fa">
-<textarea id="accounts2fa" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----接码地址(可选)"></textarea>
-<div class="row" id="stats2fa"><small>输入 0 条 · 可提交 0 个账号</small></div>
-</div>
-
-<div id="paneChange" hidden>
-<textarea id="accountsChange" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----旧2FA密钥----接码地址(可选)"></textarea>
-<div class="row" id="statsChange"><small>输入 0 条 · 可提交 0 个账号</small></div>
-</div>
-
-<div id="paneEmail" hidden>
-<textarea id="accountsEmail" rows="4" spellcheck="false" autocomplete="off" placeholder="old@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
-<div class="tools-grid">
-<label>新邮箱<input id="newEmail" type="email" maxlength="200" placeholder="new@example.com" autocomplete="off"></label>
-<label>新邮箱接码地址（可留空）<input id="newSms" maxlength="2000" placeholder="留空则到时手动输入验证码" autocomplete="off"></label>
-</div>
-<div class="row" id="statsEmail"><small>输入 0 条 · 可提交 0 个账号</small></div>
-</div>
-
-<div id="paneLogin" hidden>
-<textarea id="accountsLogin" rows="6" spellcheck="false" autocomplete="off" placeholder="user@example.com----登录密码----2FA密钥(可选)----接码地址(可选)"></textarea>
-<div class="row" id="statsLogin"><small>输入 0 条 · 可提交 0 个账号</small></div>
-</div>
-
-<button class="primary wide" id="submit"><i data-i="Send" data-size="16"></i><span>提交处理</span></button>
-</div>
-<div class="lock-hint"><i data-i="LockKeyhole" data-size="15"></i><span>验证 CDK 后解锁</span></div>
+<section class="panel recordPanel" id="records" aria-labelledby="recordsTitle" tabindex="-1">
+  <div class="row">
+    <h2 id="recordsTitle"><i data-i="History"></i>任务记录</h2>
+    <p class="recordNote">记录仅显示序号和状态，隐藏邮箱及原始结果</p>
+  </div>
+  <div class="recordColumns" aria-hidden="true"><span>记录</span><span>状态</span><span>操作</span></div>
+  <ol id="accountList" class="recordList" aria-label="脱敏任务记录"><li class="placeholder">记录仅显示序号和状态，隐藏邮箱及原始结果</li></ol>
 </section>
 </div>
-
-<div class="col">
-<section class="panel step-card" id="card3" data-state="locked">
-<div class="step-head"><span class="step-no">03</span><h2><i data-i="ListOrdered" data-size="20"></i>处理进度</h2><span id="jobStatus" class="tag pending" hidden>待处理</span><span class="state-chip" data-chip>未解锁</span></div>
-<div class="step-body">
-<section id="taskReceipt" aria-labelledby="jobDebits" hidden>
-  <h3 id="jobDebits"></h3>
-  <p id="billContext"></p>
-  <p id="receiptStamp"></p>
-</section>
-<div class="stat-grid"><div class="stat"><small>总数</small><b id="cntTotal">0</b></div><div class="stat"><small>成功</small><b id="cntSuccess">0</b></div><div class="stat"><small>失败</small><b id="cntFail">0</b></div></div>
-<progress aria-label="已结束记录占比" id="jobProgress" value="0" max="100"></progress>
-<div id="accountList"><div class="placeholder">记录仅显示序号和状态，隐藏邮箱及原始结果</div></div>
-</div>
-<div class="lock-hint"><i data-i="LockKeyhole" data-size="15"></i><span>提交账号后解锁</span></div>
-</section>
-
-<section class="panel step-card" id="card4" data-state="locked">
-<div class="step-head"><span class="step-no">04</span><h2><i data-i="Download" data-size="20"></i>导出结果</h2><span class="state-chip" data-chip>未解锁</span></div>
-<div class="step-body">
-<div class="export-row">
-<select id="exportFmt" aria-label="导出格式"><option value="txt">TXT 文本</option><option value="sub2api" hidden>sub2api JSON</option><option value="cpa" hidden>CPA 压缩包 (zip)</option><option value="cpa-text" hidden>CPA JSONL 文本</option><option value="cockpit" hidden>cockpit-tools JSON</option></select>
-<button class="primary" id="export"><i data-i="Download" data-size="16"></i><span>下载</span></button>
-<button class="outline" id="exportCopy"><i data-i="Copy" data-size="16"></i><span>复制</span></button>
-</div>
-<div class="export-tip">TXT 文本（按填写格式的账号行，仅成功账号）；「邮箱转换格式」任务还可导出 sub2api JSON、CPA 压缩包（zip）、CPA JSONL 文本与 cockpit-tools JSON。复制按钮固定复制这份账号行</div>
-</div>
-<div class="lock-hint"><i data-i="LockKeyhole" data-size="15"></i><span>作业完成后解锁</span></div>
-</section>
-</div>
-</div>
-</div>
-
 </div></main>
 <!-- public-footer -->
 <dialog id="codeDlg"><form id="codeForm"><h2 id="codeDlgTitle">输入邮箱验证码</h2><p id="codeTip">系统已向邮箱发送验证码，请查看邮箱并输入收到的 4 至 10 位数字验证码。</p><input id="codeInput" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="4–10 位数字验证码"><div class="row"><button type="button" class="outline" id="codeCancel">稍后</button><button type="submit" class="primary">提交验证码</button></div></form></dialog>

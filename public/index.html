@@ -1,19 +1,19 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>码屿 · 手动接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-frame.css"><link rel="stylesheet" href="/fees.css"><link rel="stylesheet" href="/manual.css"><script type="module" src="/site.js"></script></head>
+<title>码屿 · 手动接码</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-frame.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/manual.css"><script type="module" src="/site.js"></script></head>
 <body id="top" class="publicSite">
 <!-- public-header -->
 <main id="desk" tabindex="-1">
-<div class="wrap manualPage">
+<div class="wrap workspacePage manualPage">
 <section class="hero">
   <div class="mastCopy">
     <div class="mastTitle"><h1>手动<span>接码</span></h1><span>选择项目与地区，接收短信</span></div>
-    <form id="claim">
+    <form id="claim" class="voucherForm">
       <div class="voucher">
         <label for="code" aria-label="兑换码 CDK"><i data-i="Ticket" data-size="18"></i></label>
         <textarea id="code" aria-describedby="privacyHint" autocapitalize="off" autocorrect="off" rows="1" maxlength="80" spellcheck="false" autocomplete="off" aria-label="兑换码 CDK" placeholder="输入兑换码 CDK" required></textarea>
-        <button type="button" id="paste" class="link"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button>
+        <button type="button" id="paste" class="link paste"><i data-i="ClipboardPaste" data-size="16"></i>粘贴</button>
       </div>
       <button class="primary" id="go"><span>验证兑换码</span><i data-i="ArrowRight" data-size="16"></i></button>
     </form>
@@ -22,15 +22,14 @@
 </section>
 <section id="manualFeedback" role="status" aria-atomic="true" hidden>
   <strong id="feedbackTitle"></strong><p id="feedbackText"></p>
-  <a href="#support" class="link">核对账单</a>
+  <a href="/fees.html#support" class="link">核对账单</a>
 </section>
 <div class="pair">
   <section class="panel redeem" aria-labelledby="selectionHeading">
     <h2 id="selectionHeading"><span class="step-no">01</span>选择服务</h2>
-    <div class="tabs"><button aria-pressed="true" id="single">单个兑换</button><button aria-pressed="false" id="many">批量兑换</button></div>
     <div id="wallet"></div>
     <section class="manualTerms" aria-labelledby="termsHeading">
-  <div class="row"><h2 id="termsHeading"><i data-i="Ticket"></i>次数怎么算</h2><a class="link" href="#billing">完整计费说明</a></div>
+  <div class="row"><h2 id="termsHeading"><i data-i="Ticket"></i>次数怎么算</h2><a class="link" href="/fees.html#billing">完整计费说明</a></div>
   <dl>
     <div><dt>冻结 1 次</dt><dd>取号时暂时占用，明确失败不扣次。</dd></div>
     <div><dt>扣除 1 次</dt><dd>有效期内收到验证码即扣次，换号缓冲期内也一样。</dd></div>
@@ -40,15 +39,18 @@
   </section>
   <section class="panel serviceGuide" id="steps" tabindex="-1" aria-labelledby="guideTitle">
     <div class="row">
-      <h2 id="guideTitle"><span class="step-no">02</span>使用流程</h2>
-      <a class="link" href="#records"><i data-i="History" data-size="15"></i>使用记录</a>
+      <h2 id="guideTitle"><span class="step-no">02</span>任务进度</h2>
+      <div class="progressSummary" role="status" aria-atomic="true">
+        <a class="link" id="progressRef" href="#records" hidden></a>
+        <span id="progressState" class="progressState">未验证</span>
+      </div>
     </div>
-    <ol class="journey">
-      <li><strong>验证兑换码</strong><p>查看卡片状态和可用次数。</p></li>
+    <ol class="journey" id="orderProgress" aria-label="当前卡片的任务进度">
+      <li aria-current="step"><strong>验证兑换码</strong><p>暂未读取卡片信息。</p></li>
       <li><strong>选择项目</strong><p>核对服务、地区与本次费用。</p></li>
-      <li><strong>领取号码</strong><p>分配号码后会暂时冻结次数。</p></li>
-      <li><strong>接收短信</strong><p>接收状态和短信显示在下方结果区。</p></li>
-      <li><strong>查看记录</strong><p>按订单编号核对处理结果和实际扣次。</p></li>
+      <li><strong>领取号码</strong><p>尚无分配记录。</p></li>
+      <li><strong>接收短信</strong><p>尚未开始。</p></li>
+      <li><strong>核对结果</strong><p>暂无结算记录。</p></li>
     </ol>
     <div class="privacyBar"><p id="privacyHint">清除仅影响本页显示，不取消订单，也不删除账单。</p>
   <button type="button" class="link" data-clear-view>清除本页</button></div>
@@ -62,7 +64,7 @@
   <div class="row bottom"><span><i data-i="Clock3" data-size="15"></i>每 3 秒自动查询</span><button id="refresh" disabled class="link"><i data-i="RefreshCw" data-size="15"></i>手动刷新</button></div>
 </section>
 
-<section class="panel manualInfo" id="records" aria-labelledby="historyTitle" tabindex="-1">
+<section class="panel manualInfo recordPanel" id="records" aria-labelledby="historyTitle" tabindex="-1">
   <div class="row">
     <h2 id="historyTitle"><i data-i="History"></i>使用记录<span class="receiptTotal" id="receiptTotal" hidden></span></h2>
     <div class="receiptFilters" role="group" aria-label="筛选本页使用记录">
@@ -77,11 +79,10 @@
   <p id="historyHint" role="status">当前没有可显示的记录。</p></div>
   <div class="recordColumns" aria-hidden="true"><span>订单编号</span><span>提交时间</span><span>状态与扣次</span></div>
   <p class="receiptEmpty" id="receiptEmpty" role="status" hidden>没有符合条件的使用记录。</p>
-  <ol id="recordList" aria-label="最近使用记录"></ol>
-  <div class="row recordActions"><a class="link" href="#support">联系商家核对</a><a class="link" href="#desk">返回顶部 ↑</a>
+  <ol id="recordList" class="recordList" aria-label="最近使用记录"></ol>
+  <div class="row recordActions"><a class="link" href="/fees.html#support">联系商家核对</a><a class="link" href="#desk">返回顶部 ↑</a>
     <button type="button" class="link" data-clear-view>清除本页</button></div>
 </section>
-<div id="fees" tabindex="-1"></div>
 </div></main>
 <!-- public-footer -->
 <div id="toast" role="status" hidden></div></body></html>

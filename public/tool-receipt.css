@@ -1,17 +1,13 @@
-#toolTerms{color:var(--mint-dark);font-weight:600}
-#toolTerms[data-tone=review]{color:#764407}
-#eraseInfo{margin-top:var(--space-1)}
-#taskReceipt h3{margin:0;line-height:1.5}
-#taskReceipt.stale #receiptStamp{color:#764407;font-weight:600}
-#taskReceipt{overflow-wrap:anywhere}
-#accountList article .row{flex-wrap:wrap;gap:var(--space-2)}
+/* Tools-only terms and controls. */
+#toolTermsText,#toolTerms{color:var(--mint-dark);font-weight:600}
+#toolTermsText[data-tone=review],#toolTerms[data-tone=review]{color:#764407}
+#kindTabs button{min-width:96px}
+#closed p{margin-top:var(--space-2);font-size:var(--text-note)}
+#accountList .recordOps .row{align-items:center}
 @media(max-width:520px){
-  #card3 .stat-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-2)}
-  #card3 .stat{min-width:0;padding:var(--space-2);overflow-wrap:anywhere}
-  #card3 .stat b{font-size:var(--text-heading)}
-  .privacyTools{row-gap:var(--space-2)}
+  #kindTabs button{min-width:0}
   #eraseReview{gap:var(--space-2)}
 }
 @media print{
-  #app,#taskReceipt{display:none!important}
+  #app{display:none!important}
 }

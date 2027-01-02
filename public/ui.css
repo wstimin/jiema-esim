@@ -76,7 +76,7 @@ button,a,i,h2,.row{display:flex;align-items:center;gap:var(--space-2)}
 i{justify-content:center;flex:none}
 :focus-visible{outline:var(--ring);outline-offset:3px}
 :where(a,button,input,select,textarea,summary,[tabindex]){scroll-margin-block:var(--space-3)}
-.panel,.route,.loadCard{
+.panel,.route{
   min-width:0;
   padding:var(--panel-pad);
   border:1px solid var(--line);
@@ -166,7 +166,7 @@ textarea{resize:vertical}
 }
 @media(forced-colors:active){
   :root,[data-tone]{--ring:3px solid Highlight}
-  .primary,.outline,.panel,.route,.loadCard{border:1px solid CanvasText}
+  .primary,.outline,.panel,.route{border:1px solid CanvasText}
   .primary,.outline{background:ButtonFace;color:ButtonText}
   .primary:disabled,.outline:disabled{color:GrayText;border-color:GrayText}
   :disabled{opacity:1}

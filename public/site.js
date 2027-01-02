@@ -2,24 +2,15 @@ import {$,icon,icons,api,esc,copy,labels,notify,time} from './common.js'
 import {localPages} from './pager.js'
 import {countryHtml,countrySearch} from './countries.js'
 import {accountNotice,problemTitle,showRecords} from './manual-info.js'
-import {mountFees} from './fees.js'
+import {applySite} from './site-frame.js'
 icons()
-let bulk=false,items=[],busy=false,selected=0,viewVersion=0
+let items=[],busy=false,selected=0,viewVersion=0
 const pending=new Set()
-mountFees('手动接码')
-function mode(multi){
-  bulk=multi
-  for(const s of ['single','many'])$('#'+s).setAttribute('aria-pressed',multi===(s==='many'))
-  const code=$('#code')
-  code.rows=bulk?4:1;code.maxLength=bulk?810:80
-  code.placeholder=bulk?'每行一个兑换码，最多 10 个':'请输入你的兑换码'
-  if(!bulk)code.value=code.value.split('\n')[0]
-  reset()
-  $('#go span').textContent=bulk?'批量验证':'验证兑换码'
-  code.focus()
+async function loadSite(){
+  try{applySite(await api('catalog'),'手动接码')}
+  catch{notify('站点信息暂时不可用，请稍后刷新')}
 }
-$('#single').onclick=()=>mode(false)
-$('#many').onclick=()=>mode(true)
+loadSite()
 $('#paste').onclick=async()=>{
   reset()
   const version=viewVersion
@@ -74,7 +65,10 @@ function clocks(){
     const now=Date.now()+r.offset,sec=Math.ceil((r.expires-now)/1000)
     if(sec<=0){
       r.phone=r.sms=''
-      if(r.state==='done')r.state='expired'
+      if(r.state==='done'){
+        r.state='expired'
+        if(r===items[selected])showRecords(r)
+      }
       renderMessages()
       return
     }
@@ -248,10 +242,10 @@ $('#messages').onclick=ev=>{
 async function query(validate){
   if(busy)return
   if(validate){
-    const codes=[...new Set($('#code').value.trim().split(/\r?\n/).map(s=>s.toUpperCase().replace(/[-\s]/g,'')).filter(Boolean))]
-    if(!codes.length||codes.length>(bulk?10:1))return notify(bulk?'请输入 1 至 10 个兑换码':'请输入一个兑换码')
+    const code=$('#code').value.trim().toUpperCase().replace(/[-\s]/g,'')
+    if(!code)return notify('请输入兑换码')
     reset()
-    items=codes.map(code=>({code,tail:'',service:'',country:''}))
+    items=[{code,tail:'',service:'',country:''}]
     $('#wallet').innerHTML='<p>正在验证兑换码…</p>'
   }
   busy=true;$('#go').disabled=true
@@ -259,7 +253,7 @@ async function query(validate){
   finally{busy=false;$('#go').disabled=false;if(validate)wallet()}
 }
 $('#claim').onsubmit=e=>{e.preventDefault();query(true)}
-$('#code').onkeydown=e=>{if(!bulk&&e.key==='Enter'&&!e.isComposing){e.preventDefault();$('#claim').requestSubmit()}}
+$('#code').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('#claim').requestSubmit()}}
 $('#refresh').onclick=()=>query(false)
 $('#auto').onchange=()=>$('.bottom span').innerHTML=icon('Clock3',15)+($('#auto').checked?'每 3 秒自动查询':'已暂停页面刷新')
 setInterval(()=>{if($('#auto').checked&&!$('#refresh').disabled)query(false)},3000)

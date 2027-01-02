@@ -6,7 +6,7 @@ import {createApp} from '../server.js'
 import {openStore} from '../store.js'
 import {allowed} from '../updates.js'
 import {publicTaskReceipt} from '../public-receipt.js'
-import {debitText,billNote,balanceText,rowCharge,rowLabel,issueText,scrubSession} from '../public/auto-receipt.js'
+import {debitText,billNote,balanceText,rowCharge,rowLabel,issueText,scrubSession,autoProgress} from '../public/auto-receipt.js'
 
 const privateData={account:'PRIVATE_USER',phone:'PRIVATE_PHONE',phone_no:'PRIVATE',code:'PRIVATE',result:'PRIVATE',token:'PRIVATE',internal:'PRIVATE'}
 const job={...privateData,id:4,total:1,status:'done',success:0,fail:1,
@@ -76,4 +76,28 @@ test('HTTP task receipt uses the redacted web format and is never cached',async 
   assert.equal(r.headers.get('cache-control'),'no-store')
   assert.deepEqual(await r.json(),publicTaskReceipt(job))
   for(const file of ['public-receipt.js','public/auto-receipt.js','public/auto-receipt.css'])assert.ok(allowed(file))
+})
+
+test('auto progress only shows corroborated job stages and known counts',()=>{
+  assert.equal(autoProgress().label,'未验证')
+  const ready=autoProgress({phase:2})
+  assert.equal(ready.label,'待提交')
+  assert.equal(ready.steps.findIndex(s=>s.state==='current'),1)
+  const running=autoProgress({phase:3,status:'running',total:3,accounts:[
+    {id:1,status:'done'},{id:2,status:'need_code',need_code:true},{id:3,status:'confirm'}
+  ]})
+  assert.equal(running.label,'处理中')
+  assert.equal(running.steps.findIndex(s=>s.state==='current'),3)
+  assert.match(JSON.stringify(running),/待确认|验证码/)
+  assert.doesNotMatch(JSON.stringify(running),/已完成/)
+  const done=autoProgress({phase:4,status:'done',total:3,success:3,accounts:[]})
+  assert.equal(done.label,'已完成')
+  assert.ok(done.steps.every(s=>s.state==='done'))
+  assert.equal(autoProgress({phase:4,status:'cancelled'}).label,'已取消')
+  assert.equal(autoProgress({phase:4,status:'failed'}).label,'任务失败')
+  const stale=autoProgress({phase:3,status:'running',stale:true})
+  assert.equal(stale.label,'状态待核对')
+  assert.equal(stale.tone,'review')
+  assert.doesNotMatch(JSON.stringify(stale),/已完成|已收到/)
+  assert.equal(autoProgress({phase:4,status:'done',stale:true}).label,'已完成')
 })

@@ -1,5 +1,4 @@
-import {resourceState} from './resource-state.js'
-import {esc as e,icon,money,time,labels,notify} from './common.js'
+import {esc as e,money,time,labels,notify} from './common.js'
 
 const issues={review:'待核对',to_refund:'待退款',incomplete:'账目缺项'}
 const stages={open:'待跟进',checking:'核对中',noted:'已记录结论'}
@@ -172,60 +171,3 @@ export function bindDesk(d,post,table,navigate,onAuth){
   return {canLeave,dirty}
 }
 
-export function loadOverview(r){
-  if(!r)return ''
-  const values={capacity:'总容量',used:'使用中',free:'空闲',queued:'排队',waiting:'待输入',confirm:'待确认'}
-  return `<section class="panel" id="resourceWatch"><div class="row"><h2>${icon('Server')} 全局资源</h2>
-    <small role="status"></small></div><div class="loadCard adminLoad"><dl>${Object.entries(values).map(([key,name])=>`<div><dt>${name}</dt><dd data-value="${key}">${r[key]}</dd></div>`).join('')}</dl></div>
-    <div class="watchRate"><span></span><progress max="100" value="0"></progress><div aria-label="本页资源使用率趋势" class="sampleBars"></div></div>
-    <small>容量按槽位，排队与等待按明细统计。趋势显示本页最近 30 次采样，页面可见时每 30 秒更新。</small>
-    <div class="watchIssues"><strong>异常跟进</strong>${Object.entries(issues).map(([k,name])=>`<a href="#exceptions" data-issue="${k}">${name} <b>${r.exceptions[k]}</b></a>`).join('')}</div></section>`
-}
-export function monitor(r,post,select,onAuth){
-  const root=document.querySelector('#resourceWatch')
-  if(!root)return
-  const samples=[],status=root.querySelector('[role=status]')
-  let timer,active=true,busy=false
-  function paint(snapshot){
-    const state=resourceState(snapshot)
-    if(state==='数据异常')throw Error()
-    r=snapshot
-    for(const cell of root.querySelectorAll('[data-value]'))cell.textContent=r[cell.dataset.value]
-    for(const link of root.querySelectorAll('[data-issue]')){
-      link.querySelector('b').textContent=r.exceptions[link.dataset.issue]
-      link.onclick=()=>select(link.dataset.issue)
-    }
-    const rate=r.capacity?Math.round(100*r.used/r.capacity):0
-    root.querySelector('.watchRate span').textContent=r.capacity?'使用率 '+rate+'%':'暂无容量'
-    root.querySelector('progress').value=Math.min(rate,100)
-    samples.push(rate)
-    if(samples.length>30)samples.shift()
-    root.querySelector('.sampleBars').innerHTML=samples.length<2?'<small>等待下一次采样</small>':'<svg viewBox="0 0 240 28" aria-hidden="true">'+samples.map((n,i)=>{
-      const h=Math.max(2,Math.min(26,n*.26))
-      return `<rect x="${i*8}" width="5" y="${28-h}" height="${h}" rx="2"/>`
-    }).join('')+'</svg>'
-    status.textContent=state+' · 更新于 '+time(r.at)
-    status.className=''
-  }
-  async function poll(){
-    clearTimeout(timer)
-    if(!active||busy||document.hidden)return
-    busy=true
-    try{
-      const next=await post('resourceStatus')
-      if(active)paint(next)
-    }catch(err){
-      if(!active)return
-      if(err.status===401)return onAuth(err)
-      status.textContent=(err.status===409?'更新维护中':'更新失败')+' · 保留 '+time(r.at)+' 数据'
-      status.className='watchStale'
-    }finally{
-      busy=false
-      if(active&&!document.hidden)timer=setTimeout(poll,30000)
-    }
-  }
-  paint(r)
-  timer=setTimeout(poll,30000)
-  document.addEventListener('visibilitychange',poll)
-  return ()=>{active=false;clearTimeout(timer);document.removeEventListener('visibilitychange',poll)}
-}

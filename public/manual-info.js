@@ -25,7 +25,7 @@ export function recordMarkup(rows){
   return rows.slice(0,20).map(row=>{
     const [state,tone]=receipts.get(row?.state)||['待核对','hold']
     const ref=Number.isSafeInteger(row?.id)&&row.id>0?'订单 #'+row.id:'编号待核对'
-    return `<li><strong>${ref}</strong><span>${esc(receiptTime(row?.started))}</span><b class="${tone}">${state}</b></li>`
+    return `<li><strong>${ref}</strong><span>${esc(receiptTime(row?.started))}</span><b class="recordState ${tone}">${state}</b></li>`
   }).join('')
 }
 
@@ -83,7 +83,114 @@ if(typeof document!=='undefined'&&$('#receiptQuery')){
   }
 }
 
+// A read-only view of the selected card. A history row may belong to an earlier attempt.
+// Never copy provider messages, card values, phone numbers or codes into the progress list.
+const stages=['验证兑换码','选择项目','领取号码','接收短信','核对结果']
+export function receiptProgress(card){
+  const rows=['暂未读取卡片信息。','核对服务、地区与本次费用。','尚无分配记录。','尚未开始。','暂无结算记录。']
+  const states=Array(5).fill('future')
+  let ref=''
+  function view(label,tone='normal'){
+    return {label,tone,ref,steps:stages.map((title,i)=>({title,note:rows[i],state:states[i]}))}
+  }
+  function focus(index,completed=index){
+    states.fill('done',0,completed)
+    states[index]='current'
+  }
+  if(!card){focus(0);return view('未验证')}
+  const last=Array.isArray(card.history)?card.history[0]:null
+  const verified=Boolean(card.name)&&Number.isSafeInteger(card.serverTime)&&card.serverTime>0
+  if(card.problem||card.error){
+    rows[0]=verified?'上次读取的卡片信息仅供参考。':'未能确认卡片信息。'
+    rows[2]='当前订单状态未知。'
+    rows[3]='暂无最新状态。'
+    rows[4]='扣次待核对，请查看使用记录或联系商家。'
+    states[4]='review'
+    return view(verified?'上次读取 · 待核对':'状态未确认','review')
+  }
+  if(!verified){
+    focus(0)
+    rows[0]='等待卡片信息。'
+    return view('待确认')
+  }
+  rows[0]='已读取当前卡片。'
+  if(card.pendingText){
+    rows[2]='等待服务端确认。'
+    rows[3]='暂未取得新状态。'
+    rows[4]='扣次待确认。'
+    focus(2,1)
+    return view('确认中')
+  }
+  const state=card.state
+  if(state==='fresh'){
+    if(card.canUse)focus(1)
+    else{states[0]='done';states[1]='review';rows[1]='当前卡片不可用，请核对卡片状态。'}
+    if(last?.state==='declined')rows[4]='最近一次分配失败，未扣次。'
+    else if(last)rows[4]='此前的扣次请查看使用记录。'
+    return view(card.canUse?'待选择':'暂不可用',card.canUse?'normal':'review')
+  }
+  const related=last&&(last.state===state||(state==='expired'&&last.state==='done'))
+  if(related&&Number.isSafeInteger(last.id)&&last.id>0)ref='订单 #'+last.id
+  rows[1]='以当前订单记录为准。'
+  rows[2]='分配结果待核对。'
+  rows[3]='接收结果待核对。'
+  rows[4]='扣次待核对，请联系商家。'
+  const uncertain=()=>{
+    states[0]='done';states[4]='review'
+    return view('待核对','review')
+  }
+  if(!related)return uncertain()
+  if(state==='buying'){
+    focus(2);rows[2]='号码分配中。';rows[3]='尚未开始。';rows[4]='冻结 1 次，尚未结算。'
+    return view('分配中')
+  }
+  if(state==='waiting'){
+    focus(3);rows[2]='已分配号码。'
+    rows[3]=card.switchAt?'换号申请待确认。':'正在等待短信。'
+    rows[4]=card.switchAt?'冻结 1 次，缓冲期内仍可能扣次。':'冻结 1 次，尚未结算。'
+    return view(card.switchAt?'换号待确认':'等待中')
+  }
+  if(state==='done'||(state==='expired'&&last.state==='done')){
+    states.fill('done');rows[2]='已分配号码。';rows[3]='已收到短信。'
+    rows[4]=state==='expired'?'已扣 1 次，号码到期不撤销扣次。':'本单已扣 1 次。'
+    return view(state==='expired'?'已到期':'已完成','settled')
+  }
+  states[0]='done'
+  if(state==='review'||state==='to_refund'){
+    rows[4]=state==='review'?'冻结待核对，暂未确认最终扣次。':'旧单待退号，退款尚未确认。'
+    states[4]='review'
+    return view('待核对','review')
+  }
+  if(['closed','refunded','declined','cost','void','expired'].includes(state)){
+    rows[2]='本单已结束。';rows[3]='不再更新。'
+    rows[4]=state==='refunded'?'冻结已释放，现金退款需另行核对。':receipts.get(state)[0]+'。请以使用记录为准。'
+    states[4]='closed'
+    return view(receipts.get(state)[0],'neutral')
+  }
+  return uncertain()
+}
+
+function updateProgress(card){
+  const list=$('#orderProgress')
+  if(!list)return
+  const {steps,ref,label,tone}=receiptProgress(card)
+  const link=$('#progressRef'),badge=$('#progressState')
+  link.hidden=!ref
+  setText(link,ref)
+  badge.dataset.tone=tone
+  setText(badge,label)
+  steps.forEach(({title,note,state},i)=>{
+    const item=list.children[i]
+    item.dataset.progress=state
+    if(state==='current')item.setAttribute('aria-current','step')
+    else item.removeAttribute('aria-current')
+    setText(item.querySelector('strong'),title)
+    setText(item.querySelector('p'),note)
+  })
+}
+
 export function showRecords(card){
+  updateProgress(card)
   const notice=accountNotice(card)
   const block=$('#manualFeedback')
   block.hidden=!notice

@@ -30,7 +30,7 @@ test('one public shell with keyboard skip, correct local anchors and no admin na
       assert.match(html,/id="toolsEntry" hidden/)
       assert.match(html,/id="apiDocNav" hidden/)
     }else assert.doesNotMatch(html,/id="toolsEntry"|id="apiDocNav"/)
-    assert.ok(html.includes('id="help" href="'+(['index.html','fees.html'].includes(file)?'':'/fees.html')+'#support"'))
+    assert.ok(html.includes('id="help" href="'+(file==='fees.html'?'':'/fees.html')+'#support"'))
     if(file==='fees.html')assert.doesNotMatch(html,/id="buy"/)
     else assert.match(html,/id="buy" target="_blank" rel="noopener noreferrer" hidden/)
   }
@@ -131,4 +131,22 @@ test('sky uses a single clock, pauses when hidden or offscreen, and releases all
   doc.dispatchEvent(new Event('visibilitychange'));idle()
   assert.equal(removed,1)
   assert.equal(unsubscribed,2)
+})
+
+test('billing terms live on the standalone fees page and public pages link to it',()=>{
+  for(const file of ['index.html','auto.html','tools.html']){
+    const html=source(file).toString()
+    assert.doesNotMatch(html,/id="fees"/,file)
+    assert.doesNotMatch(html,/\/fees\.css/,file)
+    assert.match(html,/href="\/fees\.html#billing"/,file)
+  }
+  const fees=source('fees.html').toString()
+  assert.match(fees,/id="fees"/)
+  assert.match(fees,/\/fees\.css/)
+})
+
+test('manual page uses one CDK input without bulk paste',()=>{
+  const html=source('index.html').toString()
+  assert.doesNotMatch(html,/id="(single|many)"/)
+  assert.match(html,/<textarea id="code"[^>]*rows="1"[^>]*maxlength="80"/)
 })

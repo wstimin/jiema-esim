@@ -10,7 +10,7 @@ import {openStore} from '../store.js'
 import {createApp} from '../server.js'
 import {allowed} from '../updates.js'
 import {publicToolBalance,publicToolReceipt} from '../public-receipt.js'
-import {toolBalance,toolBill} from '../public/tool-receipt.js'
+import {toolBalance,toolBill,toolProgress} from '../public/tool-receipt.js'
 
 test('web receipt excludes identities, raw results, future fields and global resource counters',()=>{
   const privateFields={email:'PRIVATE',new_email:'PRIVATE',result:'PRIVATE',step:'PRIVATE',token:'PRIVATE',
@@ -75,4 +75,27 @@ test('web receipts require one matching credential and respect recorded fee mode
     assert.doesNotMatch(JSON.stringify(r),/PRIVATE|first|second|third/)
     assert.ok(!Object.hasOwn(r,'debited'))
   }
+})
+
+test('tool progress follows the selected kind and never asserts unverified results',()=>{
+  assert.equal(toolProgress({phase:1,cdk:true}).label,'未验证')
+  const free=toolProgress({phase:2,cdk:false})
+  assert.equal(free.label,'待提交')
+  assert.equal(free.steps[0].title,'确认收费状态')
+  assert.equal(free.steps[0].state,'done')
+  const email=toolProgress({phase:3,status:'running',kind:'email',cdk:true,total:2,accounts:[
+    {id:1,status:'done'},{id:2,status:'need_code',need_code:true}
+  ]})
+  assert.equal(email.steps[3].title,'换绑邮箱')
+  assert.match(email.steps[3].note,/验证码/)
+  assert.equal(email.label,'处理中')
+  assert.doesNotMatch(JSON.stringify(email),/已完成/)
+  const done=toolProgress({phase:4,status:'done',kind:'login',accounts:[{status:'done'}]})
+  assert.equal(done.label,'已完成')
+  assert.equal(done.steps[3].title,'转换格式')
+  assert.equal(toolProgress({phase:4,status:'failed'}).label,'任务失败')
+  assert.equal(toolProgress({phase:4,status:'cancelled'}).label,'已取消')
+  assert.equal(toolProgress({phase:3,status:'running',stale:true}).label,'状态待核对')
+  const privateRow=toolProgress({phase:3,status:'running',kind:'email',accounts:[{email:'PRIVATE',status:'need_code',need_code:true}]})
+  assert.doesNotMatch(JSON.stringify(privateRow),/PRIVATE/)
 })
