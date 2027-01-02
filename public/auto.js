@@ -110,9 +110,9 @@ $('#paste').onclick=async()=>{
 $('#code').oninput=reset
 const BASE32=/^[A-Z2-7]{16,64}$/i
 const FMT_HINTS={
- auto:'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>，一行一个。密码必填；账号有 2FA 密钥就要加上；接码地址可选，留空则到时弹窗手填验证码',
- '2fa':'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>。密码必填；账号有 2FA 密钥就要加上',
- link:'<code>邮箱----密码----接码地址</code>，或 <code>邮箱----接码地址</code>（免密码）'
+ auto:'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>，一行一个，字段按顺序用 ---- 分隔，密码可含任意字符。密码必填；账号有 2FA 密钥就要加上；接码地址可选，留空则到时弹窗手填验证码',
+ '2fa':'<code>邮箱----密码----2FA密钥----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符。密码必填；账号有 2FA 密钥就要加上',
+ link:'<code>邮箱----密码----接码地址</code>，或 <code>邮箱----接码地址</code>（免密码），字段按顺序用 ---- 分隔'
 }
 function showFmt(kind){
   for(const b of document.querySelectorAll('#fmtTabs button'))b.setAttribute('aria-pressed',String(b.dataset.fmt===kind))
@@ -125,19 +125,29 @@ $('#fmtTabs').onclick=ev=>{
   if(b)showFmt(b.dataset.fmt)
 }
 showFmt('auto')
+const URL_RE=/^https?:\/\//i
+// Prefer the documented 4+ hyphen separator so emails and passwords may contain single hyphens,
+// double hyphens or |. Only fall back to | or tab when the line has no ---- at all.
+function splitAccountLine(l){
+  const sep=/-{4,}/.test(l)?/\s*-{4,}\s*/:/\s*(?:\||\t)\s*/
+  return l.split(sep).map(s=>s.trim()).filter(Boolean)
+}
+// Field order is fixed: email----password----[2FA key]----[sms url], or email----sms url (no password).
+// Passwords are taken as-is, regardless of @, --, | or Base32-looking text.
 function parseAccounts(raw){
   const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean)
   const invalid=[],seen=new Set(),dupes=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
-    const parts=l.split(/\s*(?:-{2,}|\||\t)\s*/).map(s=>s.trim()).filter(Boolean)
+    const parts=splitAccountLine(l)
     if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
     const account=parts[0]
     let password='',secret='',sms_url='',type='auto'
-    for(const p of parts.slice(1)){
-      if(/^https?:\/\//i.test(p)){ if(!sms_url) sms_url=p }
-      else if(BASE32.test(p)&&!secret){ secret=p }
-      else if(p.length>=40&&p.includes('.')&&!secret){ secret=p }
-      else if(!password){ password=p }
+    const rest=parts.slice(1)
+    if(URL_RE.test(rest[0]))sms_url=rest[0]
+    else password=rest[0]
+    for(const p of rest.slice(1)){
+      if(URL_RE.test(p)){if(!sms_url)sms_url=p}
+      else if(!secret)secret=p
     }
     if(!password&&!secret&&!sms_url){invalid.push(idx+1);return}
     const key=account.toLowerCase()

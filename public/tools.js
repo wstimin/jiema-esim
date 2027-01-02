@@ -6,12 +6,11 @@ import {toolBalance,toolBill,toolProgress} from './tool-receipt.js'
 icons()
 let site=null,cdk=null,kind='2fa',jobId=null,jobToken='',busy=false,phase=1,job=null
 const STORE_KEY='mayu.tools.job'
-const BASE32=/^[A-Z2-7]{16,64}$/i
 const HINTS={
-  '2fa':'<code>邮箱----密码----接码地址（可选）</code>，每行一个。密码必填；接码地址用于自动读邮箱验证码，留空则到时弹窗手填。账号须未开启 2FA。',
-  change2fa:'<code>邮箱----密码----旧2FA密钥----接码地址（可选）</code>。密码和旧 2FA 密钥必填；用旧密钥登录后换新密钥，旧密钥立即失效。',
-  email:'<code>旧邮箱----密码----2FA密钥（可选）----接码地址（可选）</code>，下方填新邮箱。密码必填；账号有 2FA 密钥就要加上；接码地址留空则到时弹窗手填验证码。',
-  login:'<code>邮箱----密码----2FA密钥（可选）----接码地址（可选）</code>。密码必填；账号有 2FA 密钥就要加上；登录后导出 Codex 令牌。'
+  '2fa':'<code>邮箱----密码----接码地址（可选）</code>，每行一个，字段按顺序用 ---- 分隔，密码可含任意字符。密码必填；接码地址用于自动读邮箱验证码，留空则到时弹窗手填。账号须未开启 2FA。',
+  change2fa:'<code>邮箱----密码----旧2FA密钥----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符。密码和旧 2FA 密钥必填；用旧密钥登录后换新密钥，旧密钥立即失效。',
+  email:'<code>旧邮箱----密码----2FA密钥（可选）----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符；下方填新邮箱。密码必填；账号有 2FA 密钥就要加上；接码地址留空则到时弹窗手填验证码。',
+  login:'<code>邮箱----密码----2FA密钥（可选）----接码地址（可选）</code>，字段按顺序用 ---- 分隔，密码可含任意字符。密码必填；账号有 2FA 密钥就要加上；登录后导出 Codex 令牌。'
 }
 let clearing=false
 try{scrubSession(sessionStorage,STORE_KEY)}catch{}
@@ -183,20 +182,24 @@ $('#kindTabs').onclick=ev=>{
 }
 
 function linesOf(raw){return String(raw||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean)}
-function splitLine(l){return l.split(/\s*(?:-{2,}|\||\t)\s*/).map(s=>s.trim()).filter(Boolean)}
+const URL_RE=/^https?:\/\//i
+// Prefer the documented 4+ hyphen separator so emails and passwords may contain single hyphens,
+// double hyphens or |. Only fall back to | or tab when the line has no ---- at all.
+function splitLine(l){
+  const sep=/-{4,}/.test(l)?/\s*-{4,}\s*/:/\s*(?:\||\t)\s*/
+  return l.split(sep).map(s=>s.trim()).filter(Boolean)
+}
 
+// Field order is fixed: email----password----[secret]----[url]. Passwords are taken as-is,
+// regardless of characters such as @, --, | or Base32-looking text.
 function parse2fa(raw){
   const lines=linesOf(raw),invalid=[],dupes=new Set(),seen=new Set(),accounts=[]
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
     if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
-    const email=parts[0]
-    let password='',sms_url=''
-    for(const p of parts.slice(1)){
-      if(/^https?:\/\//i.test(p)){if(!sms_url)sms_url=p}
-      else if(!password)password=p
-    }
+    const email=parts[0],password=parts[1]
     if(!password){invalid.push(idx+1);return}
+    const sms_url=parts.slice(2).find(p=>URL_RE.test(p))||''
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -210,14 +213,9 @@ function parseChange2fa(raw){
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
     if(parts.length<3||!parts[0].includes('@')){invalid.push(idx+1);return}
-    const email=parts[0]
-    let password='',secret='',sms_url=''
-    for(const p of parts.slice(1)){
-      if(/^https?:\/\//i.test(p)){if(!sms_url)sms_url=p}
-      else if(BASE32.test(p)&&!secret)secret=p
-      else if(!password)password=p
-    }
-    if(!password||!secret){invalid.push(idx+1);return}
+    const email=parts[0],password=parts[1],secret=parts[2]
+    if(!password||!secret||URL_RE.test(secret)){invalid.push(idx+1);return}
+    const sms_url=parts.slice(3).find(p=>URL_RE.test(p))||''
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
@@ -231,17 +229,16 @@ function parseEmail(raw){
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
     if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
-    const email=parts[0]
-    let password='',secret='',newEmail='',urls=[]
-    for(const p of parts.slice(1)){
-      if(/^https?:\/\//i.test(p))urls.push(p)
+    const email=parts[0],password=parts[1]
+    if(!password){invalid.push(idx+1);return}
+    let secret='',newEmail='',urls=[]
+    for(const p of parts.slice(2)){
+      if(URL_RE.test(p))urls.push(p)
       else if(p.includes('@')){if(!newEmail)newEmail=p}
-      else if(BASE32.test(p)&&!secret)secret=p
-      else if(!password)password=p
+      else if(!secret)secret=p
     }
     const sms_url=urls[0]||''
     let newSms=urls[1]||''
-    if(!password){invalid.push(idx+1);return}
     // 每行没写新邮箱/新地址时用下方输入框的值（多行也生效）
     newEmail=newEmail||$('#newEmail').value.trim()
     newSms=newSms||$('#newSms').value.trim()
@@ -259,15 +256,13 @@ function parseLogin(raw){
   lines.forEach((l,idx)=>{
     const parts=splitLine(l)
     if(parts.length<2||!parts[0].includes('@')){invalid.push(idx+1);return}
-    const email=parts[0]
-    let password='',secret='',sms_url=''
-    for(const p of parts.slice(1)){
-      if(/^https?:\/\//i.test(p)){if(!sms_url)sms_url=p}
-      else if(BASE32.test(p)&&!secret)secret=p
-      else if(!password)password=p
+    const email=parts[0],password=parts[1]
+    if(!password){invalid.push(idx+1);return}
+    let secret='',sms_url=''
+    for(const p of parts.slice(2)){
+      if(URL_RE.test(p)){if(!sms_url)sms_url=p}
       else if(!secret)secret=p
     }
-    if(!password){invalid.push(idx+1);return}
     const key=email.toLowerCase()
     if(seen.has(key)){dupes.add(key);return}
     seen.add(key)
