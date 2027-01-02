@@ -64,6 +64,24 @@ export function publicToolStage(step,status){
   if(/登录|提交邮箱|提交密码|提交 2FA|等待邮箱验证码|提交邮箱验证码|手机号|打开 GPT|刷新令牌/.test(s))return 'login'
   return ''
 }
+// Fixed stage names for auto accounts: where the record currently is or where it stopped.
+const autoStageLabels=new Set(['process','code','confirm','deliver',''])
+export function publicAutoStage(status,result){
+  if(status==='done')return 'deliver'
+  if(status==='confirm')return 'confirm'
+  if(status==='need_code')return 'code'
+  const s=String(result||'')
+  if(status==='failed'){
+    if(/验证码有误|邮箱验证码|等待.*验证码/.test(s))return 'code'
+    if(/已收到验证码|GPT 验证失败/.test(s))return 'confirm'
+    return 'process'
+  }
+  return 'process'
+}
+function autoStageOf(row){
+  if(row.stage!==undefined)return autoStageLabels.has(row.stage)?row.stage:''
+  return publicAutoStage(row.status,row.result)
+}
 function reasonOf(row){
   if(row.status!=='failed')return ''
   if(row.reason!==undefined)return reasonLabels.has(row.reason)?row.reason:REASON_FALLBACK
@@ -95,6 +113,7 @@ export function publicTaskReceipt(job){
     accounts:job.accounts.map(row=>({
       id:count(row.id),status:rowStates.has(row.status)?row.status:'unknown',
       need_code:row.need_code===true,billing:publicBilling(row.billing),
+      stage:autoStageOf(row),
       reason:reasonOf(row)
     }))
   }

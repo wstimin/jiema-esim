@@ -120,3 +120,22 @@ test('public auto receipts map failure reasons to whitelisted Chinese labels',()
   assert.equal(receipt.accounts[2].reason,'')
   assert.doesNotMatch(JSON.stringify(receipt),/PRIVATE/)
 })
+
+test('failed records stop the flow at the failed step with the reason',()=>{
+  const part=autoProgress({phase:4,status:'done',total:2,success:1,accounts:[
+    {id:1,status:'done',stage:'deliver',reason:''},
+    {id:2,status:'failed',stage:'code',reason:'验证码有误'}
+  ]})
+  assert.equal(part.label,'部分失败')
+  assert.equal(part.tone,'review')
+  assert.equal(part.steps.find(s=>s.key==='code').state,'failed')
+  assert.match(part.steps.find(s=>s.key==='code').note,/验证码有误/)
+  assert.equal(part.steps.find(s=>s.key==='deliver').state,'closed')
+  assert.match(part.steps.find(s=>s.key==='deliver').note,/成功 1 条 · 失败 1 条/)
+  const allFail=autoProgress({phase:4,status:'done',total:1,success:0,accounts:[
+    {id:1,status:'failed',stage:'process',reason:'账号或密码错误'}
+  ]})
+  assert.equal(allFail.label,'失败')
+  assert.equal(allFail.steps.find(s=>s.key==='process').state,'failed')
+  assert.equal(allFail.steps.find(s=>s.key==='deliver').state,'closed')
+})

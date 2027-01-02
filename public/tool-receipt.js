@@ -114,9 +114,33 @@ export function toolProgress({phase=1,status='',accounts=[],total=0,stale=false,
     return view('已取消','neutral')
   }
   if(status==='done'){
-    for(const [key] of defs)if(!hidden[key]){states[key]='done';if(rows[key]==='尚未开始。')rows[key]='已完成。'}
-    rows.deliver='已完成 '+ended+' / '+count+' 条记录。'
-    return view('已完成','settled')
+    const failedList=list.filter(a=>a.status==='failed')
+    if(!failedList.length){
+      for(const [key] of defs)if(!hidden[key]){states[key]='done';if(rows[key]==='尚未开始。')rows[key]='已完成。'}
+      rows.deliver='已完成 '+ended+' / '+count+' 条记录。'
+      return view('已完成','settled')
+    }
+    const map=TOOL_STAGE_STEP[k]
+    const failStep=a=>{
+      const key=map[a.stage]
+      return key&&key!=='deliver'?key:loginKey
+    }
+    const failedSteps=failedList.map(failStep)
+    if(failedSteps.includes('newcode'))hidden.newcode=false
+    const failKey=failedSteps.reduce((a,b)=>order.indexOf(a)<=order.indexOf(b)?a:b)
+    const failAt=order.indexOf(failKey)
+    const firstFailed=failedList[failedSteps.indexOf(failKey)]
+    const succCount=list.filter(a=>a.status==='done').length
+    for(const [key] of defs){
+      if(key==='deliver'||hidden[key])continue
+      const i=order.indexOf(key)
+      if(i<failAt){states[key]='done';if(rows[key]==='尚未开始。')rows[key]='已完成。'}
+      else if(i===failAt){states[key]='failed';rows[key]='失败原因：'+(firstFailed.reason||'任务失败')}
+      else states[key]='future'
+    }
+    states.deliver='closed'
+    rows.deliver='成功 '+succCount+' 条 · 失败 '+failedList.length+' 条。'
+    return view(succCount>0?'部分失败':'失败','review')
   }
   mark(loginKey,'review','最新处理状态尚未确认。')
   mark('deliver','review','结果与扣次待核对，请查看账单明细。')

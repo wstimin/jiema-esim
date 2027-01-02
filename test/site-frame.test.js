@@ -142,12 +142,17 @@ test('sky uses a single clock, pauses when hidden or offscreen, and releases all
 })
 
 test('billing terms live on the standalone fees page and public pages link to it',()=>{
-  for(const file of ['index.html','auto.html','tools.html']){
+  for(const file of ['index.html','auto.html']){
     const html=source(file).toString()
     assert.doesNotMatch(html,/id="fees"/,file)
     assert.doesNotMatch(html,/\/fees\.css/,file)
-    assert.match(html,/href="\/fees\.html#billing"/,file)
+    assert.doesNotMatch(html,/class="manualTerms"/,file)
+    assert.ok(publicLayout(file,source(file)).toString().includes('href="/fees.html#billing"'),file)
   }
+  const tools=source('tools.html').toString()
+  assert.doesNotMatch(tools,/id="fees"/)
+  assert.doesNotMatch(tools,/\/fees\.css/)
+  assert.match(tools,/href="\/fees\.html#billing"/)
   const fees=source('fees.html').toString()
   assert.match(fees,/id="fees"/)
   assert.match(fees,/\/fees\.css/)

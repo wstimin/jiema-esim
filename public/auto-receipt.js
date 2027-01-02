@@ -144,9 +144,40 @@ export function autoProgress({phase=1,status='',accounts=[],total=0,success=null
     return view('已取消','neutral')
   }
   if(status==='done'){
-    mark('process','done','已完成 '+finished+' / '+count+' 条记录。')
-    mark('deliver','done','可在下方导出结果。')
-    return view('已完成','settled')
+    const failedList=list.filter(a=>a.status==='failed')
+    if(!failedList.length){
+      mark('process','done','已完成 '+finished+' / '+count+' 条记录。')
+      mark('deliver','done','可在下方导出结果。')
+      return view('已完成','settled')
+    }
+    const order=autoStages.map(([key])=>key)
+    const failStep=a=>{
+      if(['process','code','confirm'].includes(a.stage))return a.stage
+      const reason=String(a.reason||'')
+      if(/验证码/.test(reason))return 'code'
+      if(/收到验证码|验证未通过/.test(reason))return 'confirm'
+      return 'process'
+    }
+    const failedSteps=failedList.map(failStep)
+    if(failedSteps.includes('code'))hidden.code=false
+    if(failedSteps.includes('confirm'))hidden.confirm=false
+    const failKey=failedSteps.reduce((a,b)=>order.indexOf(a)<=order.indexOf(b)?a:b)
+    const failAt=order.indexOf(failKey)
+    const firstFailed=failedList[failedSteps.indexOf(failKey)]
+    for(const [key] of autoStages){
+      if(key==='deliver'||hidden[key])continue
+      const i=order.indexOf(key)
+      if(i<failAt){states[key]='done';if(rows[key]==='尚未开始。')rows[key]='已完成。'}
+      else if(i===failAt){states[key]='failed';rows[key]='失败原因：'+(firstFailed.reason||'任务失败')}
+      else states[key]='future'
+    }
+    rows.verify='已确认自动模式 CDK。'
+    rows.import='已接收 '+count+' 条账号记录。'
+    rows.submit='已提交并生成任务。'
+    if(failAt>3)rows.process='已完成。'
+    states.deliver='closed'
+    rows.deliver='成功 '+finished+' 条 · 失败 '+failedList.length+' 条。'
+    return view(finished>0?'部分失败':'失败','review')
   }
   mark('process','review','最新处理状态尚未确认。')
   mark('deliver','review','结果与扣次待核对，请查看账单明细。')

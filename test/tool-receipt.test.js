@@ -134,3 +134,22 @@ test('tools submit validation errors stay free of account identities',t=>{
     })
   ])
 })
+
+test('failed tool records stop the flow at the failed step',()=>{
+  const part=toolProgress({phase:4,status:'done',kind:'email',accounts:[
+    {id:1,kind:'email',status:'done',stage:'done',reason:''},
+    {id:2,kind:'email',status:'failed',stage:'verify',reason:'验证码有误'}
+  ]})
+  assert.equal(part.label,'部分失败')
+  const failed=part.steps.find(s=>s.state==='failed')
+  assert.equal(failed.key,'verifyNew')
+  assert.match(failed.note,/验证码有误/)
+  assert.equal(part.steps.find(s=>s.key==='deliver').state,'closed')
+  assert.match(part.steps.find(s=>s.key==='deliver').note,/成功 1 条 · 失败 1 条/)
+  const single=toolProgress({phase:4,status:'done',kind:'change2fa',accounts:[
+    {id:1,status:'failed',stage:'login',reason:'2FA 动态码错误'}
+  ]})
+  assert.equal(single.label,'失败')
+  assert.equal(single.steps.find(s=>s.state==='failed').key,'login')
+  assert.equal(single.steps.find(s=>s.key==='deliver').state,'closed')
+})

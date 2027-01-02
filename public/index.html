@@ -28,40 +28,32 @@
   <section class="panel redeem" aria-labelledby="selectionHeading">
     <h2 id="selectionHeading"><span class="step-no">01</span>选择服务</h2>
     <div id="wallet"></div>
-    <section class="manualTerms" aria-labelledby="termsHeading">
-  <div class="row"><h2 id="termsHeading"><i data-i="Ticket"></i>次数怎么算</h2><a class="link" href="/fees.html#billing">完整计费说明</a></div>
-  <dl>
-    <div><dt>冻结 1 次</dt><dd>取号时暂时占用，明确失败不扣次。</dd></div>
-    <div><dt>扣除 1 次</dt><dd>有效期内收到验证码即扣次，换号缓冲期内也一样。</dd></div>
-    <div><dt>退款与核对</dt><dd>结果不明时可能继续冻结。确认退款后释放次数，现金退款单独核对。</dd></div>
-  </dl>
-</section>
   </section>
-  <section class="panel serviceGuide" id="steps" tabindex="-1" aria-labelledby="guideTitle">
-    <div class="row">
-      <h2 id="guideTitle"><span class="step-no">02</span>任务进度</h2>
-      <div class="progressSummary" role="status" aria-atomic="true">
-        <a class="link" id="progressRef" href="#records" hidden></a>
-        <span id="progressState" class="progressState">未验证</span>
-      </div>
+  <section class="panel receive" aria-labelledby="resultsTitle">
+    <div class="row resultHead"><h2 id="resultsTitle"><span class="step-no">02</span>短信结果</h2>
+      <label class="switch">自动刷新 <input type="checkbox" id="auto" checked></label>
     </div>
-    <ol class="journey" id="orderProgress" aria-label="当前卡片的任务进度">
-      <li aria-current="step"><strong>验证兑换码</strong><p>暂未读取卡片信息。</p></li>
-      <li><strong>选择项目</strong><p>核对服务、地区与本次费用。</p></li>
-      <li><strong>领取号码</strong><p>尚无分配记录。</p></li>
-      <li><strong>接收短信</strong><p>尚未开始。</p></li>
-      <li><strong>核对结果</strong><p>暂无结算记录。</p></li>
-    </ol>
-    <div class="privacyBar"><p id="privacyHint">清除仅影响本页显示，不取消订单，也不删除账单。</p>
-  <button type="button" class="link" data-clear-view>清除本页</button></div>
+    <div id="messages" aria-live="off"><div class="empty"><i data-i="Inbox" data-size="17"></i><strong>等待接收短信</strong><p>兑换成功后，号码和短信将在这里显示</p></div></div>
+    <div class="row bottom"><span><i data-i="Clock3" data-size="15"></i>每 3 秒自动查询</span><button id="refresh" disabled class="link"><i data-i="RefreshCw" data-size="15"></i>手动刷新</button></div>
   </section>
 </div>
-<section class="panel receive" aria-labelledby="resultsTitle">
-  <div class="row resultHead"><h2 id="resultsTitle"><span class="step-no">03</span>短信结果</h2>
-    <label class="switch">自动刷新 <input type="checkbox" id="auto" checked></label>
+<section class="panel serviceGuide" id="steps" tabindex="-1" aria-labelledby="guideTitle">
+  <div class="row">
+    <h2 id="guideTitle"><span class="step-no">03</span>任务进度</h2>
+    <div class="progressSummary" role="status" aria-atomic="true">
+      <a class="link" id="progressRef" href="#records" hidden></a>
+      <span id="progressState" class="progressState">未验证</span>
+    </div>
   </div>
-  <div id="messages" aria-live="off"><div class="empty"><i data-i="Inbox" data-size="17"></i><strong>等待接收短信</strong><p>兑换成功后，号码和短信将在这里显示</p></div></div>
-  <div class="row bottom"><span><i data-i="Clock3" data-size="15"></i>每 3 秒自动查询</span><button id="refresh" disabled class="link"><i data-i="RefreshCw" data-size="15"></i>手动刷新</button></div>
+  <ol class="journey flowSteps" id="orderProgress" aria-label="当前卡片的任务进度">
+    <li aria-current="step"><strong>验证兑换码</strong><p>暂未读取卡片信息。</p></li>
+    <li><strong>选择项目</strong><p>核对服务、地区与本次费用。</p></li>
+    <li><strong>领取号码</strong><p>尚无分配记录。</p></li>
+    <li><strong>接收短信</strong><p>尚未开始。</p></li>
+    <li><strong>核对结果</strong><p>暂无结算记录。</p></li>
+  </ol>
+  <div class="privacyBar"><p id="privacyHint">清除仅影响本页显示，不取消订单，也不删除账单。</p>
+  <button type="button" class="link" data-clear-view>清除本页</button></div>
 </section>
 
 <section class="panel manualInfo recordPanel" id="records" aria-labelledby="historyTitle" tabindex="-1">

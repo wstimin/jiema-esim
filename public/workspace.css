@@ -50,6 +50,14 @@
 .journey li[aria-current] strong{color:var(--mint-dark)}
 .journey li[aria-current]:before{background:var(--mint);color:white;border-color:var(--mint);box-shadow:0 0 0 4px var(--soft)}
 .journey p{font-size:var(--text-note);margin-top:2px}
+.autoPage .journey li[data-progress=current]:before,
+.toolsPage .journey li[data-progress=current]:before{
+  content:"";border:2px solid var(--soft);border-top-color:var(--mint);background:var(--card);box-shadow:none;
+  animation:journeySpin .9s linear infinite;
+}
+@keyframes journeySpin{to{transform:rotate(360deg)}}
+.journey li[data-progress=failed]:before{content:"✕";background:#fdecea;border-color:#e2a8a0;color:#b63d38;font-size:12px}
+.journey li[data-progress=failed] strong{color:#b63d38}
 .stepRows{display:grid;gap:7px;margin-top:10px}
 .mailitem{display:grid;grid-template-columns:minmax(76px,1fr) auto minmax(110px,150px) auto;align-items:center;gap:9px;padding:7px 9px 7px 12px;background:var(--canvas);border-radius:8px;min-width:0}
 .mailitem .mailname{font-size:var(--text-note);color:var(--ink);font-weight:600;white-space:nowrap}

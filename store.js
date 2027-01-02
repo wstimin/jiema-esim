@@ -16,7 +16,7 @@ import {openProjects} from './projects.js'
 import {openDirectory} from './directory.js'
 import {openOrders} from './orders.js'
 import {enable2FA,changeEmail,change2FA} from './tools.js'
-import {publicFailureReason,publicToolStage} from './public-receipt.js'
+import {publicFailureReason,publicToolStage,publicAutoStage} from './public-receipt.js'
 
 export const digest=s=>createHash('sha256').update(s).digest('hex')
 const codeHash=s=>digest(s.toUpperCase().replace(/[-\s]/g,''))
@@ -919,7 +919,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       ?'SELECT id,status,result FROM auto_accounts WHERE job_id=? ORDER BY id'
       :'SELECT id,account,type,status,phone,phone_no,phone_attempts,code,result,created,finished FROM auto_accounts WHERE job_id=? ORDER BY id',job.id).map(a=>{
       if(!receipt)return {...a,need_code:autoCodeWaiters.has(a.id)}
-      return {id:a.id,status:a.status,need_code:autoCodeWaiters.has(a.id),reason:a.status==='failed'?publicFailureReason(a.result):''}
+      return {id:a.id,status:a.status,need_code:autoCodeWaiters.has(a.id),stage:publicAutoStage(a.status,a.result),reason:a.status==='failed'?publicFailureReason(a.result):''}
     })
     const {token:_,hash,cdk_hash,...safe}=job
     billing.annotate([safe],accounts)
@@ -1719,7 +1719,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
       }
     }catch(e){
       const w=codeWaiters.get(acc.id);if(w){clearTimeout(w.timer);codeWaiters.delete(acc.id)}
-      run("UPDATE tools_accounts SET status='failed',step='失败',result=?,finished=? WHERE id=?",String(e?.message||e).slice(0,300),Date.now(),acc.id)
+      run("UPDATE tools_accounts SET status='failed',result=?,finished=? WHERE id=?",String(e?.message||e).slice(0,300),Date.now(),acc.id)
     }
   }
   async function toolsProcess(){
@@ -1850,7 +1850,7 @@ export function openStore(path,key,make=adapter,login=gptLogin) {
         run('UPDATE auto_accounts SET status=?,result=? WHERE id=?','pending','服务重启后重新排队',acc.id)
       }
     })
-    run("UPDATE tools_accounts SET status='failed',step='失败',result='服务重启中断，请重新提交',finished=? WHERE status='processing'",now)
+    run("UPDATE tools_accounts SET status='failed',result='服务重启中断，请重新提交',finished=? WHERE status='processing'",now)
   }
   recoverInterrupted()
   db.exec('CREATE TABLE IF NOT EXISTS admin_password(id INTEGER PRIMARY KEY, salt TEXT NOT NULL, hash BLOB NOT NULL)')

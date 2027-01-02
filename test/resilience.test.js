@@ -181,7 +181,7 @@ test('重启收尾：账号工具处理中的账号直接判失败，作业正�
   t.after(()=>{try{s2.close()}catch{}})
   const acc=db.prepare('SELECT status,step,result,finished FROM tools_accounts WHERE id=1').get()
   assert.equal(acc.status,'failed')
-  assert.equal(acc.step,'失败')
+  assert.equal(acc.step,'提交密码')
   assert.equal(acc.result,'服务重启中断，请重新提交')
   assert.ok(acc.finished)
   await s2.tick()

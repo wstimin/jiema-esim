@@ -73,21 +73,26 @@ function clocks(){
       return
     }
     node.textContent='号码有效期 '+countdown(sec)
-    const sw=$('[data-switch="'+i+'"]')
-    if(!sw)continue
-    const cn=$('[data-cancel="'+i+'"]'),busy=pending.has(r)
+    const switches=document.querySelectorAll('[data-switch="'+i+'"]')
+    const cancels=document.querySelectorAll('[data-cancel="'+i+'"]')
+    if(!switches.length&&!cancels.length)continue
+    const busy=pending.has(r)
     // 拿到号就显示「取消并换号」；点后进入 10 秒缓冲（正在申请…），期间到码仍正常核销
     const left=r.switchAt?Math.max(0,Math.ceil((r.switchAt+10000-now)/1000)):0
-    if(r.switchAt){
-      if(cn)cn.hidden=true
-      sw.hidden=false
-      sw.textContent=left>0?'正在申请… '+left+'s':'正在申请…'
-      sw.disabled=true
-    }else{
-      sw.hidden=false
-      sw.textContent='取消并换号'
-      sw.disabled=busy
-      if(cn){cn.hidden=now<(r.cancelAt||0);cn.disabled=busy}
+    for(const sw of switches){
+      if(r.switchAt){
+        sw.hidden=false
+        sw.textContent=left>0?'正在申请… '+left+'s':'正在申请…'
+        sw.disabled=true
+      }else{
+        sw.hidden=false
+        sw.textContent='取消并换号'
+        sw.disabled=busy
+      }
+    }
+    for(const cn of cancels){
+      if(r.switchAt)cn.hidden=true
+      else{cn.hidden=now<(r.cancelAt||0);cn.disabled=busy}
     }
   }
 }
@@ -101,7 +106,7 @@ function renderMessages(){
     let info=notice?.[1]||r.error||({fresh:'请确认项目后领取号码。',buying:'正在分配号码…',waiting:'正在核对最终状态，暂时冻结 1 次。',closed:'订单已取消。'})[r.state]||''
     if(!notice&&!r.error&&!r.locked&&!r.canUse&&r.name)info=r.used>=r.total?'次数已用完。':r.until&&r.until<=r.serverTime?'卡片已过期。':'当前通道暂停服务。'
     const switching=r.state==='waiting'&&r.switchAt
-    const body=r.phone?`<p>${countryHtml(r.region)}</p>${switching?'<p class="await"><span></span>正在申请取消并换号…</p>':line('phone','号码')}${r.sms?line('sms','短信'):switching?'':'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
+    const body=r.phone?`<p>${countryHtml(r.region)}</p>${switching?'<p class="await"><span></span>正在申请取消并换号…</p>':line('phone','手机号')}${r.sms?line('sms','验证码'):switching?'':'<p class="await"><span></span>等待短信 · 已冻结 1 次</p>'}
       <div class="row"><small data-clock="${i}"></small>${r.state==='waiting'?'<button class="link" data-switch="'+i+'">取消并换号</button><button class="link cancel" data-cancel="'+i+'" hidden>取消并退号</button>':''}</div>`:'<p>'+esc(info)+'</p>'
     return `<article class="${r.sms?'success':''}">${head}${body}${items.length>1?'<button class="link" data-select="'+i+'">查看此卡</button>':''}</article>`
   }).join('')||empty
@@ -147,7 +152,7 @@ function wallet(){
       <div class="selection">${esc(serviceOf(r)?.name||'待选项目')} · ${countryHtml(region)} · 成功后扣 1 次</div>`:
       `<p>固定项目 · ${countryHtml(r.region)}，成功后扣 1 次</p>`)+
       `<button id="take" class="primary wide" ${eligible(r)?'':'disabled'}>${icon('Smartphone')}${pending.has(r)?'正在处理…':'获取手机号码'}</button>`:
-      '<p>'+(r.locked?(r.state==='buying'?'正在分配号码，请稍候…':'冻结期间无法重复领取，请查看短信接收区。'):r.used===r.total?'此卡已用完。':r.until&&r.until<=r.serverTime?'此卡已过期。':'通道已暂停。')+'</p>')+batchButton
+      '<p>'+(r.locked?(r.state==='buying'?'正在分配号码，请稍候…':'冻结期间无法重复领取，请在右侧「短信结果」查看手机号与验证码。'):r.used===r.total?'此卡已用完。':r.until&&r.until<=r.serverTime?'此卡已过期。':'通道已暂停。')+'</p>')+batchButton
   if(!r.canUse||!r.custom||r.bound)return
   $('#serviceSearch').value=r.filter||''
   $('#serviceSearch').oninput=ev=>{r.filter=ev.target.value;chooseProjects(r,true)}
@@ -215,6 +220,9 @@ $('#wallet').onclick=ev=>{
   if(!b)return
   const r=items[selected]
   if(b.dataset.select!=null)return select(b.dataset.select)
+  if(b.dataset.copy!=null)return copy(items[+b.dataset.copy][b.dataset.k])
+  if(b.dataset.switch!=null)return request(items[+b.dataset.switch],'switch')
+  if(b.dataset.cancel!=null&&confirm('确定退掉这个号码？未收到短信且确认退款后自动恢复次数。'))return request(items[+b.dataset.cancel],'cancel')
   if(b.id==='history')return $('#records').focus()
   if(b.id==='claimAll'){
     const targets=items.filter(eligible)

@@ -381,10 +381,11 @@ async function poll(){
       if(phase<4)setPhase(4)
       $('#jobProgress').value=100
       renderProgress()
-      if(st==='cancelled'||r.billing?.cancelled||st==='failed'||r.fail){
-        const text=st==='cancelled'?'整单已取消':st==='failed'?'任务失败':'已结束'
-        if($('#heroBadge'))$('#heroBadge').textContent=text
-      }
+      const failCount=accounts.filter(a=>a.status==='failed'&&!a.billing?.cancelledBy).length
+      const doneCount=accounts.filter(a=>a.status==='done').length
+      const cancelled=st==='cancelled'||r.billing?.cancelled
+      const text=cancelled?'已取消':st==='failed'?'失败':(failCount||r.fail)?(doneCount>0?'部分失败':'失败'):'已完成'
+      if($('#heroBadge'))$('#heroBadge').textContent=text
       return
     }
     renderProgress()

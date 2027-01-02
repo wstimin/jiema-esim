@@ -510,6 +510,11 @@ async function poll(){
     $('#jobProgress').value=accounts.length?Math.round(100*ended/accounts.length):0
     if(st==='done'||st==='failed'||st==='cancelled'){
       if(phase<4)setPhase(4)
+      const failCount=accounts.filter(a=>a.status==='failed').length
+      const doneCount=accounts.filter(a=>a.status==='done').length
+      const text=st==='cancelled'?'已取消':st==='failed'?'失败':(failCount||r.fail)?(doneCount>0?'部分失败':'失败'):'已完成'
+      const hb=$('#heroBadge')
+      if(hb&&!hb.hidden)hb.textContent=text
       renderProgress()
       return
     }

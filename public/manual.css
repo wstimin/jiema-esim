@@ -1,24 +1,27 @@
 /* Manual workspace. Shared layout lives in workspace.css; manual-only controls stay here. */
-.receive{
-  margin-top:var(--section-gap);display:grid;grid-template-columns:auto minmax(0,1fr) auto;
-  align-items:center;gap:12px 20px;padding-block:14px;
-}
-.resultHead{display:contents}
-.resultHead h2{grid-row:1;grid-column:1}
-.resultHead .switch{grid-row:1;grid-column:3;justify-self:end}
-#messages{grid-row:1;grid-column:2;min-width:0}
-#messages .empty,.receive .bottom{display:flex;align-items:center;gap:9px;color:var(--sub);font-size:var(--text-note)}
-#messages .empty{justify-content:center}
+.receive{display:flex;flex-direction:column}
+#messages{display:grid;gap:8px;min-width:0;max-height:520px;overflow:auto}
+#messages .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:26px 12px;color:var(--sub);font-size:var(--text-note);text-align:center}
 #messages .empty strong{font-weight:500}
-.receive .bottom{grid-row:1;grid-column:2;justify-self:end}
-.receive:has(.empty) .empty p,.receive:has(.empty) .bottom span{display:none}
-.receive:not(:has(.empty)) #messages:focus-visible{outline:var(--ring)}
-.receive:has(.empty) .empty{padding-inline:72px}
+#messages article{margin:0}
+.receive .bottom{display:flex;align-items:center;justify-content:space-between;gap:9px;margin-top:auto;padding-top:12px;border-top:1px solid var(--line);color:var(--sub);font-size:var(--text-note)}
+.receive .bottom span{display:flex;align-items:center;gap:7px}
 .receive .bottom button:disabled{color:var(--sub);opacity:.72}
-.receive:not(:has(.empty)) #messages{
-  grid-row:2;grid-column:1/-1;border-top:1px solid var(--line);max-height:460px;overflow:auto
-}
-.receive:not(:has(.empty)) .bottom{grid-row:3;grid-column:1/-1;justify-self:stretch;justify-content:space-between}
+.receive .resultHead .switch{flex:none}
+.flowSteps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:4px 0 0;counter-reset:step}
+.flowSteps li{counter-increment:step;display:grid;grid-template-columns:26px minmax(0,1fr);column-gap:8px;align-items:start;position:relative;min-height:0;padding:10px 12px;border-radius:10px;background:var(--canvas);min-width:0}
+.flowSteps li:before{content:counter(step);position:static;grid-row:1;grid-column:1;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;font:600 13px var(--font-code);border:1px solid var(--line-2);background:var(--card);color:var(--mint-dark)}
+.flowSteps li:not(:last-child):after{display:none}
+.flowSteps li strong{grid-row:1;grid-column:2;font-size:var(--text-note);font-weight:650;color:var(--ink);line-height:1.6;min-width:0}
+.flowSteps li p{grid-row:2;grid-column:1/-1;font-size:var(--text-caption);color:var(--sub);margin-top:4px}
+.flowSteps li[data-progress=done]:before{content:"✓";background:var(--soft);border-color:var(--mint-2);color:var(--mint-dark);font-size:14px}
+.flowSteps li[data-progress=done] strong{color:var(--mint-dark)}
+.flowSteps li[data-progress=review]:before{content:"!";background:var(--gold-soft);color:#85430c;border-color:#c78c39}
+.flowSteps li[data-progress=review] strong{color:#85430c}
+.flowSteps li[data-progress=closed]:before{content:"–";background:var(--card)}
+.flowSteps li[data-progress=current]{background:var(--soft);box-shadow:inset 0 0 0 1px var(--mint-2)}
+.flowSteps li[data-progress=current]:before{background:var(--mint);color:#fff;border-color:var(--mint)}
+.flowSteps li[data-progress=current] strong{color:var(--mint-dark)}
 .receiptTotal{min-width:24px;border-radius:6px;padding:3px 6px;text-align:center;font:600 12px var(--font-code);color:var(--mint-dark);background:var(--soft)}
 .recordPrivacy,#historyHint{font-size:var(--text-note)}
 .historyNote{display:flex;align-items:baseline;justify-content:space-between;gap:4px 14px;flex-wrap:wrap}
@@ -33,16 +36,17 @@
 .receiptFilters [aria-pressed=true]{background:var(--soft);color:var(--mint-dark);font-weight:650}
 #receiptQuery{width:176px;margin:0 0 0 6px;border-color:var(--line-2)}
 .receiptEmpty{padding:14px 0;text-align:center;font-size:var(--text-note)}
+@media(max-width:900px){
+  .flowSteps{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .flowSteps li:last-child{grid-column:1/-1}
+}
 @media(max-width:660px){
   .manualInfo>.row:first-child{padding-block:12px}
   .receiptFilters{width:100%;justify-content:space-between}
   #receiptQuery{width:100%;margin:0 0 6px}
   .receiptFilters button{padding-inline:5px;flex:1;white-space:nowrap}
 }
-@media(max-width:800px){
-  .receive{grid-template-columns:1fr auto;gap:8px;padding-block:8px}
-  .resultHead .switch{grid-column:2}
-  .receive:has(.empty) #messages{grid-row:2;grid-column:1}
-  .receive:has(.empty) .empty{justify-content:flex-start;padding:0}
-  .receive:has(.empty) .bottom{grid-row:2}
+@media(max-width:600px){
+  .flowSteps{grid-template-columns:1fr}
+  .flowSteps li:last-child{grid-column:auto}
 }
