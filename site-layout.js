@@ -8,7 +8,6 @@ const pages=new Map([
 ])
 
 const glyph=name=>`<svg class="ic" aria-hidden="true" width="18" height="18"><use href="/i.svg#${name}"/></svg>`
-const icons={'index.html':'Smartphone','auto.html':'Zap','tools.html':'KeyRound','apidoc.html':'BookOpen'}
 // Fine dotted contours are static. Only the foreground ribbon needs an animation clock.
 const contours=Array.from({length:19},(_,i)=>{
   const v=i/18
@@ -36,25 +35,29 @@ const artwork=`<svg class="contours" aria-hidden="true" viewBox="0 0 744 158" pr
 
 export function publicLayout(file,bytes){
   if(!pages.has(file))return bytes
-  const [label,notice]=pages.get(file)
+  const [,notice]=pages.get(file)
   const home=file==='index.html',fees=file==='fees.html'
   const feePage=fees?'#fees':'/fees.html'
   const billing=fees?'#billing':'/fees.html#billing'
   const support=fees?'#support':'/fees.html#support'
-  const homeLinks=`<a href="/auto">${glyph("Zap")}自动接码</a>
-    <a href="/tools" id="toolsEntry" hidden>${glyph("KeyRound")}账号工具</a>`
+  const records=['index.html','auto.html','tools.html'].includes(file)?'#records':'/#records'
+  const steps=home?'#steps':'/#steps'
+  const item=(target,href,icon,text,attrs='')=>target===file
+    ? `<a href="#desk" aria-current="page"${attrs}>${glyph(icon)}${text}</a>`
+    : `<a href="${href}"${attrs}>${glyph(icon)}${text}</a>`
   const header=`<a class="skipLink" href="#desk">跳至正文</a>
 <header class="publicHeader">
   <div class="bar">
     <a class="brand" href="/"><img src="/logo.svg" width="34" height="34" alt=""><span id="brand">码屿</span><small class="wordmark" aria-hidden="true">MAYU</small></a>
     <nav aria-label="主导航">
       ${home?'':`<a href="/">${glyph('LayoutGrid')}首页</a>`}
-      ${fees?'':'<a href="#desk" aria-current="page">'+glyph(icons[file])+label+'</a>'}
-      ${home?homeLinks:''}
-      ${home?`<a href="#records" class="navSection">${glyph('History')}使用记录</a>`:''}
-      ${home?`<a href="#steps">${glyph('BookOpen')}使用说明</a>`:''}
-      <a id="price" class="${home?'':'navSection'}" href="${feePage}"${fees?' aria-current="page"':''}>${glyph("Ticket")}价格与计费</a>
-      ${home?'<a href="/api-doc" id="apiDocNav" hidden>'+glyph("BookOpen")+'API 文档</a>':''}
+      ${item('index.html','/','Smartphone','手动接码')}
+      ${item('auto.html','/auto','Zap','自动接码')}
+      ${item('tools.html','/tools','KeyRound','账号工具',file==='tools.html'?'':' id="toolsEntry" hidden')}
+      <a href="${records}" class="navSection">${glyph('History')}使用记录</a>
+      <a href="${steps}">${glyph('BookOpen')}使用说明</a>
+      ${item('fees.html',feePage,'Ticket','价格与计费',' id="price"')}
+      ${item('apidoc.html','/api-doc','BookOpen','API 文档',file==='apidoc.html'?'':' id="apiDocNav" hidden')}
     </nav>
     <div class="barActions">
       ${fees?'':'<a id="buy" target="_blank" rel="noopener noreferrer" hidden>'+glyph("ShoppingBag")+'购买 CDK</a>'}

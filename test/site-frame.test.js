@@ -26,10 +26,18 @@ test('one public shell with keyboard skip, correct local anchors and no admin na
     assert.match(html,/<main id="desk" tabindex="-1">/)
     assert.ok(html.indexOf('<footer ')>html.indexOf('</main>'))
     assert.doesNotMatch(html,/<!-- public-|href="\/admin"/)
-    if(file==='index.html'){
-      assert.match(html,/id="toolsEntry" hidden/)
-      assert.match(html,/id="apiDocNav" hidden/)
-    }else assert.doesNotMatch(html,/id="toolsEntry"|id="apiDocNav"/)
+    if(file==='tools.html')assert.doesNotMatch(html,/id="toolsEntry"/)
+    else assert.match(html,/id="toolsEntry" hidden/)
+    if(file==='apidoc.html')assert.doesNotMatch(html,/id="apiDocNav"/)
+    else assert.match(html,/id="apiDocNav" hidden/)
+    // Every public page shows the same navigation so any page can jump to the others.
+    for(const text of ['手动接码','自动接码','账号工具','使用记录','使用说明','价格与计费','API 文档']){
+      assert.ok(html.includes(text),file+' '+text)
+    }
+    const routes={'index.html':'/','auto.html':'/auto','tools.html':'/tools','fees.html':'/fees.html','apidoc.html':'/api-doc'}
+    for(const [page,href] of Object.entries(routes)){
+      if(page!==file)assert.ok(html.includes('href="'+href+'"'),file+' link '+page)
+    }
     assert.ok(html.includes('id="help" href="'+(file==='fees.html'?'':'/fees.html')+'#support"'))
     if(file==='fees.html')assert.doesNotMatch(html,/id="buy"/)
     else assert.match(html,/id="buy" target="_blank" rel="noopener noreferrer" hidden/)
